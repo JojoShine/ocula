@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/Input";
 import { Pagination } from "@/components/ui/Pagination";
 import { Select, type SelectOption } from "@/components/ui/Select";
 import { TermTooltip } from "@/components/ui/TermTooltip";
+import { appPath } from "@/lib/app-path";
 import {
   apiFetch, formatRelativeTime,
   type AgentNodeDTO, type AgentsListResponse,
@@ -134,6 +135,7 @@ export function CollectorsTab({ onDataImported }: CollectorsTabProps) {
   }
 
   const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
+  const serverUrl = `${origin}${appPath()}`;
   const agentTotalPages = Math.max(1, Math.ceil(agents.length / agentPageSize));
   const safeAgentPage = Math.min(Math.max(1, agentPage), agentTotalPages);
   const pagedAgents = useMemo(() => {
@@ -163,7 +165,7 @@ export function CollectorsTab({ onDataImported }: CollectorsTabProps) {
           <div className="grid min-w-0 gap-4 xl:grid-cols-2">
             <SshDeployPanel
               agents={agents}
-              origin={origin}
+              serverUrl={serverUrl}
               selectedUninstallAgentId={uninstallTargetId}
               onClearUninstallAgent={() => setUninstallTargetId(null)}
               onDeployedOrUninstalled={() => void loadAgents()}
@@ -223,14 +225,14 @@ export function CollectorsTab({ onDataImported }: CollectorsTabProps) {
 
               {createdToken && (() => {
                 const qs = new URLSearchParams({
-                  server: origin,
+                  server: serverUrl,
                   token: createdToken,
                   mode: createdMode,
                   ...(createdMode === "sniff"
                     ? { iface: manualIface.trim() || "lo", ports: manualPorts.trim() || "auto" }
                     : {}),
                 }).toString();
-                const installCmd = `curl -fsSL "${origin}/api/v1/agents/install.sh?${qs}" | sudo bash`;
+                const installCmd = `curl -fsSL "${serverUrl}/api/v1/agents/install.sh?${qs}" | sudo bash`;
                 return (
                   <div className="min-w-0 space-y-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs dark:border-amber-700 dark:bg-amber-950/40">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -274,8 +276,8 @@ export function CollectorsTab({ onDataImported }: CollectorsTabProps) {
                         查看手动前台运行命令
                       </summary>
                       <pre className="mt-1.5 overflow-x-auto rounded-lg bg-slate-900 p-2.5 text-xs text-slate-100">
-{`ocula-agent --mode sniff --server ${origin} --token ${createdToken} --iface ${manualIface.trim() || "lo"} --ports ${manualPorts.trim() || "auto"}
-ocula-agent --mode proxy --server ${origin} --token ${createdToken} --listen :18080 --target http://127.0.0.1:8080`}
+{`ocula-agent --mode sniff --server ${serverUrl} --token ${createdToken} --iface ${manualIface.trim() || "lo"} --ports ${manualPorts.trim() || "auto"}
+ocula-agent --mode proxy --server ${serverUrl} --token ${createdToken} --listen :18080 --target http://127.0.0.1:8080`}
                       </pre>
                     </details>
                   </div>
@@ -284,7 +286,7 @@ ocula-agent --mode proxy --server ${origin} --token ${createdToken} --listen :18
             </div>
           </div>
 
-          <AgentPackagesCard serverUrl={origin} token={createdToken ?? undefined} />
+          <AgentPackagesCard serverUrl={serverUrl} token={createdToken ?? undefined} />
 
           <div className={CARD_CLS}>
             <div className="overflow-x-auto">

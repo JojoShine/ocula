@@ -1,5 +1,5 @@
 import { gzipSync } from "node:zlib";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { generateAgentToken, getAdminCredentials, SESSION_COOKIE_NAME } from "@/lib/auth";
 
 const { mockPrisma, mockIngestEvents } = vi.hoisted(() => ({
@@ -36,13 +36,79 @@ import { GET as graphGet } from "../graph/route";
 import { GET as assetsGet } from "../assets/route";
 import { GET as factsGet } from "../facts/route";
 import { GET as agentsGet } from "../agents/route";
+import { GET as installScriptGet } from "../agents/install.sh/route";
+import { GET as agentPackagesGet } from "../agents/packages/route";
 import { GET as rulesGet } from "../rules/route";
 import { GET as whitelistsGet } from "../whitelists/route";
+import { apiFetch } from "@/lib/ui-types";
 
 describe("Ocula /api/v1 Route Handlers", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockPrisma.auditLog.create.mockResolvedValue({ id: "audit_1" });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it("uses the configured base path for browser API requests", async () => {
+    vi.stubEnv("NEXT_PUBLIC_OCULA_BASE_PATH", "/ocula");
+    const fetch = vi.fn(async () => Response.json({ rules: [] }));
+    vi.stubGlobal("fetch", fetch);
+
+    await expect(apiFetch("/api/v1/rules?limit=10")).resolves.toEqual({ rules: [] });
+    expect(fetch).toHaveBeenCalledWith("/ocula/api/v1/rules?limit=10", expect.anything());
+  });
+
+  it("sets and clears the session cookie under the configured base path", async () => {
+    vi.stubEnv("NEXT_PUBLIC_OCULA_BASE_PATH", "/ocula");
+    vi.stubEnv("OCULA_COOKIE_SECURE", "true");
+    const login = await loginPost(new Request("https://console.example.test/ocula/api/v1/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(getAdminCredentials()),
+    }));
+    const logout = await logoutPost(new Request("https://console.example.test/ocula/api/v1/auth/logout", {
+      method: "POST",
+    }));
+
+    expect(login.headers.get("set-cookie")).toMatch(/\bPath=\/ocula;/);
+    expect(logout.headers.get("set-cookie")).toMatch(/\bPath=\/ocula;/);
+    expect(logout.headers.get("set-cookie")).toContain("Max-Age=0");
+  });
+
+  it("publishes package and installer URLs under the configured base path", async () => {
+    vi.stubEnv("NEXT_PUBLIC_OCULA_BASE_PATH", "/ocula");
+    const login = await loginPost(new Request("https://console.example.test/ocula/api/v1/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(getAdminCredentials()),
+    }));
+    const cookie = login.headers.get("set-cookie")!.split(";")[0];
+    const response = await agentPackagesGet(new Request("https://console.example.test/ocula/api/v1/agents/packages", {
+      headers: { cookie },
+    }));
+    expect(response.status).toBe(200);
+    const packages = await response.json();
+    expect(packages.installScriptPath).toBe("/ocula/api/v1/agents/install.sh");
+    expect(packages.packages.map((pkg: { downloadPath: string }) => pkg.downloadPath)).toEqual([
+      "/ocula/api/v1/agents/download/linux/amd64",
+      "/ocula/api/v1/agents/download/linux/arm64",
+      "/ocula/api/v1/agents/download/darwin/arm64",
+      "/ocula/api/v1/agents/download/darwin/amd64",
+    ]);
+  });
+
+  it("infers the HTTPS origin and configured path in the installer", async () => {
+    vi.stubEnv("NEXT_PUBLIC_OCULA_BASE_PATH", "/ocula");
+    const res = await installScriptGet(new Request("http://localhost:3200/ocula/api/v1/agents/install.sh?token=ocula_agt_fixture", {
+      headers: { "x-forwarded-proto": "https", "x-forwarded-host": "console.example.test" },
+    }));
+
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("https://console.example.test/ocula/api/v1/agents/download/");
   });
 
   it("allows unauthenticated access to /api/v1/health", async () => {

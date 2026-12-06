@@ -29,7 +29,9 @@ COPY web/package.json web/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 
 COPY web/ ./
-ENV NEXT_TELEMETRY_DISABLED=1
+ARG NEXT_PUBLIC_OCULA_BASE_PATH=""
+ENV NEXT_TELEMETRY_DISABLED=1 \
+    NEXT_PUBLIC_OCULA_BASE_PATH=${NEXT_PUBLIC_OCULA_BASE_PATH}
 RUN npx prisma generate && pnpm build
 
 # ==============================================================================
@@ -42,8 +44,10 @@ RUN apk add --no-cache openssl ca-certificates curl && \
 
 WORKDIR /app/web
 
+ARG NEXT_PUBLIC_OCULA_BASE_PATH=""
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
+    NEXT_PUBLIC_OCULA_BASE_PATH=${NEXT_PUBLIC_OCULA_BASE_PATH} \
     PORT=3200 \
     HOSTNAME=0.0.0.0 \
     OCULA_AGENT_DIST_DIR=/app/agent/dist
@@ -64,6 +68,6 @@ RUN chmod +x /app/docker-entrypoint.sh
 EXPOSE 3200
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=3 \
-    CMD curl -sf http://127.0.0.1:3200/ >/dev/null || exit 1
+    CMD curl -fsS "http://127.0.0.1:3200${NEXT_PUBLIC_OCULA_BASE_PATH}/api/v1/health" >/dev/null || exit 1
 
 ENTRYPOINT ["/app/docker-entrypoint.sh"]

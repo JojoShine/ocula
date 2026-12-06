@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 import { renderInstallScript } from "@/lib/agent-deploy";
 import { jsonError } from "@/lib/api-auth";
+import { appPath } from "@/lib/app-path";
 
 export const runtime = "nodejs";
 
@@ -19,7 +20,7 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const sp = url.searchParams;
 
-  const serverUrl = sp.get("server")?.trim() || inferRequestOrigin(req);
+  const serverUrl = sp.get("server")?.trim() || `${inferRequestOrigin(req)}${appPath()}`;
   const token = sp.get("token")?.trim() || "";
   const mode = sp.get("mode")?.trim() || "sniff";
   const iface = sp.get("iface")?.trim() || undefined;
