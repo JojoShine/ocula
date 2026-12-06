@@ -1,0 +1,15 @@
+{
+  "mode": "proxy",
+  "listen": ":18080",
+  "target": "http://127.0.0.1:18090",
+  "iface": "lo",
+  "ports": "auto",
+  "server": "http://127.0.0.1:3000",
+  "token": "ocula_agt_replace_with_real_token",
+  "salt": "ocula-path-salt-v1",
+  "queueCapacity": 5000,
+  "batchSize": 50,
+  "flushIntervalMs": 2000,
+  "heartbeatSec": 30,
+  "maxInspectBytes": 262144
+}

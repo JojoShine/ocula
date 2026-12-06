@@ -1,0 +1,288 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Asset {
+  id          String            @id @default(cuid())
+  host        String            @unique
+  serviceName String?
+  environment String            @default("unknown") // prod|staging|internal|unknown
+  exposure    String            @default("unknown") // public|internal|unknown
+  status      String            @default("shadow") // shadow|registered|ignored
+  owner          String?
+  tags           String[]          @default([])
+  scanAuthorized Boolean           @default(false)
+  scanTargetUrl  String?
+  lastScannedAt  DateTime?
+  firstSeenAt    DateTime          @default(now())
+  lastSeenAt     DateTime          @default(now())
+
+  endpoints   ApiEndpoint[]
+  riskFacts   RiskFact[]
+  whitelists  IngestWhitelist[]
+
+  @@index([status])
+  @@index([environment, exposure])
+  @@index([lastSeenAt])
+  @@index([scanAuthorized])
+}
+
+model ApiEndpoint {
+  id               String            @id @default(cuid())
+  assetId          String
+  method           String
+  normalizedPath   String
+  authType         String            @default("none") // none|bearer|cookie|api_key|basic
+  isShadow         Boolean           @default(true)
+  hitCount         Int               @default(0)
+  avgResponseBytes Int               @default(0)
+  statusCodesJson  Json              @default("{}")
+  requestKeysJson  Json              @default("[]")
+  responseKeysJson Json              @default("[]")
+  firstSeenAt      DateTime          @default(now())
+  lastSeenAt       DateTime          @default(now())
+
+  asset            Asset             @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  sensitiveFields  SensitiveField[]
+  riskFacts        RiskFact[]
+  whitelists       IngestWhitelist[]
+
+  @@unique([assetId, method, normalizedPath])
+  @@index([assetId, isShadow])
+  @@index([authType])
+  @@index([lastSeenAt])
+}
+
+model SensitiveField {
+  id            String      @id @default(cuid())
+  endpointId    String
+  direction     String // query|header|request_body|response_body
+  jsonPath      String
+  dataType      String
+  level         String // L1|L2|L3|L4
+  maxBatchCount Int         @default(1)
+  hitCount      Int         @default(1)
+  lastSeenAt    DateTime    @default(now())
+
+  endpoint      ApiEndpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+
+  @@unique([endpointId, direction, jsonPath, dataType])
+  @@index([endpointId, level])
+  @@index([dataType, level])
+}
+
+model RiskRule {
+  id                String     @id @default(cuid())
+  code              String     @unique
+  name              String
+  description       String
+  category          String
+  severity          String // critical|high|medium|low
+  owaspApiTag       String?
+  cveId             String?
+  inTheWild         Boolean    @default(false)
+  enabled           Boolean    @default(true)
+  isBuiltin         Boolean    @default(true)
+  ruleConfigJson    Json       @default("{}")
+  remediation       String
+  ruleVersion       String     @default("2026.12.1")
+  mode              String     @default("enforce") // enforce|observe
+  localOverrideJson Json?
+  baselineUpdatedAt DateTime?
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+
+  riskFacts         RiskFact[]
+
+  @@index([enabled, severity])
+  @@index([category])
+  @@index([mode])
+}
+
+model RiskFact {
+  id                 String         @id @default(cuid())
+  assetId            String
+  endpointId         String
+  ruleId             String
+  title              String
+  severity           String // critical|high|medium|low
+  priorityScore      Int            @default(0)
+  status             String         @default("open") // open|confirmed|false_positive|fixed|accepted|reopened|observing
+  source             String         @default("passive_traffic") // passive_traffic|active_probe|both
+  occurrenceCount    Int            @default(1)
+  maxAffectedRecords Int            @default(0)
+  reopenCount        Int            @default(0)
+  firstSeenAt        DateTime       @default(now())
+  lastSeenAt         DateTime       @default(now())
+  assignee           String?
+  resolutionNote     String?
+
+  asset              Asset          @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  endpoint           ApiEndpoint    @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+  rule               RiskRule       @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  evidences          FactEvidence[]
+
+  @@unique([assetId, endpointId, ruleId])
+  @@index([status, priorityScore(sort: Desc)])
+  @@index([severity, lastSeenAt(sort: Desc)])
+  @@index([assetId, status])
+  @@index([ruleId])
+  @@index([source])
+}
+
+model FactEvidence {
+  id                    String     @id @default(cuid())
+  factId                String
+  occurredAt            DateTime
+  agentId               String?
+  sourceIp              String?
+  actorHash             String?
+  httpStatus            Int
+  authType              String
+  matchedDataTypes      String[]   @default([])
+  matchedPaths          String[]   @default([])
+  matchedCount          Int        @default(1)
+  maskedRequestJson     Json       @default("{}")
+  maskedResponseSnippet String?
+
+  fact                  RiskFact       @relation(fields: [factId], references: [id], onDelete: Cascade)
+  agent                 AgentNode?     @relation(fields: [agentId], references: [id], onDelete: SetNull)
+  vault                 EvidenceVault?
+
+  @@index([factId, occurredAt(sort: Desc)])
+  @@index([factId, matchedCount(sort: Desc)])
+  @@index([agentId])
+}
+
+model EvidenceVault {
+  id         String       @id @default(cuid())
+  evidenceId String       @unique
+  evidence   FactEvidence @relation(fields: [evidenceId], references: [id], onDelete: Cascade)
+  algorithm  String       @default("aes-256-gcm")
+  iv         String
+  authTag    String
+  ciphertext String
+  byteLength Int          @default(0)
+  expiresAt  DateTime?
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
+
+  @@index([expiresAt])
+}
+
+model GraphEdge {
+  id           String   @id @default(cuid())
+  fromType     String
+  fromId       String
+  relation     String // EXPOSES|FLOWS_DATA|HAS_FACT|REFERENCES|CALLED
+  toType       String
+  toId         String
+  weight       Int      @default(1)
+  metadataJson Json     @default("{}")
+  firstSeenAt  DateTime @default(now())
+  lastSeenAt   DateTime @default(now())
+
+  @@unique([fromType, fromId, relation, toType, toId])
+  @@index([fromType, fromId])
+  @@index([toType, toId])
+  @@index([relation])
+}
+
+model AgentNode {
+  id              String         @id @default(cuid())
+  name            String
+  tokenHash       String         @unique
+  tokenPrefix     String
+  mode            String         @default("proxy") // proxy|mirror|replay
+  version         String?
+  status          String         @default("active") // active|revoked
+  lastHeartbeatAt DateTime?
+  statsJson       Json           @default("{}")
+  createdAt       DateTime       @default(now())
+
+  evidences       FactEvidence[]
+
+  @@index([status])
+}
+
+model IngestWhitelist {
+  id                    String       @id @default(cuid())
+  scope                 String // global|asset|endpoint|rule
+  assetId               String?
+  endpointId            String?
+  ruleCode              String?
+  jsonPath              String?
+  reason                String
+  expiresAt             DateTime?
+  hitCount              Int          @default(0)
+  lastHitAt             DateTime?
+  status                String       @default("active") // active|expired|drifted|disabled
+  driftReason           String?
+  baselineSignatureJson Json?
+  createdAt             DateTime     @default(now())
+
+  asset                 Asset?       @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  endpoint              ApiEndpoint? @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+
+  @@index([scope])
+  @@index([assetId])
+  @@index([endpointId])
+  @@index([ruleCode])
+  @@index([status])
+  @@index([expiresAt])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actor      String
+  action     String
+  targetType String
+  targetId   String
+  detailJson Json     @default("{}")
+  createdAt  DateTime @default(now())
+
+  @@index([targetType, targetId])
+  @@index([createdAt(sort: Desc)])
+}
+
+model ScanJob {
+  id            String    @id @default(cuid())
+  trigger       String    @default("manual") // manual|scheduled
+  actor         String
+  assetIds      String[]  @default([])
+  profiles      String[]  @default([])
+  status        String    @default("queued") // queued|running|completed|failed|cancelled
+  totalTargets  Int       @default(0)
+  requestsSent  Int       @default(0)
+  findingsCount Int       @default(0)
+  newFactsCount Int       @default(0)
+  summaryJson   Json?
+  logsJson      Json?
+  errorMessage  String?
+  startedAt     DateTime?
+  finishedAt    DateTime?
+  createdAt     DateTime  @default(now())
+
+  @@index([status, createdAt(sort: Desc)])
+  @@index([createdAt(sort: Desc)])
+}
+
+model ScanSchedule {
+  id                   String    @id @default("default")
+  name                 String    @default("每周自动安全体检")
+  enabled              Boolean   @default(false)
+  dayOfWeek            Int       @default(1) // 0=周日 .. 6=周六
+  hour                 Int       @default(3)
+  minute               Int       @default(0)
+  profiles             String[]  @default(["exposures", "headers_cors", "tls", "api_reverify", "nuclei_cve"])
+  includeAllAuthorized Boolean   @default(true)
+  lastRunAt            DateTime?
+  nextRunAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+}

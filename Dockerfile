@@ -1,0 +1,69 @@
+# syntax=docker/dockerfile:1
+
+# ==============================================================================
+# Stage 1: Cross-compile static Ocula Agent binaries for 4 target platforms
+# ==============================================================================
+FROM golang:1.22-alpine AS agent-builder
+
+WORKDIR /src/agent
+COPY agent/ ./
+
+RUN mkdir -p /out/dist && \
+    CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /out/dist/ocula-agent-linux-amd64 ./cmd/ocula-agent && \
+    CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o /out/dist/ocula-agent-linux-arm64 ./cmd/ocula-agent && \
+    CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o /out/dist/ocula-agent-darwin-arm64 ./cmd/ocula-agent && \
+    CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /out/dist/ocula-agent-darwin-amd64 ./cmd/ocula-agent && \
+    cd /out/dist && sha256sum ocula-agent-* > checksums.sha256
+
+# ==============================================================================
+# Stage 2: Build Next.js production bundle & generate Prisma Client
+# ==============================================================================
+FROM node:22-alpine AS web-builder
+
+RUN apk add --no-cache openssl ca-certificates && \
+    corepack enable && corepack prepare pnpm@8.9.2 --activate
+
+WORKDIR /app/web
+
+COPY web/package.json web/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
+
+COPY web/ ./
+ENV NEXT_TELEMETRY_DISABLED=1
+RUN npx prisma generate && pnpm build
+
+# ==============================================================================
+# Stage 3: Lightweight production runtime image
+# ==============================================================================
+FROM node:22-alpine AS runner
+
+RUN apk add --no-cache openssl ca-certificates curl && \
+    corepack enable && corepack prepare pnpm@8.9.2 --activate
+
+WORKDIR /app/web
+
+ENV NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1 \
+    PORT=3200 \
+    HOSTNAME=0.0.0.0 \
+    OCULA_AGENT_DIST_DIR=/app/agent/dist
+
+COPY --from=agent-builder /out/dist /app/agent/dist
+COPY --from=web-builder /app/web/package.json ./package.json
+COPY --from=web-builder /app/web/pnpm-lock.yaml ./pnpm-lock.yaml
+COPY --from=web-builder /app/web/next.config.ts ./next.config.ts
+COPY --from=web-builder /app/web/tsconfig.json ./tsconfig.json
+COPY --from=web-builder /app/web/node_modules ./node_modules
+COPY --from=web-builder /app/web/.next ./.next
+COPY --from=web-builder /app/web/prisma ./prisma
+COPY --from=web-builder /app/web/src/lib ./src/lib
+
+COPY deploy/docker-entrypoint.sh /app/docker-entrypoint.sh
+RUN chmod +x /app/docker-entrypoint.sh
+
+EXPOSE 3200
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=3 \
+    CMD curl -sf http://127.0.0.1:3200/ >/dev/null || exit 1
+
+ENTRYPOINT ["/app/docker-entrypoint.sh"]

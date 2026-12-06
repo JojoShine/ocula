@@ -1,0 +1,44 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ocula-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ocula}
+      POSTGRES_USER: ${POSTGRES_USER:-ocula}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    volumes:
+      - ./pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ocula} -d ${POSTGRES_DB:-ocula}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - ocula-internal
+
+  ocula:
+    image: ${OCULA_IMAGE:-ghcr.io/jojoshine/ocula:latest}
+    container_name: ocula-web
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${OCULA_PORT:-3200}:3200"
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-ocula}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-ocula}?schema=public
+      OCULA_ADMIN_USERNAME: ${OCULA_ADMIN_USERNAME:-admin}
+      OCULA_ADMIN_PASSWORD: ${OCULA_ADMIN_PASSWORD:?OCULA_ADMIN_PASSWORD is required}
+      OCULA_SESSION_SECRET: ${OCULA_SESSION_SECRET:?OCULA_SESSION_SECRET is required}
+      OCULA_VAULT_KEY: ${OCULA_VAULT_KEY:-}
+      OCULA_VAULT_TTL_DAYS: ${OCULA_VAULT_TTL_DAYS:-30}
+      OCULA_COOKIE_SECURE: ${OCULA_COOKIE_SECURE:-false}
+      OCULA_AGENT_DIST_DIR: /app/agent/dist
+    networks:
+      - ocula-internal
+
+networks:
+  ocula-internal:
+    driver: bridge

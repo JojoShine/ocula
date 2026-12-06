@@ -1,0 +1,813 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import type { PrismaClient } from "@prisma/client";
+import type { IngestEvent } from "../protocol";
+import {
+  SlidingWindowStore,
+  computePriorityScore,
+  ingestEvents,
+} from "../ingest";
+
+// Lightweight in-memory Prisma mock (no external PostgreSQL needed for fast offline unit tests)
+interface MockStore {
+  assets: Array<Record<string, unknown>>;
+  endpoints: Array<Record<string, unknown>>;
+  sensitiveFields: Array<Record<string, unknown>>;
+  riskRules: Array<Record<string, unknown>>;
+  riskFacts: Array<Record<string, unknown>>;
+  factEvidences: Array<Record<string, unknown>>;
+  graphEdges: Array<Record<string, unknown>>;
+  whitelists: Array<Record<string, unknown>>;
+}
+
+function createMockDb(): { db: PrismaClient; store: MockStore } {
+  let seq = 0;
+  const nextId = (prefix: string) => `${prefix}_${++seq}`;
+
+  const store: MockStore = {
+    assets: [],
+    endpoints: [],
+    sensitiveFields: [],
+    riskRules: [],
+    riskFacts: [],
+    factEvidences: [],
+    graphEdges: [],
+    whitelists: [],
+  };
+
+  const mock = {
+    asset: {
+      findUnique: async ({ where }: { where: { host?: string; id?: string } }) =>
+        store.assets.find(
+          (a) => (where.host ? a.host === where.host : a.id === where.id)
+        ) ?? null,
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        const rec = {
+          id: nextId("asset"),
+          serviceName: null,
+          owner: null,
+          tags: [],
+          ...data,
+        };
+        store.assets.push(rec);
+        return rec;
+      },
+      update: async ({
+        where,
+        data,
+      }: {
+        where: { id: string };
+        data: Record<string, unknown>;
+      }) => {
+        const rec = store.assets.find((a) => a.id === where.id);
+        if (!rec) throw new Error("Asset not found");
+        Object.assign(rec, data);
+        return rec;
+      },
+    },
+    apiEndpoint: {
+      findUnique: async ({
+        where,
+      }: {
+        where: {
+          id?: string;
+          assetId_method_normalizedPath?: {
+            assetId: string;
+            method: string;
+            normalizedPath: string;
+          };
+        };
+      }) => {
+        if (where.assetId_method_normalizedPath) {
+          const { assetId, method, normalizedPath } = where.assetId_method_normalizedPath;
+          return (
+            store.endpoints.find(
+              (e) =>
+                e.assetId === assetId &&
+                e.method === method &&
+                e.normalizedPath === normalizedPath
+            ) ?? null
+          );
+        }
+        return store.endpoints.find((e) => e.id === where.id) ?? null;
+      },
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        const rec = { id: nextId("ep"), ...data };
+        store.endpoints.push(rec);
+        return rec;
+      },
+      update: async ({
+        where,
+        data,
+      }: {
+        where: { id: string };
+        data: Record<string, unknown>;
+      }) => {
+        const rec = store.endpoints.find((e) => e.id === where.id);
+        if (!rec) throw new Error("Endpoint not found");
+        Object.assign(rec, data);
+        return rec;
+      },
+    },
+    sensitiveField: {
+      findUnique: async ({
+        where,
+      }: {
+        where: {
+          endpointId_direction_jsonPath_dataType: {
+            endpointId: string;
+            direction: string;
+            jsonPath: string;
+            dataType: string;
+          };
+        };
+      }) => {
+        const k = where.endpointId_direction_jsonPath_dataType;
+        return (
+          store.sensitiveFields.find(
+            (f) =>
+              f.endpointId === k.endpointId &&
+              f.direction === k.direction &&
+              f.jsonPath === k.jsonPath &&
+              f.dataType === k.dataType
+          ) ?? null
+        );
+      },
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        const rec = { id: nextId("sf"), ...data };
+        store.sensitiveFields.push(rec);
+        return rec;
+      },
+      update: async ({
+        where,
+        data,
+      }: {
+        where: { id: string };
+        data: Record<string, unknown>;
+      }) => {
+        const rec = store.sensitiveFields.find((f) => f.id === where.id);
+        if (!rec) throw new Error("SensitiveField not found");
+        Object.assign(rec, data);
+        return rec;
+      },
+    },
+    riskRule: {
+      findMany: async () => [...store.riskRules],
+      upsert: async ({
+        where,
+        create,
+        update,
+      }: {
+        where: { code: string };
+        create: Record<string, unknown>;
+        update: Record<string, unknown>;
+      }) => {
+        const existing = store.riskRules.find((r) => r.code === where.code);
+        if (existing) {
+          Object.assign(existing, update);
+          return existing;
+        }
+        const rec = { id: nextId("rule"), ...create };
+        store.riskRules.push(rec);
+        return rec;
+      },
+    },
+    riskFact: {
+      findUnique: async ({
+        where,
+      }: {
+        where: {
+          assetId_endpointId_ruleId: {
+            assetId: string;
+            endpointId: string;
+            ruleId: string;
+          };
+        };
+      }) => {
+        const k = where.assetId_endpointId_ruleId;
+        return (
+          store.riskFacts.find(
+            (f) =>
+              f.assetId === k.assetId &&
+              f.endpointId === k.endpointId &&
+              f.ruleId === k.ruleId
+          ) ?? null
+        );
+      },
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        const rec = { id: nextId("fact"), assignee: null, resolutionNote: null, ...data };
+        store.riskFacts.push(rec);
+        return rec;
+      },
+      update: async ({
+        where,
+        data,
+      }: {
+        where: { id: string };
+        data: Record<string, unknown>;
+      }) => {
+        const rec = store.riskFacts.find((f) => f.id === where.id);
+        if (!rec) throw new Error("RiskFact not found");
+        Object.assign(rec, data);
+        return rec;
+      },
+    },
+    factEvidence: {
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        const rec = { id: nextId("ev"), ...data };
+        store.factEvidences.push(rec);
+        return rec;
+      },
+      findMany: async ({
+        where,
+      }: {
+        where: { factId: string };
+      }) => {
+        return store.factEvidences
+          .filter((e) => e.factId === where.factId)
+          .sort(
+            (a, b) =>
+              (b.occurredAt as Date).getTime() - (a.occurredAt as Date).getTime()
+          );
+      },
+      deleteMany: async ({
+        where,
+      }: {
+        where: { id: { in: string[] } };
+      }) => {
+        const toDelete = new Set(where.id.in);
+        const before = store.factEvidences.length;
+        store.factEvidences = store.factEvidences.filter((e) => !toDelete.has(e.id as string));
+        return { count: before - store.factEvidences.length };
+      },
+    },
+    graphEdge: {
+      upsert: async ({
+        where,
+        create,
+        update,
+      }: {
+        where: {
+          fromType_fromId_relation_toType_toId: {
+            fromType: string;
+            fromId: string;
+            relation: string;
+            toType: string;
+            toId: string;
+          };
+        };
+        create: Record<string, unknown>;
+        update: Record<string, unknown>;
+      }) => {
+        const k = where.fromType_fromId_relation_toType_toId;
+        const existing = store.graphEdges.find(
+          (e) =>
+            e.fromType === k.fromType &&
+            e.fromId === k.fromId &&
+            e.relation === k.relation &&
+            e.toType === k.toType &&
+            e.toId === k.toId
+        );
+        if (existing) {
+          const weightUpdate = update.weight as { increment?: number } | undefined;
+          if (weightUpdate?.increment) {
+            existing.weight = (existing.weight as number) + weightUpdate.increment;
+          }
+          existing.lastSeenAt = update.lastSeenAt;
+          existing.metadataJson = update.metadataJson;
+          return existing;
+        }
+        const rec = { id: nextId("edge"), ...create };
+        store.graphEdges.push(rec);
+        return rec;
+      },
+    },
+    ingestWhitelist: {
+      findMany: async () => [...store.whitelists],
+    },
+  };
+
+  return { db: mock as unknown as PrismaClient, store };
+}
+
+function makeEvent(overrides: Partial<IngestEvent> = {}): IngestEvent {
+  return {
+    occurredAt: "2026-12-06T10:00:00.000Z",
+    host: "api.demo.local",
+    method: "GET",
+    rawPath: "/api/v1/users/1001",
+    normalizedPath: "/api/v1/users/{id}",
+    statusCode: 200,
+    authType: "bearer",
+    sourceIp: "10.10.0.15",
+    actorHash: "act_abcdef1234567890",
+    responseBytes: 512,
+    idTokenSample: "id_aaa111",
+    findings: [],
+    securitySignals: [],
+    maskedRequest: {
+      queryKeys: [],
+      headerKeys: ["authorization"],
+      maskedQuery: "",
+      contentType: "application/json",
+    },
+    maskedResponseSnippet: '{"ok":true}',
+    requestKeys: ["$.filter"],
+    responseKeys: ["$.data.id"],
+    ...overrides,
+  };
+}
+
+describe("ingest.ts", () => {
+  let db: PrismaClient;
+  let store: MockStore;
+  let windowStore: SlidingWindowStore;
+
+  beforeEach(() => {
+    const created = createMockDb();
+    db = created.db;
+    store = created.store;
+    windowStore = new SlidingWindowStore();
+  });
+
+  it("auto-infers shadow Asset, ApiEndpoint, SensitiveField and merges metrics/keys", async () => {
+    const res = await ingestEvents(
+      [
+        makeEvent({
+          authType: "none",
+          statusCode: 200,
+          responseBytes: 400,
+          requestKeys: ["$.a"],
+          responseKeys: ["$.phone"],
+          findings: [
+            {
+              direction: "response_body",
+              jsonPath: "$.phone",
+              dataType: "cn_phone",
+              level: "L3",
+              matchedCount: 2,
+              maskedSample: "138****5678",
+            },
+          ],
+        }),
+        makeEvent({
+          occurredAt: "2026-12-06T10:00:10.000Z",
+          authType: "bearer",
+          statusCode: 201,
+          responseBytes: 800,
+          requestKeys: ["$.b"],
+          responseKeys: ["$.email"],
+          findings: [
+            {
+              direction: "response_body",
+              jsonPath: "$.phone",
+              dataType: "cn_phone",
+              level: "L3",
+              matchedCount: 5,
+              maskedSample: "138****5678",
+            },
+          ],
+        }),
+      ],
+      { db, windowStore, agentId: "agent_1" }
+    );
+
+    expect(res.processedEvents).toBe(2);
+    expect(store.assets).toHaveLength(1);
+    expect(store.assets[0].status).toBe("shadow");
+    expect(store.endpoints).toHaveLength(1);
+    expect(store.endpoints[0].isShadow).toBe(true);
+    expect(store.endpoints[0].hitCount).toBe(2);
+    expect(store.endpoints[0].avgResponseBytes).toBe(600);
+    expect(store.endpoints[0].authType).toBe("bearer");
+    expect(store.endpoints[0].statusCodesJson).toEqual({ "200": 1, "201": 1 });
+    expect(store.endpoints[0].requestKeysJson).toEqual(["$.a", "$.b"]);
+    expect(store.endpoints[0].responseKeysJson).toEqual(["$.phone", "$.email"]);
+
+    expect(store.sensitiveFields).toHaveLength(1);
+    expect(store.sensitiveFields[0].maxBatchCount).toBe(5);
+    expect(store.sensitiveFields[0].hitCount).toBe(2);
+  });
+
+  it("triggers all 8 built-in rules accurately (including 60s sliding windows for IDOR and REDTEAM)", async () => {
+    const baseMs = Date.parse("2026-12-06T12:00:00.000Z");
+
+    // Event covering rules 1-6:
+    // UNAUTH_SENSITIVE_PLAINTEXT, BULK_SENSITIVE_EXPORT, QUERY_SENSITIVE_LEAK,
+    // SECRET_KEY_RESPONSE_LEAK, SHADOW_API_SENSITIVE_FLOW, EXCESSIVE_PII_EXPOSURE
+    await ingestEvents(
+      [
+        makeEvent({
+          occurredAt: new Date(baseMs).toISOString(),
+          authType: "none",
+          findings: [
+            {
+              direction: "response_body",
+              jsonPath: "$.items[*].idCard",
+              dataType: "china_id_card",
+              level: "L4",
+              matchedCount: 15,
+              maskedSample: "110*************14",
+            },
+            {
+              direction: "response_body",
+              jsonPath: "$.items[*].phone",
+              dataType: "cn_phone",
+              level: "L3",
+              matchedCount: 10,
+              maskedSample: "138****5678",
+            },
+            {
+              direction: "response_body",
+              jsonPath: "$.config.aliyunAk",
+              dataType: "aliyun_ak",
+              level: "L4",
+              matchedCount: 1,
+              maskedSample: "LTAI************Cd",
+            },
+            {
+              direction: "query",
+              jsonPath: "$.query.phone",
+              dataType: "cn_phone",
+              level: "L3",
+              matchedCount: 1,
+              maskedSample: "138****5678",
+            },
+          ],
+        }),
+      ],
+      { db, windowStore }
+    );
+
+    const ruleCodeById = new Map(store.riskRules.map((r) => [r.id as string, r.code as string]));
+    const firedCodes = new Set(store.riskFacts.map((f) => ruleCodeById.get(f.ruleId as string)));
+
+    expect(firedCodes.has("UNAUTH_SENSITIVE_PLAINTEXT")).toBe(true);
+    expect(firedCodes.has("BULK_SENSITIVE_EXPORT")).toBe(true);
+    expect(firedCodes.has("QUERY_SENSITIVE_LEAK")).toBe(true);
+    expect(firedCodes.has("SECRET_KEY_RESPONSE_LEAK")).toBe(true);
+    expect(firedCodes.has("SHADOW_API_SENSITIVE_FLOW")).toBe(true);
+    expect(firedCodes.has("EXCESSIVE_PII_EXPOSURE")).toBe(true);
+    expect(firedCodes.has("IDOR_TRAVERSAL_BURST")).toBe(false);
+    expect(firedCodes.has("AUTOMATED_REDTEAM_BURST")).toBe(false);
+
+    // Rule 7: IDOR_TRAVERSAL_BURST (>= 30 distinct idTokenSample within 60s on {id} endpoint returning sensitive data)
+    const idorEvents: IngestEvent[] = [];
+    for (let i = 1; i <= 29; i += 1) {
+      idorEvents.push(
+        makeEvent({
+          occurredAt: new Date(baseMs + i * 1000).toISOString(),
+          normalizedPath: "/api/v1/profiles/{id}",
+          rawPath: `/api/v1/profiles/${1000 + i}`,
+          idTokenSample: `id_tok_${i}`,
+          actorHash: "act_idor_attacker",
+          sourceIp: "10.20.0.99",
+          findings: [
+            {
+              direction: "response_body",
+              jsonPath: "$.email",
+              dataType: "email",
+              level: "L2",
+              matchedCount: 1,
+              maskedSample: "al***@corp.local",
+            },
+          ],
+        })
+      );
+    }
+    await ingestEvents(idorEvents, { db, windowStore });
+    expect(
+      store.riskFacts.some((f) => ruleCodeById.get(f.ruleId as string) === "IDOR_TRAVERSAL_BURST")
+    ).toBe(false);
+
+    // 30th distinct ID within 60s triggers IDOR_TRAVERSAL_BURST
+    await ingestEvents(
+      [
+        makeEvent({
+          occurredAt: new Date(baseMs + 30_000).toISOString(),
+          normalizedPath: "/api/v1/profiles/{id}",
+          rawPath: "/api/v1/profiles/1030",
+          idTokenSample: "id_tok_30",
+          actorHash: "act_idor_attacker",
+          sourceIp: "10.20.0.99",
+          findings: [
+            {
+              direction: "response_body",
+              jsonPath: "$.email",
+              dataType: "email",
+              level: "L2",
+              matchedCount: 1,
+              maskedSample: "al***@corp.local",
+            },
+          ],
+        }),
+      ],
+      { db, windowStore }
+    );
+    expect(
+      store.riskFacts.some((f) => ruleCodeById.get(f.ruleId as string) === "IDOR_TRAVERSAL_BURST")
+    ).toBe(true);
+
+    // Rule 8: AUTOMATED_REDTEAM_BURST (>= 25 probes of 401/403/404 within 60s from same sourceIp)
+    const probeEvents: IngestEvent[] = [];
+    const statuses = [401, 403, 404];
+    for (let i = 0; i < 24; i += 1) {
+      probeEvents.push(
+        makeEvent({
+          occurredAt: new Date(baseMs + i * 1000).toISOString(),
+          normalizedPath: `/admin/probe-${i}`,
+          rawPath: `/admin/probe-${i}`,
+          statusCode: statuses[i % 3],
+          sourceIp: "198.51.100.77",
+          actorHash: "",
+          findings: [],
+        })
+      );
+    }
+    await ingestEvents(probeEvents, { db, windowStore });
+    expect(
+      store.riskFacts.some((f) => ruleCodeById.get(f.ruleId as string) === "AUTOMATED_REDTEAM_BURST")
+    ).toBe(false);
+
+    // 25th probe triggers AUTOMATED_REDTEAM_BURST
+    await ingestEvents(
+      [
+        makeEvent({
+          occurredAt: new Date(baseMs + 25_000).toISOString(),
+          normalizedPath: "/admin/probe-25",
+          rawPath: "/admin/probe-25",
+          statusCode: 404,
+          sourceIp: "198.51.100.77",
+          actorHash: "",
+          findings: [],
+        }),
+      ],
+      { db, windowStore }
+    );
+    expect(
+      store.riskFacts.some((f) => ruleCodeById.get(f.ruleId as string) === "AUTOMATED_REDTEAM_BURST")
+    ).toBe(true);
+  });
+
+  it("respects IngestWhitelist across global, asset, endpoint, and rule scopes", async () => {
+    // Whitelist rule SHADOW_API_SENSITIVE_FLOW globally by rule scope
+    store.whitelists.push({
+      id: "wl_1",
+      scope: "rule",
+      assetId: null,
+      endpointId: null,
+      ruleCode: "SHADOW_API_SENSITIVE_FLOW",
+      jsonPath: null,
+      reason: "Staging shadow test",
+    });
+
+    const first = await ingestEvents(
+      [
+        makeEvent({
+          authType: "none",
+          findings: [
+            {
+              direction: "response_body",
+              jsonPath: "$.phone",
+              dataType: "cn_phone",
+              level: "L3",
+              matchedCount: 1,
+              maskedSample: "138****5678",
+            },
+          ],
+        }),
+      ],
+      { db, windowStore }
+    );
+
+    const ruleCodeById = new Map(store.riskRules.map((r) => [r.id as string, r.code as string]));
+    const codes = store.riskFacts.map((f) => ruleCodeById.get(f.ruleId as string));
+    expect(codes).toContain("UNAUTH_SENSITIVE_PLAINTEXT");
+    expect(codes).not.toContain("SHADOW_API_SENSITIVE_FLOW");
+    expect(first.skippedByWhitelist).toBe(1);
+
+    // Add asset-scoped whitelist and verify subsequent hits are skipped
+    store.whitelists.push({
+      id: "wl_2",
+      scope: "asset",
+      assetId: store.assets[0].id as string,
+      endpointId: null,
+      ruleCode: null,
+      jsonPath: null,
+      reason: "Asset exempted",
+    });
+
+    const beforeCount = store.riskFacts[0].occurrenceCount as number;
+    const second = await ingestEvents(
+      [
+        makeEvent({
+          authType: "none",
+          findings: [
+            {
+              direction: "response_body",
+              jsonPath: "$.phone",
+              dataType: "cn_phone",
+              level: "L3",
+              matchedCount: 1,
+              maskedSample: "138****5678",
+            },
+          ],
+        }),
+      ],
+      { db, windowStore }
+    );
+    expect(second.skippedByWhitelist).toBe(2);
+    expect(store.riskFacts[0].occurrenceCount).toBe(beforeCount);
+  });
+
+  it("reopens fixed facts with reopenCount+1 and preserves false_positive/accepted statuses", async () => {
+    const ev = makeEvent({
+      authType: "none",
+      findings: [
+        {
+          direction: "response_body",
+          jsonPath: "$.phone",
+          dataType: "cn_phone",
+          level: "L3",
+          matchedCount: 2,
+          maskedSample: "138****5678",
+        },
+      ],
+    });
+
+    await ingestEvents([ev], { db, windowStore });
+    const ruleCodeById = new Map(store.riskRules.map((r) => [r.id as string, r.code as string]));
+    const unauthFact = store.riskFacts.find(
+      (f) => ruleCodeById.get(f.ruleId as string) === "UNAUTH_SENSITIVE_PLAINTEXT"
+    )!;
+    const shadowFact = store.riskFacts.find(
+      (f) => ruleCodeById.get(f.ruleId as string) === "SHADOW_API_SENSITIVE_FLOW"
+    )!;
+
+    // Mark one fixed and one false_positive
+    unauthFact.status = "fixed";
+    shadowFact.status = "false_positive";
+
+    const res = await ingestEvents(
+      [
+        makeEvent({
+          ...ev,
+          occurredAt: "2026-12-06T10:05:00.000Z",
+        }),
+      ],
+      { db, windowStore }
+    );
+
+    expect(res.factsReopened).toBe(1);
+    expect(unauthFact.status).toBe("reopened");
+    expect(unauthFact.reopenCount).toBe(1);
+    expect(unauthFact.occurrenceCount).toBe(2);
+
+    // false_positive stays false_positive while updating occurrenceCount
+    expect(shadowFact.status).toBe("false_positive");
+    expect(shadowFact.occurrenceCount).toBe(2);
+  });
+
+  it("retains recent 20 evidences plus the peak sample when fact evidences exceed 20", async () => {
+    const baseMs = Date.parse("2026-12-06T11:00:00.000Z");
+    // Only trigger QUERY_SENSITIVE_LEAK (bearer + L2 email in query -> only 1 rule fires)
+    const batch: IngestEvent[] = [];
+    for (let i = 0; i < 25; i += 1) {
+      batch.push(
+        makeEvent({
+          occurredAt: new Date(baseMs + i * 1000).toISOString(),
+          authType: "bearer",
+          findings: [
+            {
+              direction: "query",
+              jsonPath: "$.query.email",
+              dataType: "email",
+              level: "L2",
+              // Put peak sample at index 0 (oldest) so it falls outside recent 20
+              matchedCount: i === 0 ? 99 : 1,
+              maskedSample: "al***@example.com",
+            },
+          ],
+        })
+      );
+    }
+
+    await ingestEvents(batch, { db, windowStore });
+    expect(store.riskFacts).toHaveLength(1);
+    const factId = store.riskFacts[0].id as string;
+    const kept = store.factEvidences.filter((e) => e.factId === factId);
+
+    // 20 recent + 1 peak = 21
+    expect(kept.length).toBe(21);
+    expect(kept.some((e) => e.matchedCount === 99)).toBe(true);
+  });
+
+  it("maintains GraphEdge relations (EXPOSES, FLOWS_DATA, HAS_FACT, REFERENCES, CALLED) and ranks priority scores", async () => {
+    await ingestEvents(
+      [
+        makeEvent({
+          authType: "none",
+          findings: [
+            {
+              direction: "response_body",
+              jsonPath: "$.idCard",
+              dataType: "china_id_card",
+              level: "L4",
+              matchedCount: 5,
+              maskedSample: "110*************14",
+            },
+          ],
+        }),
+      ],
+      { db, windowStore }
+    );
+
+    const relations = new Set(store.graphEdges.map((e) => e.relation));
+    expect(relations.has("EXPOSES")).toBe(true);
+    expect(relations.has("FLOWS_DATA")).toBe(true);
+    expect(relations.has("HAS_FACT")).toBe(true);
+    expect(relations.has("REFERENCES")).toBe(true);
+    expect(relations.has("CALLED")).toBe(true);
+
+    const highRiskScore = computePriorityScore({
+      severity: "critical",
+      exposure: "public",
+      environment: "prod",
+      authType: "none",
+      isShadow: true,
+      inTheWild: true,
+      maxAffectedRecords: 120,
+      occurrenceCount: 15,
+      reopenCount: 1,
+    });
+    const lowRiskScore = computePriorityScore({
+      severity: "low",
+      exposure: "internal",
+      environment: "staging",
+      authType: "bearer",
+      isShadow: false,
+      inTheWild: false,
+      maxAffectedRecords: 1,
+      occurrenceCount: 1,
+      reopenCount: 0,
+    });
+
+    expect(highRiskScore).toBeGreaterThan(lowRiskScore);
+    expect(highRiskScore).toBeLessThanOrEqual(100);
+    expect(lowRiskScore).toBeGreaterThanOrEqual(0);
+  });
+
+  it("enforces defense-in-depth second-pass sanitization so zero plaintext secrets reach FactEvidence", async () => {
+    const rawIdCard = "110101199003074514";
+    const rawPhone = "13987654321";
+    const rawAk = "LTAI5t9XyZ1234567890AbCd";
+    const rawPassword = "PlaintextDbPassword!99";
+
+    await ingestEvents(
+      [
+        makeEvent({
+          authType: "none",
+          findings: [
+            {
+              direction: "response_body",
+              jsonPath: "$.idCard",
+              dataType: "china_id_card",
+              level: "L4",
+              matchedCount: 1,
+              // Simulate a buggy/untrusted agent sending raw plaintext!
+              maskedSample: rawIdCard,
+            },
+            {
+              direction: "response_body",
+              jsonPath: "$.password",
+              dataType: "password",
+              level: "L4",
+              matchedCount: 1,
+              maskedSample: rawPassword,
+            },
+          ],
+          maskedRequest: {
+            queryKeys: ["phone", "password"],
+            headerKeys: [],
+            maskedQuery: `phone=${rawPhone}&password=${rawPassword}`,
+            contentType: "application/json",
+          },
+          maskedResponseSnippet: JSON.stringify({
+            idCard: rawIdCard,
+            phone: rawPhone,
+            ak: rawAk,
+            password: rawPassword,
+          }),
+        }),
+      ],
+      { db, windowStore }
+    );
+
+    expect(store.factEvidences.length).toBeGreaterThan(0);
+    const serializedEvidences = JSON.stringify(store.factEvidences);
+
+    expect(serializedEvidences).not.toContain(rawIdCard);
+    expect(serializedEvidences).not.toContain(rawPhone);
+    expect(serializedEvidences).not.toContain(rawAk);
+    expect(serializedEvidences).not.toContain(rawPassword);
+  });
+});

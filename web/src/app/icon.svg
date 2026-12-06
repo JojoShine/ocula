@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect width="64" height="64" rx="14" fill="#0B0F19"/>
+  <g transform="translate(4 12.75) scale(0.875)">
+    <path
+      d="M6 22 Q16 7.5 28.5 5.5 M6 22 Q16 36.5 28.5 38.5 M35.5 5.5 Q48 7.5 58 22 M35.5 38.5 Q48 36.5 58 22"
+      stroke="#FFFFFF"
+      stroke-width="2.9"
+      stroke-linecap="butt"
+      stroke-linejoin="miter"
+    />
+    <path
+      d="M18.5 11.5 A13.5 13.5 0 0 0 18.5 32.5 M45.5 11.5 A13.5 13.5 0 0 1 45.5 32.5"
+      stroke="#FFFFFF"
+      stroke-width="1.9"
+      stroke-linecap="butt"
+    />
+    <line x1="8.2" y1="22" x2="21.2" y2="22" stroke="#22D3EE" stroke-width="1.8"/>
+    <line x1="42.8" y1="22" x2="55.8" y2="22" stroke="#22D3EE" stroke-width="1.8"/>
+    <circle cx="16" cy="22" r="2.2" fill="#22D3EE"/>
+    <circle cx="48" cy="22" r="2.2" fill="#22D3EE"/>
+    <circle cx="6" cy="22" r="2.8" fill="#FFFFFF"/>
+    <circle cx="58" cy="22" r="2.8" fill="#FFFFFF"/>
+    <polygon
+      points="27.85,12 36.15,12 42,17.85 42,26.15 36.15,32 27.85,32 22,26.15 22,17.85"
+      stroke="#FFFFFF"
+      stroke-width="3.4"
+      stroke-linejoin="miter"
+      fill="none"
+    />
+    <circle cx="32" cy="22" r="3.6" fill="#22D3EE"/>
+  </g>
+</svg>

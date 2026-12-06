@@ -1,0 +1,936 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  EyeOff,
+  Globe,
+  Lock,
+  Network,
+  RefreshCw,
+  Save,
+  ScanSearch,
+  Search,
+  Server,
+  ShieldAlert,
+  ShieldCheck,
+} from "lucide-react";
+import { Input } from "@/components/ui/Input";
+import { Pagination } from "@/components/ui/Pagination";
+import { Select, type SelectOption } from "@/components/ui/Select";
+import { TermTooltip } from "@/components/ui/TermTooltip";
+import {
+  apiFetch,
+  ASSET_STATUS_LABEL,
+  AUTH_TYPE_LABEL,
+  ENVIRONMENT_LABEL,
+  EXPOSURE_LABEL,
+  formatDateTime,
+  formatRelativeTime,
+  getDataTypeLabel,
+  LEVEL_BADGE_CLASS,
+  type AssetEnvironment,
+  type AssetExposure,
+  type AssetItemDTO,
+  type AssetsListResponse,
+  type AssetStatus,
+  type PatchAssetPayload,
+} from "@/lib/ui-types";
+
+export interface AssetsTabProps {
+  initialAssetId?: string;
+  onInspectInGraph?: (assetId: string) => void;
+}
+
+const METHOD_BADGE_CLASS: Record<string, string> = {
+  GET: "bg-sky-100 text-sky-800 border-sky-300 dark:bg-sky-950/70 dark:text-sky-300 dark:border-sky-800",
+  POST: "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800",
+  PUT: "bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-800",
+  PATCH: "bg-violet-100 text-violet-800 border-violet-300 dark:bg-violet-950/70 dark:text-violet-300 dark:border-violet-800",
+  DELETE: "bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/70 dark:text-rose-300 dark:border-rose-800",
+};
+
+const ASSET_STATUS_CLASS: Record<string, string> = {
+  shadow:
+    "bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-800",
+  registered:
+    "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800",
+  ignored:
+    "bg-slate-100 text-slate-600 border-slate-300 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700",
+};
+
+const EXPOSURE_FILTER_OPTIONS: SelectOption<string>[] = [
+  { value: "", label: "全部暴露面" },
+  { value: "public", label: "公网暴露" },
+  { value: "internal", label: "仅内网" },
+  { value: "unknown", label: "未知暴露面" },
+];
+
+const ENV_OPTIONS: SelectOption<AssetEnvironment>[] = [
+  { value: "prod", label: "生产 (prod)" },
+  { value: "staging", label: "预发 (staging)" },
+  { value: "internal", label: "内网 (internal)" },
+  { value: "unknown", label: "未知 (unknown)" },
+];
+
+const EXPOSURE_OPTIONS: SelectOption<AssetExposure>[] = [
+  { value: "public", label: "公网暴露 (public)" },
+  { value: "internal", label: "仅内网 (internal)" },
+  { value: "unknown", label: "未知 (unknown)" },
+];
+
+const ASSET_STATUS_OPTIONS: SelectOption<AssetStatus>[] = [
+  { value: "shadow", label: "影子资产" },
+  { value: "registered", label: "已纳管" },
+  { value: "ignored", label: "已忽略" },
+];
+
+const DIRECTION_LABEL: Record<string, string> = {
+  response_body: "响应",
+  response: "响应",
+  request_body: "请求",
+  request: "请求",
+  query: "Query",
+  header: "Header",
+};
+
+function getDirectionLabel(direction: string): string {
+  return DIRECTION_LABEL[direction] ?? direction;
+}
+
+export function AssetsTab({
+  initialAssetId,
+  onInspectInGraph,
+}: AssetsTabProps) {
+  const [assets, setAssets] = useState<AssetItemDTO[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Filters & Pagination
+  const [search, setSearch] = useState("");
+  const [shadowOnly, setShadowOnly] = useState(false);
+  const [exposureFilter, setExposureFilter] = useState<string>("");
+  const [endpointShadowOnly, setEndpointShadowOnly] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const [endpointPage, setEndpointPage] = useState(1);
+  const [endpointPageSize, setEndpointPageSize] = useState(10);
+
+  // Selection & Edit form
+  const [selectedId, setSelectedId] = useState<string | null>(
+    initialAssetId ?? null
+  );
+  const [editServiceName, setEditServiceName] = useState("");
+  const [editOwner, setEditOwner] = useState("");
+  const [editEnv, setEditEnv] = useState<AssetEnvironment>("unknown");
+  const [editExposure, setEditExposure] = useState<AssetExposure>("unknown");
+  const [editStatus, setEditStatus] = useState<AssetStatus>("shadow");
+  const [editScanTargetUrl, setEditScanTargetUrl] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [togglingEpId, setTogglingEpId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
+
+  const loadAssets = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const params = new URLSearchParams();
+      params.set("page", String(page));
+      params.set("pageSize", String(pageSize));
+      if (search.trim()) params.set("search", search.trim());
+      if (shadowOnly) params.set("status", "shadow");
+      if (exposureFilter) params.set("exposure", exposureFilter);
+      const qs = params.toString();
+      const res = await apiFetch<AssetsListResponse>(
+        `/api/v1/assets${qs ? `?${qs}` : ""}`
+      );
+      setAssets(res.assets);
+      const nextTotal = res.pagination?.total ?? res.total ?? res.assets.length;
+      const nextTotalPages =
+        res.pagination?.totalPages ??
+        res.totalPages ??
+        Math.max(1, Math.ceil(nextTotal / pageSize));
+      setTotal(nextTotal);
+      setTotalPages(nextTotalPages);
+      if (page > nextTotalPages) {
+        setPage(nextTotalPages);
+      }
+      setSelectedId((prev) => {
+        if (prev && res.assets.some((a) => a.id === prev)) return prev;
+        if (initialAssetId && res.assets.some((a) => a.id === initialAssetId)) {
+          return initialAssetId;
+        }
+        return res.assets[0]?.id ?? null;
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "加载资产台账失败");
+    } finally {
+      setLoading(false);
+    }
+  }, [search, shadowOnly, exposureFilter, page, pageSize, initialAssetId]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadAssets();
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [loadAssets]);
+
+  const selectedAsset = useMemo(
+    () => assets.find((a) => a.id === selectedId) ?? null,
+    [assets, selectedId]
+  );
+
+  useEffect(() => {
+    setEndpointPage(1);
+  }, [selectedId]);
+
+  useEffect(() => {
+    if (!selectedAsset) return;
+    setEditServiceName(selectedAsset.serviceName ?? "");
+    setEditOwner(selectedAsset.owner ?? "");
+    setEditEnv((selectedAsset.environment as AssetEnvironment) || "unknown");
+    setEditExposure((selectedAsset.exposure as AssetExposure) || "unknown");
+    setEditStatus((selectedAsset.status as AssetStatus) || "shadow");
+    setEditScanTargetUrl(selectedAsset.scanTargetUrl ?? "");
+    setFeedback(null);
+  }, [selectedAsset]);
+
+  const patchAsset = async (
+    assetId: string,
+    payload: PatchAssetPayload,
+    successText: string
+  ) => {
+    setSaving(true);
+    setFeedback(null);
+    try {
+      await apiFetch(`/api/v1/assets/${assetId}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+      await loadAssets();
+      setFeedback({ type: "success", text: successText });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "更新资产失败",
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveAsset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedAsset) return;
+    await patchAsset(
+      selectedAsset.id,
+      {
+        serviceName: editServiceName.trim() || null,
+        owner: editOwner.trim() || null,
+        environment: editEnv,
+        exposure: editExposure,
+        status: editStatus,
+      },
+      "资产归属与暴露面属性已保存"
+    );
+  };
+
+  const handleQuickClaim = async (asset: AssetItemDTO) => {
+    await patchAsset(
+      asset.id,
+      {
+        status: "registered",
+        owner: asset.owner || editOwner.trim() || "security-admin",
+      },
+      `已认领「${asset.serviceName || asset.host}」并清除其影子接口标记`
+    );
+  };
+
+  const handleToggleScanAuthorized = async (asset: AssetItemDTO) => {
+    const nextAuthorized = !asset.scanAuthorized;
+    await patchAsset(
+      asset.id,
+      { scanAuthorized: nextAuthorized },
+      nextAuthorized
+        ? `已授权「${asset.serviceName || asset.host}」参与受控主动自查`
+        : `已取消「${asset.serviceName || asset.host}」的主动自查授权`
+    );
+  };
+
+  const handleSaveScanTargetUrl = async () => {
+    if (!selectedAsset) return;
+    await patchAsset(
+      selectedAsset.id,
+      { scanTargetUrl: editScanTargetUrl.trim() || null },
+      editScanTargetUrl.trim()
+        ? "已保存主动自查覆盖探测入口地址"
+        : "已清除覆盖地址，将使用默认资产 host 探测"
+    );
+  };
+
+  const handleToggleEndpointShadow = async (
+    epId: string,
+    currentShadow: boolean
+  ) => {
+    setTogglingEpId(epId);
+    setFeedback(null);
+    try {
+      await apiFetch(`/api/v1/endpoints/${epId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ isShadow: !currentShadow }),
+      });
+      await loadAssets();
+      setFeedback({
+        type: "success",
+        text: currentShadow ? "已将该接口转为已纳管接口" : "已重新标记为影子接口",
+      });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "更新接口状态失败",
+      });
+    } finally {
+      setTogglingEpId(null);
+    }
+  };
+
+  const visibleEndpoints = useMemo(() => {
+    if (!selectedAsset) return [];
+    if (!endpointShadowOnly) return selectedAsset.endpoints;
+    return selectedAsset.endpoints.filter((ep) => ep.isShadow);
+  }, [selectedAsset, endpointShadowOnly]);
+
+  const endpointTotalPages = Math.max(
+    1,
+    Math.ceil(visibleEndpoints.length / endpointPageSize)
+  );
+  const safeEndpointPage = Math.min(
+    Math.max(1, endpointPage),
+    endpointTotalPages
+  );
+  const pagedEndpoints = useMemo(() => {
+    const start = (safeEndpointPage - 1) * endpointPageSize;
+    return visibleEndpoints.slice(start, start + endpointPageSize);
+  }, [visibleEndpoints, safeEndpointPage, endpointPageSize]);
+
+  return (
+    <div className="flex h-full min-h-0 w-full flex-col gap-4 lg:flex-row">
+      {/* Left Column: Asset Inventory List */}
+      <section className="flex max-h-[420px] w-full shrink-0 flex-col rounded-xl border border-slate-200 bg-white shadow-sm lg:h-full lg:max-h-none lg:min-h-0 lg:w-[320px] xl:w-[350px] dark:border-slate-800 dark:bg-slate-900">
+        <div className="relative z-10 shrink-0 space-y-3 border-b border-slate-200 p-4 dark:border-slate-800">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              服务资产列表 ({total})
+            </h2>
+            <button
+              type="button"
+              onClick={() => void loadAssets()}
+              className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+              title="刷新列表"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
+              />
+            </button>
+          </div>
+
+          {/* Search */}
+          <Input
+            size="sm"
+            type="text"
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
+            placeholder="搜索 Host / 服务名 / 责任人 / 接口路径..."
+            leftIcon={<Search className="h-3.5 w-3.5" />}
+          />
+
+          {/* Filters */}
+          <div className="flex items-center gap-2">
+            <div className="inline-flex shrink-0 items-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setShadowOnly((prev) => !prev);
+                  setPage(1);
+                }}
+                className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
+                  shadowOnly
+                    ? "border-amber-400 bg-amber-100 text-amber-900 dark:border-amber-700 dark:bg-amber-950/70 dark:text-amber-200"
+                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                }`}
+              >
+                <EyeOff className="h-3.5 w-3.5" />
+                <span>仅看影子</span>
+              </button>
+              <TermTooltip termKey="shadow_asset" />
+            </div>
+
+            <Select
+              size="sm"
+              value={exposureFilter}
+              onChange={(v) => {
+                setExposureFilter(v);
+                setPage(1);
+              }}
+              options={EXPOSURE_FILTER_OPTIONS}
+              ariaLabel="暴露面筛选"
+              className="min-w-0 flex-1"
+            />
+          </div>
+        </div>
+
+        {/* Error */}
+        {error && (
+          <div className="m-4 flex items-center gap-2 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {/* Asset Cards */}
+        <div className="min-h-0 flex-1 divide-y divide-slate-200 overflow-y-auto rounded-b-xl dark:divide-slate-800">
+          {!loading && assets.length === 0 ? (
+            <div className="px-4 py-12 text-center text-xs text-slate-500 dark:text-slate-400">
+              未匹配到符合条件的 API 服务资产
+            </div>
+          ) : (
+            assets.map((asset) => {
+              const isSelected = asset.id === selectedId;
+              return (
+                <div
+                  key={asset.id}
+                  onClick={() => setSelectedId(asset.id)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setSelectedId(asset.id);
+                    }
+                  }}
+                  className={`cursor-pointer p-4 transition-colors ${
+                    isSelected
+                      ? "border-l-2 border-l-cyan-500 bg-cyan-50/80 dark:border-l-cyan-500 dark:bg-cyan-950/60"
+                      : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <Server className="h-3.5 w-3.5 shrink-0 text-cyan-600 dark:text-cyan-400" />
+                        <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          {asset.serviceName || asset.host}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 truncate font-mono text-xs text-slate-500 dark:text-slate-400">
+                        {asset.host}
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                        ASSET_STATUS_CLASS[asset.status] ??
+                        ASSET_STATUS_CLASS.ignored
+                      }`}
+                    >
+                      {ASSET_STATUS_LABEL[asset.status] ?? asset.status}
+                    </span>
+                  </div>
+
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                      {ENVIRONMENT_LABEL[asset.environment] ?? asset.environment}
+                    </span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 font-medium ${
+                        asset.exposure === "public"
+                          ? "bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300"
+                          : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                      }`}
+                    >
+                      {EXPOSURE_LABEL[asset.exposure] ?? asset.exposure}
+                    </span>
+                    {asset.owner && (
+                      <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                        负责人: {asset.owner}
+                      </span>
+                    )}
+                    {asset.scanAuthorized && (
+                      <span className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 font-medium text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                        <ScanSearch className="h-3 w-3" />
+                        已授权自查
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="mt-2.5 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                    <div className="flex items-center gap-3 tabular-nums">
+                      <span>接口 {asset.endpointsCount}</span>
+                      {asset.shadowEndpointsCount > 0 && (
+                        <span className="font-semibold text-amber-600 dark:text-amber-400">
+                          影子 {asset.shadowEndpointsCount}
+                        </span>
+                      )}
+                      {asset.activeRiskFactsCount > 0 && (
+                        <span className="font-semibold text-rose-600 dark:text-rose-400">
+                          事实 {asset.activeRiskFactsCount}
+                        </span>
+                      )}
+                    </div>
+
+                    {asset.status === "shadow" && (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleQuickClaim(asset);
+                        }}
+                        className="rounded-md bg-emerald-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
+                      >
+                        一键认领
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+        <Pagination
+          compact
+          page={page}
+          pageSize={pageSize}
+          total={total}
+          totalPages={totalPages}
+          pageSizeOptions={[10, 20, 50]}
+          onPageChange={setPage}
+          onPageSizeChange={(n) => {
+            setPageSize(n);
+            setPage(1);
+          }}
+          className="shrink-0 border-t border-slate-200 px-3 py-2.5 dark:border-slate-800"
+        />
+      </section>
+
+      {/* Right Column: Selected Asset Metadata + Endpoints */}
+      <section className="flex min-w-0 flex-1 flex-col gap-4 lg:h-full lg:min-h-0 lg:overflow-y-auto lg:pr-1">
+        {!selectedAsset ? (
+          <div className="flex min-h-[240px] flex-1 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400">
+            请在左侧选择一个服务资产查看其归属配置与 API 接口列表
+          </div>
+        ) : (
+          <>
+            {/* Asset Header & Inline Governance Form */}
+            <div className="relative z-10 shrink-0 overflow-visible rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                      {selectedAsset.serviceName || selectedAsset.host}
+                    </h3>
+                    <span
+                      className={`rounded border px-2 py-0.5 text-xs font-semibold ${
+                        ASSET_STATUS_CLASS[selectedAsset.status] ??
+                        ASSET_STATUS_CLASS.ignored
+                      }`}
+                    >
+                      {ASSET_STATUS_LABEL[selectedAsset.status] ??
+                        selectedAsset.status}
+                    </span>
+                    {selectedAsset.status === "shadow" && (
+                      <TermTooltip termKey="shadow_asset" className="ml-0" />
+                    )}
+                  </div>
+                  <p className="mt-1 font-mono text-xs text-slate-500 dark:text-slate-400">
+                    {selectedAsset.host} · 最近活跃{" "}
+                    {formatRelativeTime(selectedAsset.lastSeenAt)}
+                    {selectedAsset.lastScannedAt && (
+                      <>
+                        {" "}
+                        · 最近自查{" "}
+                        <span
+                          title={formatDateTime(selectedAsset.lastScannedAt)}
+                          className="text-cyan-700 dark:text-cyan-300"
+                        >
+                          {formatDateTime(selectedAsset.lastScannedAt)}
+                        </span>
+                      </>
+                    )}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedAsset.status === "shadow" && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void handleQuickClaim(selectedAsset)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      <span>一键认领归属</span>
+                    </button>
+                  )}
+                  {onInspectInGraph && (
+                    <button
+                      type="button"
+                      onClick={() => onInspectInGraph(selectedAsset.id)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-300 bg-cyan-50 px-3 py-1.5 text-xs font-semibold text-cyan-800 transition-colors hover:bg-cyan-100 dark:border-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-200 dark:hover:bg-cyan-900/60"
+                    >
+                      <Network className="h-3.5 w-3.5" />
+                      <span>在图谱中查看</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {feedback && (
+                <div
+                  className={`mt-4 flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${
+                    feedback.type === "success"
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200"
+                      : "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-200"
+                  }`}
+                >
+                  {feedback.type === "success" ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                  )}
+                  <span>{feedback.text}</span>
+                </div>
+              )}
+
+              {/* Edit Form */}
+              <form
+                onSubmit={handleSaveAsset}
+                className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5"
+              >
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                    服务名称
+                  </label>
+                  <Input
+                    size="sm"
+                    type="text"
+                    value={editServiceName}
+                    onChange={(e) => setEditServiceName(e.target.value)}
+                    placeholder="如：用户中心 API"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                    责任人
+                  </label>
+                  <Input
+                    size="sm"
+                    type="text"
+                    value={editOwner}
+                    onChange={(e) => setEditOwner(e.target.value)}
+                    placeholder="如：alice / 支付团队"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                    部署环境
+                  </label>
+                  <Select<AssetEnvironment>
+                    size="sm"
+                    value={editEnv}
+                    onChange={setEditEnv}
+                    options={ENV_OPTIONS}
+                    ariaLabel="部署环境"
+                    className="w-full"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                    暴露面
+                  </label>
+                  <Select<AssetExposure>
+                    size="sm"
+                    value={editExposure}
+                    onChange={setEditExposure}
+                    options={EXPOSURE_OPTIONS}
+                    ariaLabel="暴露面"
+                    className="w-full"
+                  />
+                </div>
+
+                <div className="sm:col-span-2 xl:col-span-1">
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                    纳管状态
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <Select<AssetStatus>
+                      size="sm"
+                      value={editStatus}
+                      onChange={setEditStatus}
+                      options={ASSET_STATUS_OPTIONS}
+                      ariaLabel="纳管状态"
+                      className="min-w-0 flex-1"
+                    />
+                    <button
+                      type="submit"
+                      disabled={saving}
+                      title="保存更改"
+                      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-cyan-600 px-3 text-xs font-medium text-white transition-colors hover:bg-cyan-500 active:bg-cyan-700 disabled:opacity-60 dark:bg-cyan-600 dark:text-white dark:hover:bg-cyan-500"
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      <span>保存</span>
+                    </button>
+                  </div>
+                </div>
+              </form>
+
+              {/* Active Scan Whitelist & Target URL Override */}
+              <div className="mt-4 flex flex-col gap-3 rounded-lg border border-slate-200 bg-slate-50/80 p-3.5 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800 dark:bg-slate-950/60">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={selectedAsset.scanAuthorized}
+                    disabled={saving}
+                    onClick={() => void handleToggleScanAuthorized(selectedAsset)}
+                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus:outline-none focus:ring-2 focus:ring-cyan-500/30 disabled:opacity-60 ${
+                      selectedAsset.scanAuthorized
+                        ? "bg-emerald-600 dark:bg-emerald-500"
+                        : "bg-slate-300 dark:bg-slate-700"
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                        selectedAsset.scanAuthorized ? "translate-x-4" : "translate-x-0"
+                      }`}
+                    />
+                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      允许主动自查
+                    </span>
+                    <TermTooltip termKey="scan_authorized" iconSize={12} className="ml-0" />
+                    <span
+                      className={`rounded border px-1.5 py-0.5 text-[11px] font-semibold ${
+                        selectedAsset.scanAuthorized
+                          ? "border-emerald-300 bg-emerald-100 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300"
+                          : "border-slate-300 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400"
+                      }`}
+                    >
+                      {selectedAsset.scanAuthorized ? "已授权自查" : "未授权"}
+                    </span>
+                  </div>
+                  {selectedAsset.lastScannedAt && (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+                      <Clock className="h-3 w-3 text-cyan-600 dark:text-cyan-400" />
+                      最近自查 {formatDateTime(selectedAsset.lastScannedAt)}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex min-w-0 flex-1 items-center gap-2 sm:max-w-md">
+                  <Input
+                    size="sm"
+                    type="url"
+                    value={editScanTargetUrl}
+                    onChange={(e) => setEditScanTargetUrl(e.target.value)}
+                    placeholder="可选，覆盖默认 host，如 http://127.0.0.1:18090"
+                    containerClassName="min-w-0 flex-1"
+                  />
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleSaveScanTargetUrl()}
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 transition-colors hover:border-cyan-400 hover:text-cyan-700 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-cyan-600 dark:hover:text-cyan-300"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    <span>保存地址</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Endpoints List under Asset */}
+            <div className="shrink-0 rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+                <div className="flex items-center gap-2">
+                  <Globe className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />
+                  <h4 className="inline-flex items-center text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    <span>
+                      关联 API 接口 ({visibleEndpoints.length} /{" "}
+                      {selectedAsset.endpointsCount})
+                    </span>
+                    <TermTooltip termKey="path_normalize" />
+                  </h4>
+                </div>
+                <div className="inline-flex items-center">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={endpointShadowOnly}
+                      onChange={(e) => {
+                        setEndpointShadowOnly(e.target.checked);
+                        setEndpointPage(1);
+                      }}
+                      className="h-3.5 w-3.5 rounded border-slate-300 accent-cyan-600 focus:outline-none focus:ring-2 focus:ring-cyan-500/30 dark:border-slate-600 dark:bg-slate-800"
+                    />
+                    <span>仅显示影子接口 ({selectedAsset.shadowEndpointsCount})</span>
+                  </label>
+                  <TermTooltip termKey="shadow_api" />
+                </div>
+              </div>
+
+              {visibleEndpoints.length === 0 ? (
+                <div className="px-5 py-12 text-center text-xs text-slate-500 dark:text-slate-400">
+                  该筛选条件下暂无 API 接口记录
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {pagedEndpoints.map((ep) => {
+                    const isUnauth = ep.authType === "none";
+                    return (
+                      <div
+                        key={ep.id}
+                        className="p-4 transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`rounded border px-1.5 py-0.5 font-mono text-[11px] font-bold ${
+                                  METHOD_BADGE_CLASS[ep.method.toUpperCase()] ??
+                                  "bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700"
+                                }`}
+                              >
+                                {ep.method}
+                              </span>
+                              <span className="break-all font-mono text-sm font-medium text-slate-900 dark:text-slate-100">
+                                {ep.normalizedPath}
+                              </span>
+                              {ep.isShadow && (
+                                <span className="inline-flex items-center">
+                                  <span className="rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:border-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
+                                    影子接口
+                                  </span>
+                                  <TermTooltip termKey="shadow_api" iconSize={12} />
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Auth + Stats */}
+                            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                              <span className="inline-flex items-center">
+                                <span
+                                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium ${
+                                    isUnauth
+                                      ? "border-rose-300 bg-rose-100 text-rose-800 dark:border-rose-800 dark:bg-rose-950/70 dark:text-rose-300"
+                                      : "border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                                  }`}
+                                >
+                                  <Lock className="h-3 w-3" />
+                                  <span>
+                                    {AUTH_TYPE_LABEL[ep.authType] ?? ep.authType}
+                                  </span>
+                                </span>
+                                {isUnauth && <TermTooltip termKey="auth_none" iconSize={12} />}
+                              </span>
+
+                              <span
+                                className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                                  ep.activeRiskFactsCount > 0
+                                    ? "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300"
+                                    : "border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400"
+                                }`}
+                              >
+                                <ShieldAlert className="h-3 w-3" />
+                                <span>活跃事实 {ep.activeRiskFactsCount}</span>
+                              </span>
+
+                              <span className="text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                                命中 {ep.hitCount} 次 · 最近{" "}
+                                {formatRelativeTime(ep.lastSeenAt)}
+                              </span>
+                            </div>
+
+                            {/* Sensitive Fields Tags */}
+                            {ep.sensitiveFields.length > 0 && (
+                              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                                {ep.sensitiveFields.map((sf) => (
+                                  <span
+                                    key={sf.id}
+                                    title={`${getDirectionLabel(sf.direction)} (${sf.direction}) · ${sf.jsonPath} · 单次最大 ${sf.maxBatchCount} 条 · 命中 ${sf.hitCount} 次`}
+                                    className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium ${
+                                      LEVEL_BADGE_CLASS[sf.level] ??
+                                      LEVEL_BADGE_CLASS.L1
+                                    }`}
+                                  >
+                                    <span className="font-bold">{sf.level}</span>
+                                    <span>{getDataTypeLabel(sf.dataType)}</span>
+                                    <span className="font-mono text-[10px] opacity-80">
+                                      ({getDirectionLabel(sf.direction)})
+                                    </span>
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={togglingEpId === ep.id}
+                            onClick={() =>
+                              void handleToggleEndpointShadow(
+                                ep.id,
+                                ep.isShadow
+                              )
+                            }
+                            className="shrink-0 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                          >
+                            {togglingEpId === ep.id
+                              ? "处理中..."
+                              : ep.isShadow
+                                ? "标记已纳管"
+                                : "标为影子"}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              <Pagination
+                compact
+                page={safeEndpointPage}
+                pageSize={endpointPageSize}
+                total={visibleEndpoints.length}
+                totalPages={endpointTotalPages}
+                pageSizeOptions={[10, 20, 50]}
+                onPageChange={setEndpointPage}
+                onPageSizeChange={(n) => {
+                  setEndpointPageSize(n);
+                  setEndpointPage(1);
+                }}
+                className="border-t border-slate-200 px-4 py-3 dark:border-slate-800"
+              />
+            </div>
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
+
+export default AssetsTab;

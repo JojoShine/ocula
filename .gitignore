@@ -1,0 +1,42 @@
+# Dependencies
+node_modules/
+web/node_modules/
+.pnpm-store/
+
+# Next.js & TypeScript build outputs
+web/.next/
+web/out/
+.next/
+out/
+*.tsbuildinfo
+
+# Environment variables
+.env
+.env.*
+!.env.example
+!web/.env.example
+!deploy/.env.example
+*.local
+
+# Testing & coverage
+coverage/
+web/coverage/
+*.lcov
+
+# Go build artifacts
+agent/bin/
+agent/dist/
+agent/ocula-agent
+*.exe
+*.out
+*.test
+
+# Local deployment runtime data
+deploy/pgdata/
+
+# Logs & OS files
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.DS_Store
+Thumbs.db

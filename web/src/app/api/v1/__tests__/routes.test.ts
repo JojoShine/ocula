@@ -1,0 +1,293 @@
+import { gzipSync } from "node:zlib";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { generateAgentToken, getAdminCredentials, SESSION_COOKIE_NAME } from "@/lib/auth";
+
+const { mockPrisma, mockIngestEvents } = vi.hoisted(() => ({
+  mockPrisma: {
+    agentNode: {
+      findUnique: vi.fn(),
+      update: vi.fn(),
+    },
+    auditLog: {
+      create: vi.fn(),
+    },
+  },
+  mockIngestEvents: vi.fn(),
+}));
+
+vi.mock("@/lib/prisma", () => ({
+  default: mockPrisma,
+  prisma: mockPrisma,
+}));
+
+vi.mock("@/lib/ingest", () => ({
+  ingestEvents: mockIngestEvents,
+}));
+
+import { GET as healthGet } from "../health/route";
+import { POST as loginPost } from "../auth/login/route";
+import { POST as logoutPost } from "../auth/logout/route";
+import { GET as meGet } from "../auth/me/route";
+import { POST as ingestBatchPost } from "../ingest/batch/route";
+import { POST as heartbeatPost } from "../agents/heartbeat/route";
+import { POST as ingestHarPost } from "../ingest/har/route";
+import { GET as overviewGet } from "../overview/route";
+import { GET as graphGet } from "../graph/route";
+import { GET as assetsGet } from "../assets/route";
+import { GET as factsGet } from "../facts/route";
+import { GET as agentsGet } from "../agents/route";
+import { GET as rulesGet } from "../rules/route";
+import { GET as whitelistsGet } from "../whitelists/route";
+
+describe("Ocula /api/v1 Route Handlers", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockPrisma.auditLog.create.mockResolvedValue({ id: "audit_1" });
+  });
+
+  it("allows unauthenticated access to /api/v1/health", async () => {
+    const res = await healthGet();
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({
+      ok: true,
+      service: "ocula-web",
+    });
+  });
+
+  it("rejects unauthenticated requests to admin endpoints with 401", async () => {
+    const base = "http://localhost:3000";
+    const responses = await Promise.all([
+      overviewGet(new Request(`${base}/api/v1/overview`)),
+      graphGet(new Request(`${base}/api/v1/graph`)),
+      assetsGet(new Request(`${base}/api/v1/assets`)),
+      factsGet(new Request(`${base}/api/v1/facts`)),
+      agentsGet(new Request(`${base}/api/v1/agents`)),
+      rulesGet(new Request(`${base}/api/v1/rules`)),
+      whitelistsGet(new Request(`${base}/api/v1/whitelists`)),
+      ingestHarPost(
+        new Request(`${base}/api/v1/ingest/har`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ har: { log: { entries: [] } } }),
+        })
+      ),
+    ]);
+
+    for (const res of responses) {
+      expect(res.status).toBe(401);
+    }
+  });
+
+  it("rejects unauthenticated or revoked agent requests with 401", async () => {
+    const base = "http://localhost:3000";
+    const batchNoAuth = await ingestBatchPost(
+      new Request(`${base}/api/v1/ingest/batch`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ events: [] }),
+      })
+    );
+    expect(batchNoAuth.status).toBe(401);
+
+    const hbNoAuth = await heartbeatPost(
+      new Request(`${base}/api/v1/agents/heartbeat`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ version: "0.1.0" }),
+      })
+    );
+    expect(hbNoAuth.status).toBe(401);
+
+    // Revoked agent token must also be rejected
+    const revoked = generateAgentToken();
+    mockPrisma.agentNode.findUnique.mockResolvedValue({
+      id: "agt_revoked",
+      name: "revoked-agent",
+      tokenHash: revoked.tokenHash,
+      tokenPrefix: revoked.tokenPrefix,
+      status: "revoked",
+    });
+
+    const batchRevoked = await ingestBatchPost(
+      new Request(`${base}/api/v1/ingest/batch`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${revoked.token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ events: [] }),
+      })
+    );
+    expect(batchRevoked.status).toBe(401);
+  });
+
+  it("logs in admin, sets HttpOnly signed cookie, verifies /auth/me, and clears on logout", async () => {
+    const creds = getAdminCredentials();
+
+    // Bad password -> 401
+    const badRes = await loginPost(
+      new Request("http://localhost:3000/api/v1/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ username: creds.username, password: "wrong-password" }),
+      })
+    );
+    expect(badRes.status).toBe(401);
+
+    // Valid login -> 200 + Set-Cookie + AuditLog
+    const okRes = await loginPost(
+      new Request("http://localhost:3000/api/v1/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(creds),
+      })
+    );
+    expect(okRes.status).toBe(200);
+    await expect(okRes.json()).resolves.toEqual({
+      ok: true,
+      username: creds.username,
+    });
+    expect(mockPrisma.auditLog.create).toHaveBeenCalledTimes(1);
+
+    const setCookie = okRes.headers.get("set-cookie") ?? "";
+    expect(setCookie).toContain(`${SESSION_COOKIE_NAME}=`);
+    expect(setCookie.toLowerCase()).toContain("httponly");
+    expect(setCookie.toLowerCase()).toContain("samesite=lax");
+    expect(setCookie.toLowerCase()).toContain("path=/");
+
+    const cookiePair = setCookie.split(";")[0];
+
+    // /auth/me with signed cookie -> authenticated
+    const meOk = await meGet(
+      new Request("http://localhost:3000/api/v1/auth/me", {
+        headers: { cookie: cookiePair },
+      })
+    );
+    expect(meOk.status).toBe(200);
+    await expect(meOk.json()).resolves.toEqual({
+      authenticated: true,
+      username: creds.username,
+    });
+
+    // /auth/me without cookie -> unauthenticated
+    const meAnon = await meGet(new Request("http://localhost:3000/api/v1/auth/me"));
+    await expect(meAnon.json()).resolves.toEqual({
+      authenticated: false,
+      username: null,
+    });
+
+    // /auth/logout clears cookie
+    const logoutRes = await logoutPost(
+      new Request("http://localhost:3000/api/v1/auth/logout", { method: "POST" })
+    );
+    expect(logoutRes.status).toBe(200);
+    expect(logoutRes.headers.get("set-cookie") ?? "").toContain("Max-Age=0");
+  });
+
+  it("decompresses gzip payload on /api/v1/ingest/batch, validates schema, and calls ingestEvents", async () => {
+    const active = generateAgentToken();
+    mockPrisma.agentNode.findUnique.mockResolvedValue({
+      id: "agt_active_1",
+      name: "edge-proxy-1",
+      tokenHash: active.tokenHash,
+      tokenPrefix: active.tokenPrefix,
+      status: "active",
+      mode: "proxy",
+    });
+    mockPrisma.agentNode.update.mockResolvedValue({ id: "agt_active_1" });
+    mockIngestEvents.mockResolvedValue({
+      processedEvents: 1,
+      assetsUpserted: 1,
+      endpointsUpserted: 1,
+      sensitiveFieldsUpserted: 1,
+      factsTriggered: 1,
+      factsCreated: 1,
+      factsReopened: 0,
+      evidencesCreated: 1,
+      edgesUpserted: 4,
+      skippedByWhitelist: 0,
+    });
+
+    const payload = {
+      agentVersion: "0.1.0",
+      mode: "proxy",
+      events: [
+        {
+          occurredAt: "2026-12-06T05:00:00.000Z",
+          host: "api.example.com",
+          method: "GET",
+          rawPath: "/api/users/10042",
+          normalizedPath: "/api/users/{id}",
+          statusCode: 200,
+          authType: "none",
+          sourceIp: "10.0.0.5",
+          actorHash: "actor_abc",
+          responseBytes: 512,
+          findings: [
+            {
+              direction: "response_body",
+              jsonPath: "$.data.phone",
+              dataType: "cn_phone",
+              level: "L3",
+              matchedCount: 1,
+              maskedSample: "138****8000",
+            },
+          ],
+          maskedRequest: {
+            queryKeys: [],
+            headerKeys: ["host"],
+            maskedQuery: "",
+            contentType: "application/json",
+          },
+          maskedResponseSnippet: '{"phone":"138****8000"}',
+          requestKeys: [],
+          responseKeys: ["data.phone"],
+        },
+      ],
+    };
+
+    const gzBody = gzipSync(Buffer.from(JSON.stringify(payload), "utf8"));
+    const res = await ingestBatchPost(
+      new Request("http://localhost:3000/api/v1/ingest/batch", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${active.token}`,
+          "content-type": "application/json",
+          "content-encoding": "gzip",
+        },
+        body: new Uint8Array(gzBody),
+      })
+    );
+
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.ok).toBe(true);
+    expect(json.accepted).toBe(1);
+    expect(json.summary.processedEvents).toBe(1);
+    expect(mockIngestEvents).toHaveBeenCalledTimes(1);
+    expect(mockIngestEvents).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({
+          host: "api.example.com",
+          normalizedPath: "/api/users/{id}",
+        }),
+      ]),
+      { agentId: "agt_active_1" }
+    );
+    expect(mockPrisma.agentNode.update).toHaveBeenCalledTimes(1);
+
+    // Invalid gzip data -> 400
+    const badGzipRes = await ingestBatchPost(
+      new Request("http://localhost:3000/api/v1/ingest/batch", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${active.token}`,
+          "content-type": "application/json",
+          "content-encoding": "gzip",
+        },
+        body: new Uint8Array(Buffer.from("not-valid-gzip")),
+      })
+    );
+    expect(badGzipRes.status).toBe(400);
+  });
+});

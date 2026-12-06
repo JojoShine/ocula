@@ -1,0 +1,465 @@
+import { NextResponse } from "next/server";
+import prisma from "@/lib/prisma";
+import { requireAdminSession } from "@/lib/api-auth";
+import { evaluateWhitelistHealth, hasLocalOverride } from "@/lib/governance";
+
+const ACTIVE_FACT_STATUSES = ["open", "confirmed", "reopened"];
+const LEVEL_WEIGHT: Record<string, number> = {
+  L4: 4,
+  L3: 3,
+  L2: 2,
+  L1: 1,
+};
+const SEVERITY_WEIGHT: Record<string, number> = {
+  critical: 4,
+  high: 3,
+  medium: 2,
+  low: 1,
+};
+
+function formatUtcDateKey(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
+export async function GET(req: Request) {
+  const auth = requireAdminSession(req);
+  if (!auth.ok) return auth.response;
+
+  const now = new Date();
+  const onlineSince = new Date(now.getTime() - 2 * 60 * 1000);
+
+  // Build 7-day bucket keys (today - 6 days .. today in UTC)
+  const startOfTodayUtc = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate()
+  );
+  const sevenDaysStart = new Date(startOfTodayUtc - 6 * 24 * 60 * 60 * 1000);
+  const trendMap = new Map<
+    string,
+    { date: string; newFacts: number; evidences: number }
+  >();
+  for (let i = 6; i >= 0; i--) {
+    const day = new Date(startOfTodayUtc - i * 24 * 60 * 60 * 1000);
+    const key = formatUtcDateKey(day);
+    trendMap.set(key, { date: key, newFacts: 0, evidences: 0 });
+  }
+
+  const [
+    assetsTotal,
+    shadowAssets,
+    endpointsTotal,
+    shadowEndpoints,
+    openFactsTotal,
+    criticalHighFacts,
+    reopenedFacts,
+    sensitiveFieldsTotal,
+    onlineAgents,
+    priorityFacts,
+    allSensitiveFields,
+    recentFacts,
+    recentEvidences,
+    activeSeverityGroups,
+    allStatusGroups,
+    authGroups,
+    assetsWithStats,
+    rulesWithFacts,
+    allWhitelists,
+    allRulesGovernance,
+  ] = await Promise.all([
+    prisma.asset.count(),
+    prisma.asset.count({ where: { status: "shadow" } }),
+    prisma.apiEndpoint.count(),
+    prisma.apiEndpoint.count({ where: { isShadow: true } }),
+    prisma.riskFact.count({ where: { status: { in: ACTIVE_FACT_STATUSES } } }),
+    prisma.riskFact.count({
+      where: {
+        status: { in: ACTIVE_FACT_STATUSES },
+        severity: { in: ["critical", "high"] },
+      },
+    }),
+    prisma.riskFact.count({ where: { status: "reopened" } }),
+    prisma.sensitiveField.count(),
+    prisma.agentNode.count({
+      where: {
+        status: "active",
+        lastHeartbeatAt: { gte: onlineSince },
+      },
+    }),
+    prisma.riskFact.findMany({
+      where: { status: { in: ACTIVE_FACT_STATUSES } },
+      orderBy: [{ priorityScore: "desc" }, { lastSeenAt: "desc" }],
+      take: 10,
+      include: {
+        asset: {
+          select: {
+            id: true,
+            host: true,
+            serviceName: true,
+            environment: true,
+            exposure: true,
+            status: true,
+          },
+        },
+        endpoint: {
+          select: {
+            id: true,
+            method: true,
+            normalizedPath: true,
+            authType: true,
+            isShadow: true,
+          },
+        },
+        rule: {
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            severity: true,
+            owaspApiTag: true,
+            inTheWild: true,
+          },
+        },
+      },
+    }),
+    prisma.sensitiveField.findMany({
+      select: {
+        dataType: true,
+        level: true,
+        endpointId: true,
+        hitCount: true,
+      },
+    }),
+    prisma.riskFact.findMany({
+      where: { firstSeenAt: { gte: sevenDaysStart } },
+      select: { firstSeenAt: true },
+    }),
+    prisma.factEvidence.findMany({
+      where: { occurredAt: { gte: sevenDaysStart } },
+      select: { occurredAt: true },
+    }),
+    prisma.riskFact.groupBy({
+      by: ["severity"],
+      where: { status: { in: ACTIVE_FACT_STATUSES } },
+      _count: { _all: true },
+    }),
+    prisma.riskFact.groupBy({
+      by: ["status"],
+      _count: { _all: true },
+    }),
+    prisma.apiEndpoint.groupBy({
+      by: ["authType"],
+      _count: { _all: true },
+    }),
+    prisma.asset.findMany({
+      select: {
+        id: true,
+        host: true,
+        serviceName: true,
+        status: true,
+        exposure: true,
+        endpoints: {
+          select: {
+            isShadow: true,
+            _count: {
+              select: { sensitiveFields: true },
+            },
+          },
+        },
+        riskFacts: {
+          where: { status: { in: ACTIVE_FACT_STATUSES } },
+          select: {
+            severity: true,
+            priorityScore: true,
+          },
+        },
+      },
+    }),
+    prisma.riskRule.findMany({
+      where: { riskFacts: { some: {} } },
+      select: {
+        code: true,
+        name: true,
+        severity: true,
+        owaspApiTag: true,
+        inTheWild: true,
+        riskFacts: {
+          select: {
+            occurrenceCount: true,
+          },
+        },
+      },
+    }),
+    prisma.ingestWhitelist.findMany({
+      select: {
+        status: true,
+        expiresAt: true,
+        hitCount: true,
+        lastHitAt: true,
+        createdAt: true,
+      },
+    }),
+    prisma.riskRule.findMany({
+      select: {
+        mode: true,
+        localOverrideJson: true,
+      },
+    }),
+  ]);
+
+  // Aggregate sensitiveDistribution by (dataType, level)
+  const distMap = new Map<
+    string,
+    {
+      dataType: string;
+      level: string;
+      endpoints: Set<string>;
+      fieldCount: number;
+      totalHits: number;
+    }
+  >();
+
+  for (const field of allSensitiveFields) {
+    const key = `${field.dataType}::${field.level}`;
+    let entry = distMap.get(key);
+    if (!entry) {
+      entry = {
+        dataType: field.dataType,
+        level: field.level,
+        endpoints: new Set<string>(),
+        fieldCount: 0,
+        totalHits: 0,
+      };
+      distMap.set(key, entry);
+    }
+    entry.endpoints.add(field.endpointId);
+    entry.fieldCount += 1;
+    entry.totalHits += field.hitCount;
+  }
+
+  const sensitiveDistribution = Array.from(distMap.values())
+    .map((entry) => ({
+      dataType: entry.dataType,
+      level: entry.level,
+      endpointCount: entry.endpoints.size,
+      fieldCount: entry.fieldCount,
+      totalHits: entry.totalHits,
+    }))
+    .sort((a, b) => {
+      const levelDiff =
+        (LEVEL_WEIGHT[b.level] ?? 0) - (LEVEL_WEIGHT[a.level] ?? 0);
+      if (levelDiff !== 0) return levelDiff;
+      return b.totalHits - a.totalHits;
+    });
+
+  // Aggregate 7-day trend
+  for (const f of recentFacts) {
+    const key = formatUtcDateKey(f.firstSeenAt);
+    const bucket = trendMap.get(key);
+    if (bucket) bucket.newFacts += 1;
+  }
+  for (const e of recentEvidences) {
+    const key = formatUtcDateKey(e.occurredAt);
+    const bucket = trendMap.get(key);
+    if (bucket) bucket.evidences += 1;
+  }
+
+  // Aggregate severityBreakdown (active facts)
+  const severityBreakdown = {
+    critical: 0,
+    high: 0,
+    medium: 0,
+    low: 0,
+  };
+  for (const row of activeSeverityGroups) {
+    if (row.severity === "critical") severityBreakdown.critical = row._count._all;
+    else if (row.severity === "high") severityBreakdown.high = row._count._all;
+    else if (row.severity === "medium") severityBreakdown.medium = row._count._all;
+    else if (row.severity === "low") severityBreakdown.low = row._count._all;
+  }
+
+  // Aggregate statusBreakdown (all facts)
+  const statusBreakdown = {
+    open: 0,
+    reopened: 0,
+    confirmed: 0,
+    fixed: 0,
+    false_positive: 0,
+    accepted: 0,
+    observing: 0,
+  };
+  for (const row of allStatusGroups) {
+    if (row.status === "open") statusBreakdown.open = row._count._all;
+    else if (row.status === "reopened") statusBreakdown.reopened = row._count._all;
+    else if (row.status === "confirmed") statusBreakdown.confirmed = row._count._all;
+    else if (row.status === "fixed") statusBreakdown.fixed = row._count._all;
+    else if (row.status === "false_positive")
+      statusBreakdown.false_positive = row._count._all;
+    else if (row.status === "accepted") statusBreakdown.accepted = row._count._all;
+    else if (row.status === "observing") statusBreakdown.observing = row._count._all;
+  }
+
+  // Aggregate governanceSummary (whitelist TTL/drift/zombie + rule observe/override)
+  const nowMs = now.getTime();
+  let expiringWhitelists = 0;
+  let expiredWhitelists = 0;
+  let driftedWhitelists = 0;
+  let zombieWhitelists = 0;
+
+  for (const wl of allWhitelists) {
+    const health = evaluateWhitelistHealth(wl, nowMs);
+    if (wl.status === "drifted") driftedWhitelists += 1;
+    if (health.isExpired) expiredWhitelists += 1;
+    if (health.isExpiringSoon) expiringWhitelists += 1;
+    if (health.isZombie) zombieWhitelists += 1;
+  }
+
+  let observeRulesCount = 0;
+  let overriddenRulesCount = 0;
+  for (const rule of allRulesGovernance) {
+    if (rule.mode === "observe") observeRulesCount += 1;
+    if (hasLocalOverride(rule.localOverrideJson)) overriddenRulesCount += 1;
+  }
+
+  const governanceSummary = {
+    expiringWhitelists,
+    expiredWhitelists,
+    driftedWhitelists,
+    zombieWhitelists,
+    observeRulesCount,
+    observingFactsCount: statusBreakdown.observing,
+    overriddenRulesCount,
+  };
+
+  // Aggregate authBreakdown by ApiEndpoint.authType
+  const authBreakdown = authGroups
+    .map((row) => ({
+      authType: row.authType || "unknown",
+      count: row._count._all,
+    }))
+    .sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      if (a.authType === "none") return -1;
+      if (b.authType === "none") return 1;
+      return a.authType.localeCompare(b.authType);
+    });
+
+  // Aggregate topRiskyAssets (Top 5 sorted by critical/high facts & max priority)
+  const topRiskyAssets = assetsWithStats
+    .map((asset) => {
+      const endpointCount = asset.endpoints.length;
+      let shadowEndpointCount = 0;
+      let sensitiveFieldCount = 0;
+      for (const ep of asset.endpoints) {
+        if (ep.isShadow) shadowEndpointCount += 1;
+        sensitiveFieldCount += ep._count.sensitiveFields;
+      }
+
+      const openFactsCount = asset.riskFacts.length;
+      let criticalHighCount = 0;
+      let maxPriority = 0;
+      for (const fact of asset.riskFacts) {
+        if (fact.severity === "critical" || fact.severity === "high") {
+          criticalHighCount += 1;
+        }
+        if (fact.priorityScore > maxPriority) {
+          maxPriority = fact.priorityScore;
+        }
+      }
+
+      return {
+        id: asset.id,
+        host: asset.host,
+        serviceName: asset.serviceName,
+        status: asset.status,
+        exposure: asset.exposure,
+        endpointCount,
+        shadowEndpointCount,
+        openFactsCount,
+        sensitiveFieldCount,
+        maxPriority,
+        _criticalHighCount: criticalHighCount,
+      };
+    })
+    .sort((a, b) => {
+      if (b._criticalHighCount !== a._criticalHighCount) {
+        return b._criticalHighCount - a._criticalHighCount;
+      }
+      if (b.maxPriority !== a.maxPriority) {
+        return b.maxPriority - a.maxPriority;
+      }
+      if (b.openFactsCount !== a.openFactsCount) {
+        return b.openFactsCount - a.openFactsCount;
+      }
+      if (b.sensitiveFieldCount !== a.sensitiveFieldCount) {
+        return b.sensitiveFieldCount - a.sensitiveFieldCount;
+      }
+      if (b.shadowEndpointCount !== a.shadowEndpointCount) {
+        return b.shadowEndpointCount - a.shadowEndpointCount;
+      }
+      return b.endpointCount - a.endpointCount;
+    })
+    .slice(0, 5)
+    .map(({ _criticalHighCount: _, ...rest }) => rest);
+
+  // Aggregate ruleHitBreakdown (Top 6 rules)
+  const ruleHitBreakdown = rulesWithFacts
+    .map((rule) => {
+      const factCount = rule.riskFacts.length;
+      let totalOccurrences = 0;
+      for (const fact of rule.riskFacts) {
+        totalOccurrences += fact.occurrenceCount;
+      }
+      return {
+        code: rule.code,
+        name: rule.name,
+        severity: rule.severity,
+        owaspApiTag: rule.owaspApiTag,
+        inTheWild: rule.inTheWild,
+        factCount,
+        totalOccurrences,
+      };
+    })
+    .sort((a, b) => {
+      if (b.factCount !== a.factCount) return b.factCount - a.factCount;
+      if (b.totalOccurrences !== a.totalOccurrences) {
+        return b.totalOccurrences - a.totalOccurrences;
+      }
+      return (
+        (SEVERITY_WEIGHT[b.severity] ?? 0) - (SEVERITY_WEIGHT[a.severity] ?? 0)
+      );
+    })
+    .slice(0, 6);
+
+  return NextResponse.json({
+    kpi: {
+      assetsTotal,
+      shadowAssets,
+      endpointsTotal,
+      shadowEndpoints,
+      openFactsTotal,
+      criticalHighFacts,
+      reopenedFacts,
+      sensitiveFieldsTotal,
+      onlineAgents,
+    },
+    assetsTotal,
+    shadowAssets,
+    endpointsTotal,
+    shadowEndpoints,
+    openFactsTotal,
+    criticalHighFacts,
+    reopenedFacts,
+    sensitiveFieldsTotal,
+    onlineAgents,
+    priorityFacts,
+    sensitiveDistribution,
+    recentTrend: Array.from(trendMap.values()),
+    severityBreakdown,
+    statusBreakdown,
+    authBreakdown,
+    topRiskyAssets,
+    ruleHitBreakdown,
+    governanceSummary,
+  });
+}

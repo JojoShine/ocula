@@ -1,0 +1,514 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import {
+  BookOpen,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Download,
+  FileCode2,
+  HardDriveDownload,
+  Info,
+  RefreshCw,
+  Terminal,
+} from "lucide-react";
+import { apiFetch } from "@/lib/ui-types";
+
+export interface AgentPackagesCardProps {
+  serverUrl?: string;
+  token?: string;
+}
+
+type GuideMode = "sniff" | "proxy";
+
+const PLACEHOLDER_TOKEN = "<你的采集器_TOKEN>";
+
+function escapeSingleQuote(value: string): string {
+  return value.replace(/'/g, "'\\''");
+}
+
+function isPlaceholderToken(value: string): boolean {
+  const trimmed = value.trim();
+  return (
+    trimmed.length === 0 ||
+    trimmed === PLACEHOLDER_TOKEN ||
+    trimmed === "<YOUR_AGENT_TOKEN>" ||
+    /^<[^>]+>$/.test(trimmed)
+  );
+}
+
+interface CommandBlockProps {
+  label: string;
+  hint?: string;
+  command: string;
+  copyKey: string;
+  copiedKey: string | null;
+  onCopy: (key: string, text: string) => void;
+  tone?: "default" | "danger";
+}
+
+function CommandBlock({
+  label,
+  hint,
+  command,
+  copyKey,
+  copiedKey,
+  onCopy,
+  tone = "default",
+}: CommandBlockProps) {
+  const isCopied = copiedKey === copyKey;
+  return (
+    <div className="space-y-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span
+          className={`text-xs font-medium ${
+            tone === "danger"
+              ? "text-rose-700 dark:text-rose-300"
+              : "text-slate-700 dark:text-slate-200"
+          }`}
+        >
+          {label}
+        </span>
+        <button
+          type="button"
+          onClick={() => onCopy(copyKey, command)}
+          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+        >
+          {isCopied ? (
+            <>
+              <Check className="h-3 w-3 text-emerald-500" />
+              <span className="text-emerald-600 dark:text-emerald-400">已复制</span>
+            </>
+          ) : (
+            <>
+              <Copy className="h-3 w-3" />
+              <span>复制命令</span>
+            </>
+          )}
+        </button>
+      </div>
+      <pre className="overflow-x-auto rounded-lg border border-slate-800 bg-slate-900 px-3 py-2.5 font-mono text-[11.5px] leading-relaxed text-slate-100 dark:border-slate-700/80 dark:bg-slate-950 dark:text-emerald-200">
+        <code>{command}</code>
+      </pre>
+      {hint && (
+        <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
+          {hint}
+        </p>
+      )}
+    </div>
+  );
+}
+
+interface AgentPackageDTO {
+  os: string;
+  arch: string;
+  label: string;
+  filename: string;
+  available: boolean;
+  sizeBytes: number | null;
+  sha256: string | null;
+  updatedAt: string | null;
+  downloadPath: string;
+}
+
+interface AgentPackagesResponse {
+  distRoot: string;
+  packages: AgentPackageDTO[];
+  installScriptPath: string;
+}
+
+function formatBytes(bytes: number | null): string {
+  if (bytes === null || !Number.isFinite(bytes)) return "—";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function AgentPackagesCard({ serverUrl, token }: AgentPackagesCardProps = {}) {
+  const [data, setData] = useState<AgentPackagesResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [guideOpen, setGuideOpen] = useState(true);
+  const [guideMode, setGuideMode] = useState<GuideMode>("sniff");
+  const [clientOrigin, setClientOrigin] = useState("http://localhost:3000");
+
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.location.origin) {
+      setClientOrigin(window.location.origin);
+    }
+  }, []);
+
+  const loadPackages = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      setData(await apiFetch<AgentPackagesResponse>("/api/v1/agents/packages"));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "加载安装包列表失败");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadPackages();
+  }, [loadPackages]);
+
+  async function handleCopy(key: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2000);
+    } catch {
+      setError("复制失败，请手动复制");
+    }
+  }
+
+  const installScriptPath = data?.installScriptPath ?? "/api/v1/agents/install.sh";
+  const effectiveServerUrl = (serverUrl?.trim() || clientOrigin).replace(/\/+$/, "");
+  const hasRealToken = Boolean(token && !isPlaceholderToken(token));
+  const effectiveToken = hasRealToken ? token!.trim() : PLACEHOLDER_TOKEN;
+
+  const safeServer = escapeSingleQuote(effectiveServerUrl);
+  const safeToken = escapeSingleQuote(effectiveToken);
+
+  const step1SniffCmd = [
+    "# 可选：校验文件完整性（核对上方卡片中的 SHA-256）",
+    "sha256sum ocula-agent-linux-amd64",
+    "chmod +x ocula-agent-linux-amd64 && sudo mv ocula-agent-linux-amd64 /usr/local/bin/ocula-agent",
+  ].join("\n");
+
+  const step1ProxyCmd = [
+    "# 可选：校验文件完整性（Apple Silicon 示例，Intel 请替换为 darwin-amd64）",
+    "shasum -a 256 ocula-agent-darwin-arm64",
+    "chmod +x ocula-agent-darwin-arm64 && sudo mv ocula-agent-darwin-arm64 /usr/local/bin/ocula-agent",
+  ].join("\n");
+
+  const step2SniffForegroundCmd = `sudo /usr/local/bin/ocula-agent --mode sniff --server '${safeServer}' --token '${safeToken}'`;
+
+  const step2SniffSystemdCmd = [
+    "sudo tee /etc/systemd/system/ocula-agent.service >/dev/null <<'EOF'",
+    "[Unit]",
+    "Description=Ocula Traffic Collector Agent",
+    "After=network-online.target",
+    "Wants=network-online.target",
+    "",
+    "[Service]",
+    "Type=simple",
+    `ExecStart=/usr/local/bin/ocula-agent --mode sniff --server '${safeServer}' --token '${safeToken}' --iface any --ports auto`,
+    "Restart=always",
+    "RestartSec=5",
+    "LimitNOFILE=65536",
+    "",
+    "[Install]",
+    "WantedBy=multi-user.target",
+    "EOF",
+    "sudo systemctl daemon-reload && sudo systemctl enable --now ocula-agent",
+  ].join("\n");
+
+  const step2ProxyCmd = `/usr/local/bin/ocula-agent --mode proxy --listen 127.0.0.1:18080 --target http://127.0.0.1:8080 --server '${safeServer}' --token '${safeToken}'`;
+
+  const step3StatusCmd = [
+    "sudo systemctl status ocula-agent",
+    "sudo journalctl -u ocula-agent -f",
+  ].join("\n");
+
+  const step3UninstallCmd =
+    "sudo systemctl disable --now ocula-agent && sudo rm -f /etc/systemd/system/ocula-agent.service /usr/local/bin/ocula-agent";
+
+  const step3ProxyUninstallCmd = "sudo rm -f /usr/local/bin/ocula-agent";
+
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <HardDriveDownload className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Agent 安装包下载中心</h3>
+          </div>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            采集器二进制随 Ocula 控制台内置托管（目录可通过{" "}
+            <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[11px] text-slate-700 dark:bg-slate-800 dark:text-slate-300">OCULA_AGENT_DIST_DIR</code>{" "}
+            配置），支持内网/离线机器直接浏览器下载后上传运行，无需外网。
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <button type="button" onClick={() => void loadPackages()} disabled={loading} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700">
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            <span>刷新</span>
+          </button>
+          <a href={installScriptPath} download="ocula-agent-install.sh" className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-cyan-300 bg-cyan-50 px-3 text-xs font-medium text-cyan-800 hover:bg-cyan-100 dark:border-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-200 dark:hover:bg-cyan-900/60">
+            <FileCode2 className="h-3.5 w-3.5" />
+            <span>下载 install.sh 脚本</span>
+          </a>
+        </div>
+      </div>
+
+      {error && (
+        <div className="mt-3 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300">{error}</div>
+      )}
+
+      <div className="mt-3.5 grid gap-3 md:grid-cols-2">
+        {(data?.packages ?? []).map((pkg) => {
+          const key = `${pkg.os}/${pkg.arch}`;
+          const isCopied = copiedKey === key;
+          return (
+            <div key={key} className="flex flex-col justify-between gap-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">{pkg.label}</span>
+                    <span className="rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-400">{key}</span>
+                  </div>
+                  <div className="mt-1 flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                    <span className="font-mono">{pkg.filename}</span>
+                    <span>·</span>
+                    <span className="tabular-nums font-medium text-slate-700 dark:text-slate-300">{formatBytes(pkg.sizeBytes)}</span>
+                  </div>
+                </div>
+                <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${pkg.available ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300" : "bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400"}`}>
+                  {pkg.available ? "已就绪" : "未构建"}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 pt-2 dark:border-slate-800">
+                {pkg.sha256 ? (
+                  <button type="button" onClick={() => void handleCopy(key, pkg.sha256!)} title={`点击复制完整 SHA-256：${pkg.sha256}`} className="inline-flex items-center gap-1.5 rounded bg-white px-2 py-1 font-mono text-[11px] text-slate-600 ring-1 ring-slate-200 hover:text-slate-900 dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-700 dark:hover:text-white">
+                    <span>SHA-256: {pkg.sha256.slice(0, 16)}…</span>
+                    {isCopied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                  </button>
+                ) : (
+                  <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">SHA-256: 暂无校验值</span>
+                )}
+                {pkg.available ? (
+                  <a href={pkg.downloadPath} download={pkg.filename} className="inline-flex items-center gap-1.5 rounded-md bg-cyan-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-cyan-500 active:bg-cyan-700 dark:bg-cyan-600 dark:text-white dark:hover:bg-cyan-500">
+                    <Download className="h-3.5 w-3.5" />
+                    <span>下载二进制</span>
+                  </a>
+                ) : (
+                  <span className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-md bg-slate-200 px-2.5 py-1 text-xs font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-500">
+                    <Download className="h-3.5 w-3.5" />
+                    <span>下载二进制</span>
+                  </span>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="mt-4 overflow-hidden rounded-xl border border-slate-200 bg-slate-50/80 dark:border-slate-800 dark:bg-slate-950/60">
+        <button
+          type="button"
+          onClick={() => setGuideOpen((prev) => !prev)}
+          aria-expanded={guideOpen}
+          className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-slate-100/80 dark:hover:bg-slate-900/70"
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
+            <BookOpen className="h-4 w-4 shrink-0 text-cyan-600 dark:text-cyan-400" />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  下载后如何使用（离线部署 3 步走）
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                    hasRealToken
+                      ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300"
+                      : "bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300"
+                  }`}
+                >
+                  {hasRealToken ? "已自动填入专属 Token" : "当前使用占位 Token"}
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
+                支持内网 / 离线机器上传二进制后零外网启动，命令已自动带入当前服务端回连地址{" "}
+                <code className="rounded bg-slate-200/80 px-1 py-0.5 font-mono text-[10.5px] text-slate-800 dark:bg-slate-800 dark:text-slate-200">
+                  {effectiveServerUrl}
+                </code>
+              </p>
+            </div>
+          </div>
+          <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300">
+            <span>{guideOpen ? "收起" : "展开"}</span>
+            {guideOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+          </span>
+        </button>
+
+        {guideOpen && (
+          <div className="space-y-4 border-t border-slate-200 px-4 py-4 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div
+                role="tablist"
+                aria-label="部署运行模式切换"
+                className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-900"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={guideMode === "sniff"}
+                  onClick={() => setGuideMode("sniff")}
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                    guideMode === "sniff"
+                      ? "bg-cyan-600 text-white shadow-sm hover:bg-cyan-500 dark:bg-cyan-600 dark:text-white dark:hover:bg-cyan-500"
+                      : "text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  Linux 零改 Nginx 旁路抓包 (推荐)
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={guideMode === "proxy"}
+                  onClick={() => setGuideMode("proxy")}
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                    guideMode === "proxy"
+                      ? "bg-cyan-600 text-white shadow-sm hover:bg-cyan-500 dark:bg-cyan-600 dark:text-white dark:hover:bg-cyan-500"
+                      : "text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  跨平台代理模式 (macOS/测试)
+                </button>
+              </div>
+              <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+                <Terminal className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
+                <span>{guideMode === "sniff" ? "无需改动业务或 Nginx 配置" : "无需 root 权限，适合本地联调"}</span>
+              </span>
+            </div>
+
+            <div className="space-y-3.5">
+              {/* Step 1 */}
+              <div className="rounded-lg border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900/90">
+                <div className="mb-2.5 flex items-center gap-2">
+                  <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-cyan-600 text-[11px] font-bold text-white dark:bg-cyan-600 dark:text-white">
+                    1
+                  </span>
+                  <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    步骤 1：上传、校验并安装到系统路径
+                  </h4>
+                </div>
+                <CommandBlock
+                  label={
+                    guideMode === "sniff"
+                      ? "上传到 Linux 目标机后校验 SHA-256（可选）并安装到 /usr/local/bin"
+                      : "上传/下载到目标机器后校验 SHA-256（可选）并安装到 /usr/local/bin"
+                  }
+                  hint={
+                    guideMode === "sniff"
+                      ? "如目标服务器为 ARM64 架构，将命令中的 ocula-agent-linux-amd64 替换为 ocula-agent-linux-arm64。"
+                      : "如无 sudo / root 权限，也可保留在当前目录直接通过 ./ocula-agent-darwin-arm64 运行。"
+                  }
+                  command={guideMode === "sniff" ? step1SniffCmd : step1ProxyCmd}
+                  copyKey={`guide-step1-${guideMode}`}
+                  copiedKey={copiedKey}
+                  onCopy={(k, t) => void handleCopy(k, t)}
+                />
+              </div>
+
+              {/* Step 2 */}
+              <div className="rounded-lg border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900/90">
+                <div className="mb-2.5 flex items-center gap-2">
+                  <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-cyan-600 text-[11px] font-bold text-white dark:bg-cyan-600 dark:text-white">
+                    2
+                  </span>
+                  <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    {guideMode === "sniff"
+                      ? "步骤 2：前台试跑或注册为 systemd 后台常驻服务"
+                      : "步骤 2：以跨平台代理模式启动并转发流量"}
+                  </h4>
+                </div>
+
+                {guideMode === "sniff" ? (
+                  <div className="space-y-3">
+                    <CommandBlock
+                      label="方式 A · 前台试跑验证（零改 Nginx，建议首次先跑通确认回连）"
+                      hint="提示：若业务端口非默认可追加 --ports 80,8080；如需监听全部网卡可追加 --iface any（按 Ctrl+C 结束试跑）。"
+                      command={step2SniffForegroundCmd}
+                      copyKey="guide-step2-sniff-fg"
+                      copiedKey={copiedKey}
+                      onCopy={(k, t) => void handleCopy(k, t)}
+                    />
+                    <CommandBlock
+                      label="方式 B · 写入 systemd 服务并设置开机自启（生产推荐）"
+                      hint="执行后自动注册并启动 ocula-agent.service；如需指定特定端口或网卡，可修改 ExecStart 中的 --ports 80,8080 与 --iface any。"
+                      command={step2SniffSystemdCmd}
+                      copyKey="guide-step2-sniff-systemd"
+                      copiedKey={copiedKey}
+                      onCopy={(k, t) => void handleCopy(k, t)}
+                    />
+                  </div>
+                ) : (
+                  <CommandBlock
+                    label="跨平台代理模式启动命令（macOS / 无 root 权限 / 测试环境）"
+                    hint="将 --target 替换为实际后端地址，把测试或业务请求发往 http://127.0.0.1:18080 即可透明转发并上报流量。"
+                    command={step2ProxyCmd}
+                    copyKey="guide-step2-proxy"
+                    copiedKey={copiedKey}
+                    onCopy={(k, t) => void handleCopy(k, t)}
+                  />
+                )}
+              </div>
+
+              {/* Step 3 */}
+              <div className="rounded-lg border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900/90">
+                <div className="mb-2.5 flex items-center gap-2">
+                  <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-cyan-600 text-[11px] font-bold text-white dark:bg-cyan-600 dark:text-white">
+                    3
+                  </span>
+                  <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    步骤 3：确认上线与日常运维 / 卸载
+                  </h4>
+                </div>
+                <p className="mb-3 text-xs text-slate-600 dark:text-slate-400">
+                  启动约 3～5 秒后刷新本页下方采集器列表，看到对应节点状态变为{" "}
+                  <span className="font-semibold text-emerald-700 dark:text-emerald-300">在线</span>{" "}
+                  即表示部署完成。
+                </p>
+
+                {guideMode === "sniff" ? (
+                  <div className="space-y-3">
+                    <CommandBlock
+                      label="查看运行状态与实时日志"
+                      command={step3StatusCmd}
+                      copyKey="guide-step3-status"
+                      copiedKey={copiedKey}
+                      onCopy={(k, t) => void handleCopy(k, t)}
+                    />
+                    <CommandBlock
+                      label="停止服务并卸载清理"
+                      tone="danger"
+                      command={step3UninstallCmd}
+                      copyKey="guide-step3-uninstall"
+                      copiedKey={copiedKey}
+                      onCopy={(k, t) => void handleCopy(k, t)}
+                    />
+                  </div>
+                ) : (
+                  <CommandBlock
+                    label="停止与清理（前台按 Ctrl+C 停止，如需移除二进制执行以下命令）"
+                    tone="danger"
+                    command={step3ProxyUninstallCmd}
+                    copyKey="guide-step3-proxy-uninstall"
+                    copiedKey={copiedKey}
+                    onCopy={(k, t) => void handleCopy(k, t)}
+                  />
+                )}
+              </div>
+            </div>
+
+            {!hasRealToken && (
+              <div className="flex items-start gap-2 rounded-lg border border-amber-300/90 bg-amber-50/90 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/50 dark:text-amber-200">
+                <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span>
+                  先在本页上方点击「创建采集器」（生成 Token 与安装命令）生成专属 Token，上方命令会自动替换。
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

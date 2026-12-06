@@ -1,0 +1,107 @@
+import { NextResponse } from "next/server";
+import type { Prisma } from "@prisma/client";
+import { z } from "zod";
+import prisma from "@/lib/prisma";
+import {
+  jsonError,
+  parseJsonBody,
+  requireAdminSession,
+  writeAuditLog,
+} from "@/lib/api-auth";
+
+const CreateRuleSchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .min(2)
+    .max(64)
+    .regex(/^[A-Z0-9_.-]+$/i, "code must contain only letters, digits, _, ., -")
+    .transform((v) => v.toUpperCase()),
+  name: z.string().trim().min(1).max(200),
+  description: z.string().trim().min(1).max(2000),
+  category: z.string().trim().min(1).max(64).default("custom"),
+  severity: z.enum(["critical", "high", "medium", "low"]),
+  owaspApiTag: z.string().trim().max(64).nullable().optional(),
+  cveId: z.string().trim().max(64).nullable().optional(),
+  inTheWild: z.boolean().default(false),
+  enabled: z.boolean().default(true),
+  mode: z.enum(["enforce", "observe"]).default("enforce"),
+  ruleConfigJson: z.record(z.unknown()).default({}),
+  remediation: z.string().trim().min(1).max(2000),
+});
+
+export async function GET(req: Request) {
+  const auth = requireAdminSession(req);
+  if (!auth.ok) return auth.response;
+
+  const rules = await prisma.riskRule.findMany({
+    orderBy: [{ isBuiltin: "desc" }, { createdAt: "desc" }],
+    include: {
+      _count: {
+        select: {
+          riskFacts: true,
+        },
+      },
+    },
+  });
+
+  const items = rules.map(({ _count, ...rule }) => ({
+    ...rule,
+    factsCount: _count.riskFacts,
+  }));
+
+  return NextResponse.json({ rules: items, total: items.length });
+}
+
+export async function POST(req: Request) {
+  const auth = requireAdminSession(req);
+  if (!auth.ok) return auth.response;
+
+  const body = await parseJsonBody(req);
+  if (!body.ok) return body.response;
+
+  const parsed = CreateRuleSchema.safeParse(body.data);
+  if (!parsed.success) {
+    return jsonError("Invalid rule payload", 400, parsed.error.flatten());
+  }
+
+  const data = parsed.data;
+  const existing = await prisma.riskRule.findUnique({
+    where: { code: data.code },
+  });
+  if (existing) {
+    return jsonError(`Rule code ${data.code} already exists`, 409);
+  }
+
+  const rule = await prisma.riskRule.create({
+    data: {
+      code: data.code,
+      name: data.name,
+      description: data.description,
+      category: data.category,
+      severity: data.severity,
+      owaspApiTag: data.owaspApiTag ?? null,
+      cveId: data.cveId ?? null,
+      inTheWild: data.inTheWild,
+      enabled: data.enabled,
+      mode: data.mode,
+      isBuiltin: false,
+      ruleConfigJson: data.ruleConfigJson as Prisma.InputJsonValue,
+      remediation: data.remediation,
+    },
+  });
+
+  await writeAuditLog({
+    actor: auth.username,
+    action: "rule.create",
+    targetType: "risk_rule",
+    targetId: rule.id,
+    detailJson: {
+      code: rule.code,
+      severity: rule.severity,
+      inTheWild: rule.inTheWild,
+    },
+  });
+
+  return NextResponse.json({ ok: true, rule }, { status: 201 });
+}

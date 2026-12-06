@@ -1,0 +1,123 @@
+import { z } from "zod";
+
+export const DirectionSchema = z.enum([
+  "query",
+  "header",
+  "request_body",
+  "response_body",
+]);
+export type FindingDirection = z.infer<typeof DirectionSchema>;
+
+export const AuthTypeSchema = z.enum([
+  "none",
+  "bearer",
+  "cookie",
+  "api_key",
+  "basic",
+]);
+export type AuthType = z.infer<typeof AuthTypeSchema>;
+
+export const SensitivityLevelSchema = z.enum(["L1", "L2", "L3", "L4"]);
+export type SensitivityLevel = z.infer<typeof SensitivityLevelSchema>;
+
+export const AgentModeSchema = z.enum(["sniff", "proxy", "mirror", "replay"]);
+export type AgentMode = z.infer<typeof AgentModeSchema>;
+
+export const IngestFindingSchema = z.object({
+  direction: DirectionSchema,
+  jsonPath: z.string().trim().min(1).max(512),
+  dataType: z.string().trim().min(1).max(64),
+  level: SensitivityLevelSchema,
+  matchedCount: z.number().int().min(1).default(1),
+  maskedSample: z.string().max(256).default(""),
+});
+export type IngestFinding = z.infer<typeof IngestFindingSchema>;
+
+export const SecuritySignalTypeSchema = z.enum([
+  "weak_password",
+  "cleartext_basic_auth",
+  "xss_payload",
+  "xss_reflected",
+  "sqli_payload",
+  "sql_error_leak",
+  "path_traversal",
+  "cmd_injection_or_ssrf",
+  "sensitive_debug_path",
+  "stack_trace_leak",
+]);
+export type SecuritySignalType = z.infer<typeof SecuritySignalTypeSchema>;
+
+export const SecuritySignalSchema = z.object({
+  signalType: SecuritySignalTypeSchema,
+  direction: DirectionSchema,
+  location: z.string().trim().min(1).max(256),
+  sampleSnippet: z.string().max(256).default(""),
+});
+export type SecuritySignal = z.infer<typeof SecuritySignalSchema>;
+
+export const MaskedRequestSchema = z.object({
+  queryKeys: z.array(z.string().max(128)).max(200).default([]),
+  headerKeys: z.array(z.string().max(128)).max(200).default([]),
+  maskedQuery: z.string().max(2048).default(""),
+  contentType: z.string().max(256).default(""),
+});
+export type MaskedRequest = z.infer<typeof MaskedRequestSchema>;
+
+export const EphemeralRawSchema = z.object({
+  requestSnippet: z.string().max(12000).optional(),
+  responseSnippet: z.string().max(12000).optional(),
+});
+export type EphemeralRaw = z.infer<typeof EphemeralRawSchema>;
+
+export const IngestEventSchema = z.object({
+  occurredAt: z
+    .string()
+    .min(1)
+    .refine((value) => !Number.isNaN(Date.parse(value)), {
+      message: "occurredAt must be a valid ISO-8601 datetime string",
+    }),
+  host: z
+    .string()
+    .trim()
+    .min(1)
+    .max(255)
+    .transform((value) => value.toLowerCase()),
+  method: z
+    .string()
+    .trim()
+    .min(1)
+    .max(16)
+    .transform((value) => value.toUpperCase()),
+  rawPath: z.string().min(1).max(4096),
+  normalizedPath: z.string().min(1).max(1024),
+  statusCode: z.number().int().min(100).max(599),
+  authType: AuthTypeSchema,
+  sourceIp: z.string().trim().max(64).default(""),
+  actorHash: z.string().trim().max(128).default(""),
+  responseBytes: z.number().int().min(0).default(0),
+  idTokenSample: z.string().trim().max(128).nullable().optional(),
+  findings: z.array(IngestFindingSchema).max(500).default([]),
+  securitySignals: z.array(SecuritySignalSchema).max(50).optional().default([]),
+  maskedRequest: MaskedRequestSchema.default({
+    queryKeys: [],
+    headerKeys: [],
+    maskedQuery: "",
+    contentType: "",
+  }),
+  maskedResponseSnippet: z.string().max(4096).default(""),
+  requestKeys: z.array(z.string().max(256)).max(500).default([]),
+  responseKeys: z.array(z.string().max(256)).max(500).default([]),
+  ephemeralRaw: EphemeralRawSchema.optional(),
+});
+export type IngestEvent = z.infer<typeof IngestEventSchema>;
+
+export const IngestBatchRequestSchema = z.object({
+  agentVersion: z.string().trim().max(64).optional(),
+  mode: AgentModeSchema.optional(),
+  events: z.array(IngestEventSchema).min(1).max(500),
+});
+export type IngestBatchRequest = z.infer<typeof IngestBatchRequestSchema>;
+
+export function parseIngestBatch(payload: unknown): IngestBatchRequest {
+  return IngestBatchRequestSchema.parse(payload);
+}

@@ -1,0 +1,33 @@
+# Version control & CI
+.git
+.github
+
+# Dependencies
+node_modules
+web/node_modules
+.pnpm-store
+
+# Build outputs & caches
+web/.next
+web/out
+web/coverage
+**/*.tsbuildinfo
+
+# Local development, docs & lab fixtures
+lab
+docs
+agent/bin
+agent/dist
+
+# Environment & runtime data
+deploy/.env
+deploy/pgdata
+**/.env
+**/.env.*
+!**/.env.example
+**/.env.local
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db

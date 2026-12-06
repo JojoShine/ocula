@@ -1,0 +1,1053 @@
+import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { Client, type ConnectConfig, type SFTPWrapper } from "ssh2";
+import { z } from "zod";
+import { AgentModeSchema, type AgentMode } from "./protocol";
+
+export const ALLOWED_AGENT_OS = ["linux", "darwin"] as const;
+export const ALLOWED_AGENT_ARCH = ["amd64", "arm64"] as const;
+
+export type AgentOs = (typeof ALLOWED_AGENT_OS)[number];
+export type AgentArch = (typeof ALLOWED_AGENT_ARCH)[number];
+
+const ALLOWED_OS_SET = new Set<string>(ALLOWED_AGENT_OS);
+const ALLOWED_ARCH_SET = new Set<string>(ALLOWED_AGENT_ARCH);
+
+const SHELL_META_RE = /[\s`$;&|<>'"\\(){}*?[\]~!\r\n\0]/;
+const TOKEN_RE = /^[A-Za-z0-9_.-]{8,256}$/;
+const IFACE_RE = /^[A-Za-z0-9._:@-]{1,32}$/;
+const LISTEN_RE = /^[A-Za-z0-9.:_-]{1,64}$/;
+const HOST_RE = /^[A-Za-z0-9._:-]{1,253}$/;
+const USERNAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
+
+export const SSH_TIMEOUT_MS = 30_000;
+
+export class AgentBinaryError extends Error {
+  code: "INVALID_PLATFORM" | "NOT_FOUND";
+  status: number;
+
+  constructor(
+    code: "INVALID_PLATFORM" | "NOT_FOUND",
+    message: string,
+    status: number
+  ) {
+    super(message);
+    this.name = "AgentBinaryError";
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export interface ResolvedAgentBinary {
+  os: AgentOs;
+  arch: AgentArch;
+  filename: string;
+  filePath: string;
+  distRoot: string;
+}
+
+export interface LoadedAgentBinary extends ResolvedAgentBinary {
+  buffer: Buffer;
+  size: number;
+  sha256: string;
+}
+
+export interface AgentPackageInfo {
+  os: AgentOs;
+  arch: AgentArch;
+  label: string;
+  filename: string;
+  available: boolean;
+  sizeBytes: number | null;
+  sha256: string | null;
+  updatedAt: string | null;
+  downloadPath: string;
+}
+
+export interface AgentPackagesResult {
+  distRoot: string;
+  packages: AgentPackageInfo[];
+}
+
+const AGENT_PACKAGE_TARGETS: ReadonlyArray<{
+  os: AgentOs;
+  arch: AgentArch;
+  label: string;
+}> = [
+  { os: "linux", arch: "amd64", label: "Linux x86_64（主流云服务器）" },
+  { os: "linux", arch: "arm64", label: "Linux ARM64（鲲鹏/Graviton）" },
+  { os: "darwin", arch: "arm64", label: "macOS Apple Silicon" },
+  { os: "darwin", arch: "amd64", label: "macOS Intel" },
+];
+
+export function resolveAgentDistRoot(baseDir?: string): string {
+  const explicit = baseDir?.trim();
+  if (explicit) {
+    return path.resolve(explicit);
+  }
+  const envDir = process.env.OCULA_AGENT_DIST_DIR?.trim();
+  if (envDir) {
+    return path.resolve(envDir);
+  }
+  return path.resolve(process.cwd(), "..", "agent", "dist");
+}
+
+export function resolveAgentBinaryPath(
+  os: string,
+  arch: string,
+  baseDir?: string
+): ResolvedAgentBinary {
+  if (
+    typeof os !== "string" ||
+    !ALLOWED_OS_SET.has(os) ||
+    os.includes("/") ||
+    os.includes("\\") ||
+    os.includes("..") ||
+    os.includes("\0")
+  ) {
+    throw new AgentBinaryError(
+      "INVALID_PLATFORM",
+      `Unsupported target OS. Allowed: ${ALLOWED_AGENT_OS.join(", ")}`,
+      400
+    );
+  }
+
+  if (
+    typeof arch !== "string" ||
+    !ALLOWED_ARCH_SET.has(arch) ||
+    arch.includes("/") ||
+    arch.includes("\\") ||
+    arch.includes("..") ||
+    arch.includes("\0")
+  ) {
+    throw new AgentBinaryError(
+      "INVALID_PLATFORM",
+      `Unsupported target arch. Allowed: ${ALLOWED_AGENT_ARCH.join(", ")}`,
+      400
+    );
+  }
+
+  const distRoot = resolveAgentDistRoot(baseDir);
+  const filename = `ocula-agent-${os}-${arch}`;
+  const filePath = path.resolve(distRoot, filename);
+
+  if (
+    path.dirname(filePath) !== distRoot ||
+    !filePath.startsWith(distRoot + path.sep)
+  ) {
+    throw new AgentBinaryError(
+      "INVALID_PLATFORM",
+      "Resolved binary path escapes dist directory",
+      400
+    );
+  }
+
+  return {
+    os: os as AgentOs,
+    arch: arch as AgentArch,
+    filename,
+    filePath,
+    distRoot,
+  };
+}
+
+async function readChecksumsMap(distRoot: string): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  try {
+    const content = await fs.readFile(path.join(distRoot, "checksums.sha256"), "utf8");
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("#")) continue;
+      const match = /^([a-fA-F0-9]{64})\s+\*?(.+)$/.exec(line);
+      if (!match) continue;
+      const hash = match[1].toLowerCase();
+      const file = path.basename(match[2].trim());
+      if (file) {
+        map.set(file, hash);
+      }
+    }
+  } catch {
+    // Missing or unreadable checksums.sha256; fall back to computing SHA-256 directly
+  }
+  return map;
+}
+
+export async function listAgentPackages(
+  baseDir?: string
+): Promise<AgentPackagesResult> {
+  const distRoot = resolveAgentDistRoot(baseDir);
+  const checksumMap = await readChecksumsMap(distRoot);
+
+  const packages = await Promise.all(
+    AGENT_PACKAGE_TARGETS.map(async (target): Promise<AgentPackageInfo> => {
+      const resolved = resolveAgentBinaryPath(target.os, target.arch, distRoot);
+      const downloadPath = `/api/v1/agents/download/${target.os}/${target.arch}`;
+
+      try {
+        const stat = await fs.stat(resolved.filePath);
+        if (!stat.isFile()) {
+          return {
+            os: target.os,
+            arch: target.arch,
+            label: target.label,
+            filename: resolved.filename,
+            available: false,
+            sizeBytes: null,
+            sha256: null,
+            updatedAt: null,
+            downloadPath,
+          };
+        }
+
+        let sha256 = checksumMap.get(resolved.filename) ?? null;
+        if (!sha256) {
+          const buf = await fs.readFile(resolved.filePath);
+          sha256 = crypto.createHash("sha256").update(buf).digest("hex");
+        }
+
+        return {
+          os: target.os,
+          arch: target.arch,
+          label: target.label,
+          filename: resolved.filename,
+          available: true,
+          sizeBytes: stat.size,
+          sha256,
+          updatedAt: stat.mtime.toISOString(),
+          downloadPath,
+        };
+      } catch {
+        return {
+          os: target.os,
+          arch: target.arch,
+          label: target.label,
+          filename: resolved.filename,
+          available: false,
+          sizeBytes: null,
+          sha256: null,
+          updatedAt: null,
+          downloadPath,
+        };
+      }
+    })
+  );
+
+  return { distRoot, packages };
+}
+
+export async function readAgentBinary(
+  os: string,
+  arch: string,
+  baseDir?: string
+): Promise<LoadedAgentBinary> {
+  const resolved = resolveAgentBinaryPath(os, arch, baseDir);
+  try {
+    const buffer = await fs.readFile(resolved.filePath);
+    const sha256 = crypto.createHash("sha256").update(buffer).digest("hex");
+    return {
+      ...resolved,
+      buffer,
+      size: buffer.length,
+      sha256,
+    };
+  } catch (err) {
+    const code =
+      err && typeof err === "object" && "code" in err
+        ? String((err as { code?: unknown }).code)
+        : "";
+    if (code === "ENOENT") {
+      throw new AgentBinaryError(
+        "NOT_FOUND",
+        `Agent binary ${resolved.filename} not found. Run the multi-platform build script in agent/ first.`,
+        404
+      );
+    }
+    throw err;
+  }
+}
+
+function validateHttpUrl(value: string, fieldName: string): string {
+  const trimmed = value.trim();
+  if (!trimmed || SHELL_META_RE.test(trimmed)) {
+    throw new Error(`${fieldName} contains disallowed characters`);
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`${fieldName} must be a valid http(s) URL`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`${fieldName} must use http or https protocol`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error(`${fieldName} must not embed credentials`);
+  }
+  return trimmed.replace(/\/+$/, "");
+}
+
+function isValidPortsValue(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed === "auto") return true;
+  if (!trimmed || SHELL_META_RE.test(trimmed)) return false;
+  const parts = trimmed.split(",");
+  if (parts.length === 0 || parts.length > 32) return false;
+  return parts.every((p) => {
+    if (!/^\d{1,5}$/.test(p)) return false;
+    const n = Number(p);
+    return Number.isInteger(n) && n >= 1 && n <= 65535;
+  });
+}
+
+const SafeHttpUrlSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(512)
+  .superRefine((val, ctx) => {
+    try {
+      validateHttpUrl(val, "URL");
+    } catch (err) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: err instanceof Error ? err.message : "Invalid URL",
+      });
+    }
+  })
+  .transform((val) => val.replace(/\/+$/, ""));
+
+const SafeTokenSchema = z
+  .string()
+  .trim()
+  .refine((v) => TOKEN_RE.test(v) && !SHELL_META_RE.test(v), {
+    message: "Invalid agent token format",
+  });
+
+const SafeIfaceSchema = z
+  .string()
+  .trim()
+  .refine((v) => IFACE_RE.test(v) && !SHELL_META_RE.test(v) && !v.startsWith("-"), {
+    message: "Invalid network interface name",
+  });
+
+const SafePortsSchema = z
+  .string()
+  .trim()
+  .refine((v) => isValidPortsValue(v), {
+    message: 'ports must be "auto" or comma-separated TCP ports (1-65535)',
+  });
+
+const SafeListenSchema = z
+  .string()
+  .trim()
+  .refine((v) => LISTEN_RE.test(v) && !SHELL_META_RE.test(v) && !v.startsWith("-"), {
+    message: "Invalid listen address",
+  });
+
+const SafeHostSchema = z
+  .string()
+  .trim()
+  .min(1, "host is required")
+  .max(253)
+  .refine((v) => HOST_RE.test(v) && !SHELL_META_RE.test(v) && !v.startsWith("-"), {
+    message: "Invalid host format",
+  });
+
+const SafeUsernameSchema = z
+  .string()
+  .trim()
+  .min(1, "username is required")
+  .max(64)
+  .refine((v) => USERNAME_RE.test(v) && !SHELL_META_RE.test(v) && !v.startsWith("-"), {
+    message: "Invalid username format",
+  });
+
+export const InstallScriptParamsSchema = z.object({
+  serverUrl: SafeHttpUrlSchema,
+  token: SafeTokenSchema,
+  mode: AgentModeSchema.default("sniff"),
+  iface: SafeIfaceSchema.optional(),
+  ports: SafePortsSchema.optional(),
+  listen: SafeListenSchema.optional(),
+  target: SafeHttpUrlSchema.optional(),
+});
+
+export type InstallScriptParams = z.input<typeof InstallScriptParamsSchema>;
+export type ParsedInstallScriptParams = z.output<typeof InstallScriptParamsSchema>;
+
+export function buildAgentConfigObject(params: ParsedInstallScriptParams): Record<string, unknown> {
+  const cfg: Record<string, unknown> = {
+    mode: params.mode,
+    server: params.serverUrl,
+    token: params.token,
+    includeEphemeralRaw: true,
+  };
+
+  if (params.mode === "sniff") {
+    cfg.iface = params.iface || "lo";
+    cfg.ports = params.ports || "auto";
+  } else if (params.mode === "mirror") {
+    if (params.iface) cfg.iface = params.iface;
+    cfg.listen = params.listen || ":18080";
+  } else if (params.mode === "proxy") {
+    cfg.listen = params.listen || ":18080";
+    if (params.target) cfg.target = params.target;
+  }
+
+  return cfg;
+}
+
+export function renderSystemdUnit(mode: AgentMode): string {
+  const capLines =
+    mode === "sniff" || mode === "mirror"
+      ? [
+          "AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN",
+          "CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN",
+        ]
+      : [];
+
+  return [
+    "[Unit]",
+    "Description=Ocula API Security Capture Agent",
+    "After=network-online.target",
+    "Wants=network-online.target",
+    "",
+    "[Service]",
+    "Type=simple",
+    "ExecStart=/usr/local/bin/ocula-agent --config /etc/ocula/agent.json",
+    "Restart=always",
+    "RestartSec=3",
+    ...capLines,
+    "NoNewPrivileges=true",
+    "",
+    "[Install]",
+    "WantedBy=multi-user.target",
+    "",
+  ].join("\n");
+}
+
+export function renderInstallScript(input: InstallScriptParams): string {
+  const parsed = InstallScriptParamsSchema.parse(input);
+  const configJson = JSON.stringify(buildAgentConfigObject(parsed), null, 2);
+  const unitContent = renderSystemdUnit(parsed.mode);
+
+  const sniffNotice =
+    parsed.mode === "sniff"
+      ? `echo "[Ocula] 已以 sniff 零侵入旁路抓包模式启动（网卡: ${parsed.iface || "lo"}，端口: ${parsed.ports || "auto"}），无需修改任何 Nginx 配置。"`
+      : `echo "[Ocula] Agent 已以 ${parsed.mode} 模式完成安装并启动。"`;
+
+  return `#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "[Ocula] 请使用 root 或 sudo 运行此安装脚本。" >&2
+  exit 1
+fi
+
+RAW_OS="$(uname -s)"
+RAW_ARCH="$(uname -m)"
+
+case "$RAW_OS" in
+  Linux)  OS="linux" ;;
+  Darwin) OS="darwin" ;;
+  *)
+    echo "[Ocula] 不支持的操作系统: $RAW_OS" >&2
+    exit 1
+    ;;
+esac
+
+case "$RAW_ARCH" in
+  x86_64|amd64)  ARCH="amd64" ;;
+  aarch64|arm64) ARCH="arm64" ;;
+  *)
+    echo "[Ocula] 不支持的 CPU 架构: $RAW_ARCH" >&2
+    exit 1
+    ;;
+esac
+
+DOWNLOAD_URL='${parsed.serverUrl}/api/v1/agents/download/'"$OS"'/'"$ARCH"
+TMP_BIN="$(mktemp /tmp/ocula-agent.XXXXXX)"
+trap 'rm -f "$TMP_BIN"' EXIT
+
+echo "[Ocula] 检测到平台: $OS/$ARCH，正在下载二进制..."
+curl -fsSL "$DOWNLOAD_URL" -o "$TMP_BIN"
+install -m 0755 "$TMP_BIN" /usr/local/bin/ocula-agent
+
+mkdir -p /etc/ocula
+chmod 0700 /etc/ocula
+umask 077
+cat <<'OCULA_CONFIG_EOF' > /etc/ocula/agent.json
+${configJson}
+OCULA_CONFIG_EOF
+chmod 0600 /etc/ocula/agent.json
+
+if [ "$OS" = "linux" ] && command -v systemctl >/dev/null 2>&1; then
+  cat <<'OCULA_SERVICE_EOF' > /etc/systemd/system/ocula-agent.service
+${unitContent}OCULA_SERVICE_EOF
+  chmod 0644 /etc/systemd/system/ocula-agent.service
+  systemctl daemon-reload
+  systemctl enable --now ocula-agent
+  systemctl restart ocula-agent
+  STATUS="$(systemctl is-active ocula-agent || true)"
+  echo "[Ocula] systemd 服务状态: $STATUS"
+  ${sniffNotice}
+else
+  echo "[Ocula] 二进制与配置已就绪，请运行: /usr/local/bin/ocula-agent --config /etc/ocula/agent.json"
+  ${sniffNotice}
+fi
+`;
+}
+
+export const SshAuthTypeSchema = z.enum(["password", "privateKey"]);
+export type SshAuthType = z.infer<typeof SshAuthTypeSchema>;
+
+const SshConnectionBaseSchema = z.object({
+  host: SafeHostSchema,
+  port: z.coerce.number().int().min(1).max(65535).default(22),
+  username: SafeUsernameSchema.default("root"),
+  authType: SshAuthTypeSchema.default("password"),
+  password: z.string().max(1024).optional(),
+  privateKey: z.string().max(32768).optional(),
+  passphrase: z.string().max(1024).optional(),
+});
+
+function validateAuthCredentials(
+  data: {
+    authType: SshAuthType;
+    password?: string;
+    privateKey?: string;
+  },
+  ctx: z.RefinementCtx
+) {
+  if (data.authType === "password") {
+    if (!data.password || data.password.length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["password"],
+        message: "SSH password is required when authType is password",
+      });
+    }
+  } else if (data.authType === "privateKey") {
+    if (!data.privateKey || data.privateKey.trim().length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["privateKey"],
+        message: "SSH private key is required when authType is privateKey",
+      });
+    }
+  }
+}
+
+export const SshDeployParamsSchema = SshConnectionBaseSchema.extend({
+  serverUrl: SafeHttpUrlSchema,
+  token: SafeTokenSchema,
+  mode: AgentModeSchema.default("sniff"),
+  iface: SafeIfaceSchema.optional(),
+  ports: SafePortsSchema.optional(),
+  listen: SafeListenSchema.optional(),
+  target: SafeHttpUrlSchema.optional(),
+  distDir: z.string().optional(),
+}).superRefine(validateAuthCredentials);
+
+export type SshDeployParams = z.input<typeof SshDeployParamsSchema>;
+
+export const SshUninstallParamsSchema = SshConnectionBaseSchema.superRefine(
+  validateAuthCredentials
+);
+
+export type SshUninstallParams = z.input<typeof SshUninstallParamsSchema>;
+
+export function validateSshDeployParams(input: unknown) {
+  return SshDeployParamsSchema.safeParse(input);
+}
+
+export function validateSshUninstallParams(input: unknown) {
+  return SshUninstallParamsSchema.safeParse(input);
+}
+
+export function buildSanitizedAuditDetail(input: {
+  host: string;
+  port: number;
+  username: string;
+  authType: SshAuthType;
+  mode?: AgentMode;
+  agentId?: string | null;
+  agentName?: string;
+  ok: boolean;
+}): Record<string, string | number | boolean | null> {
+  return {
+    host: input.host,
+    port: input.port,
+    username: input.username,
+    authType: input.authType,
+    ...(input.mode ? { mode: input.mode } : {}),
+    agentId: input.agentId ?? null,
+    ...(input.agentName ? { agentName: input.agentName } : {}),
+    ok: input.ok,
+  };
+}
+
+export function sanitizeSecretFromText(
+  text: string,
+  secrets: Array<string | undefined | null>
+): string {
+  let out = text;
+  for (const s of secrets) {
+    if (!s || s.length < 2) continue;
+    out = out.split(s).join("[REDACTED]");
+  }
+  out = out.replace(
+    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+    "[REDACTED_PRIVATE_KEY]"
+  );
+  return out;
+}
+
+export function normalizeRemotePlatform(
+  unameS: string,
+  unameM: string
+): { os: AgentOs; arch: AgentArch } {
+  const rawOs = unameS.trim().toLowerCase();
+  const rawArch = unameM.trim().toLowerCase();
+
+  let os: AgentOs;
+  if (rawOs === "linux") {
+    os = "linux";
+  } else if (rawOs === "darwin") {
+    os = "darwin";
+  } else {
+    throw new Error(`Unsupported remote OS: ${unameS.trim()}`);
+  }
+
+  let arch: AgentArch;
+  if (rawArch === "x86_64" || rawArch === "amd64") {
+    arch = "amd64";
+  } else if (rawArch === "aarch64" || rawArch === "arm64") {
+    arch = "arm64";
+  } else {
+    throw new Error(`Unsupported remote arch: ${unameM.trim()}`);
+  }
+
+  return { os, arch };
+}
+
+export interface SshDeployStep {
+  step: string;
+  ok: boolean;
+  message: string;
+}
+
+export interface SshDeployResult {
+  ok: boolean;
+  steps: SshDeployStep[];
+  error?: string;
+}
+
+function connectSsh(config: ConnectConfig): Promise<Client> {
+  return new Promise((resolve, reject) => {
+    const conn = new Client();
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        conn.destroy();
+        reject(new Error("SSH connection timed out after 30s"));
+      }
+    }, SSH_TIMEOUT_MS);
+
+    conn
+      .once("ready", () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(conn);
+        }
+      })
+      .once("error", (err) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        }
+      })
+      .connect({
+        ...config,
+        readyTimeout: SSH_TIMEOUT_MS,
+      });
+  });
+}
+
+function execRemote(
+  conn: Client,
+  command: string
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error("Remote command timed out after 30s"));
+      }
+    }, SSH_TIMEOUT_MS);
+
+    conn.exec(command, (err, stream) => {
+      if (err) {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        }
+        return;
+      }
+
+      let stdout = "";
+      let stderr = "";
+
+      stream.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString("utf8");
+      });
+      stream.stderr.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf8");
+      });
+      stream.once("error", (streamErr: Error) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(streamErr);
+        }
+      });
+      stream.once("close", (code: number | null) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve({
+            code: code ?? 0,
+            stdout: stdout.trim(),
+            stderr: stderr.trim(),
+          });
+        }
+      });
+    });
+  });
+}
+
+function openSftp(conn: Client): Promise<SFTPWrapper> {
+  return new Promise((resolve, reject) => {
+    conn.sftp((err, sftp) => {
+      if (err) reject(err);
+      else resolve(sftp);
+    });
+  });
+}
+
+function sftpWriteBuffer(
+  sftp: SFTPWrapper,
+  remotePath: string,
+  data: Buffer,
+  mode: number
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error(`SFTP upload to ${remotePath} timed out after 30s`));
+      }
+    }, SSH_TIMEOUT_MS);
+
+    const ws = sftp.createWriteStream(remotePath, { mode });
+    ws.once("error", (err: Error) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      }
+    });
+    ws.once("close", () => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+    ws.end(data);
+  });
+}
+
+function buildSshConnectConfig(parsed: {
+  host: string;
+  port: number;
+  username: string;
+  authType: SshAuthType;
+  password?: string;
+  privateKey?: string;
+  passphrase?: string;
+}): ConnectConfig {
+  const cfg: ConnectConfig = {
+    host: parsed.host,
+    port: parsed.port,
+    username: parsed.username,
+    readyTimeout: SSH_TIMEOUT_MS,
+  };
+  if (parsed.authType === "password") {
+    cfg.password = parsed.password;
+  } else {
+    cfg.privateKey = parsed.privateKey;
+    if (parsed.passphrase) {
+      cfg.passphrase = parsed.passphrase;
+    }
+  }
+  return cfg;
+}
+
+export async function sshDeployAgent(
+  input: SshDeployParams
+): Promise<SshDeployResult> {
+  const parsed = SshDeployParamsSchema.parse(input);
+  const secrets = [parsed.password, parsed.privateKey, parsed.passphrase, parsed.token];
+  const steps: SshDeployStep[] = [];
+  let conn: Client | null = null;
+
+  const fail = (step: string, err: unknown): SshDeployResult => {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const message = sanitizeSecretFromText(rawMsg, secrets);
+    steps.push({ step, ok: false, message });
+    return { ok: false, steps, error: message };
+  };
+
+  try {
+    // Step 1: Connect and detect platform
+    let platform: { os: AgentOs; arch: AgentArch };
+    let privilegePrefix = "";
+    try {
+      conn = await connectSsh(buildSshConnectConfig(parsed));
+      const probe = await execRemote(
+        conn,
+        'printf "%s|%s|%s" "$(uname -s)" "$(uname -m)" "$(id -u)"'
+      );
+      if (probe.code !== 0) {
+        throw new Error(probe.stderr || `Platform probe failed (exit ${probe.code})`);
+      }
+      const [unameS = "", unameM = "", uidStr = ""] = probe.stdout.split("|");
+      platform = normalizeRemotePlatform(unameS, unameM);
+      privilegePrefix = uidStr.trim() === "0" ? "" : "sudo -n ";
+      steps.push({
+        step: "SSH 连接与环境探测",
+        ok: true,
+        message: `已连接 ${parsed.username}@${parsed.host}:${parsed.port}，目标平台 ${platform.os}/${platform.arch}`,
+      });
+    } catch (err) {
+      return fail("SSH 连接与环境探测", err);
+    }
+
+    // Step 2: Upload static binary via SFTP
+    let sftp: SFTPWrapper;
+    try {
+      const binary = await readAgentBinary(platform.os, platform.arch, parsed.distDir);
+      sftp = await openSftp(conn);
+      await sftpWriteBuffer(sftp, "/tmp/ocula-agent.upload", binary.buffer, 0o755);
+      steps.push({
+        step: "SFTP 上传 Agent 二进制",
+        ok: true,
+        message: `已上传 ${binary.filename}（${(binary.size / 1024 / 1024).toFixed(2)} MB，SHA-256 ${binary.sha256.slice(0, 12)}...）`,
+      });
+    } catch (err) {
+      return fail("SFTP 上传 Agent 二进制", err);
+    }
+
+    // Step 3: Install binary & write 0600 config
+    try {
+      const configJson = JSON.stringify(
+        buildAgentConfigObject({
+          serverUrl: parsed.serverUrl,
+          token: parsed.token,
+          mode: parsed.mode,
+          iface: parsed.iface,
+          ports: parsed.ports,
+          listen: parsed.listen,
+          target: parsed.target,
+        }),
+        null,
+        2
+      );
+      await sftpWriteBuffer(
+        sftp,
+        "/tmp/ocula-agent.json.upload",
+        Buffer.from(configJson + "\n", "utf8"),
+        0o600
+      );
+      const installCmd = [
+        `${privilegePrefix}install -m 0755 /tmp/ocula-agent.upload /usr/local/bin/ocula-agent`,
+        `rm -f /tmp/ocula-agent.upload`,
+        `${privilegePrefix}mkdir -p /etc/ocula`,
+        `${privilegePrefix}chmod 0700 /etc/ocula`,
+        `${privilegePrefix}install -m 0600 /tmp/ocula-agent.json.upload /etc/ocula/agent.json`,
+        `rm -f /tmp/ocula-agent.json.upload`,
+      ].join(" && ");
+      const res = await execRemote(conn, installCmd);
+      if (res.code !== 0) {
+        throw new Error(
+          res.stderr ||
+            `安装二进制或写入配置失败（exit ${res.code}，非 root 用户需配置免密 sudo）`
+        );
+      }
+      steps.push({
+        step: "安装二进制与 0600 配置",
+        ok: true,
+        message: "已安装至 /usr/local/bin/ocula-agent 并写入 0600 权限 /etc/ocula/agent.json",
+      });
+    } catch (err) {
+      return fail("安装二进制与 0600 配置", err);
+    }
+
+    // Step 4: Configure & start systemd service
+    try {
+      if (platform.os !== "linux") {
+        steps.push({
+          step: "注册 systemd 服务",
+          ok: true,
+          message: "目标主机为 macOS（非 systemd），请手动执行 /usr/local/bin/ocula-agent --config /etc/ocula/agent.json",
+        });
+      } else {
+        const unitContent = renderSystemdUnit(parsed.mode);
+        await sftpWriteBuffer(
+          sftp,
+          "/tmp/ocula-agent.service.upload",
+          Buffer.from(unitContent, "utf8"),
+          0o644
+        );
+        const systemdCmd = [
+          `${privilegePrefix}install -m 0644 /tmp/ocula-agent.service.upload /etc/systemd/system/ocula-agent.service`,
+          `rm -f /tmp/ocula-agent.service.upload`,
+          `${privilegePrefix}systemctl daemon-reload`,
+          `${privilegePrefix}systemctl enable --now ocula-agent`,
+          `${privilegePrefix}systemctl restart ocula-agent`,
+        ].join(" && ");
+        const res = await execRemote(conn, systemdCmd);
+        if (res.code !== 0) {
+          throw new Error(res.stderr || `注册并启动 systemd 服务失败 (exit ${res.code})`);
+        }
+        steps.push({
+          step: "注册并启动 systemd 服务",
+          ok: true,
+          message:
+            parsed.mode === "sniff"
+              ? "已注册 ocula-agent.service（含 CAP_NET_RAW/CAP_NET_ADMIN），无需修改任何 Nginx 配置"
+              : "已注册并启动 ocula-agent.service",
+        });
+      }
+    } catch (err) {
+      return fail("注册并启动 systemd 服务", err);
+    }
+
+    // Step 5: Verify service active
+    try {
+      if (platform.os !== "linux") {
+        steps.push({
+          step: "校验服务存活状态",
+          ok: true,
+          message: "文件部署完成（非 Linux 环境跳过 systemctl 检查）",
+        });
+      } else {
+        const checkRes = await execRemote(
+          conn,
+          `${privilegePrefix}systemctl is-active ocula-agent || (sleep 1 && ${privilegePrefix}systemctl is-active ocula-agent)`
+        );
+        const status = checkRes.stdout.split("\n").pop()?.trim() || "unknown";
+        if (checkRes.code !== 0 || status !== "active") {
+          throw new Error(`ocula-agent 服务未处于 active 状态（当前: ${status}）`);
+        }
+        steps.push({
+          step: "校验服务存活状态",
+          ok: true,
+          message: `systemctl is-active ocula-agent => active（采集探针已正常运行）`,
+        });
+      }
+    } catch (err) {
+      return fail("校验服务存活状态", err);
+    }
+
+    return { ok: true, steps };
+  } finally {
+    if (conn) {
+      conn.end();
+    }
+  }
+}
+
+export async function sshUninstallAgent(
+  input: SshUninstallParams
+): Promise<SshDeployResult> {
+  const parsed = SshUninstallParamsSchema.parse(input);
+  const secrets = [parsed.password, parsed.privateKey, parsed.passphrase];
+  const steps: SshDeployStep[] = [];
+  let conn: Client | null = null;
+
+  const fail = (step: string, err: unknown): SshDeployResult => {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const message = sanitizeSecretFromText(rawMsg, secrets);
+    steps.push({ step, ok: false, message });
+    return { ok: false, steps, error: message };
+  };
+
+  try {
+    let privilegePrefix = "";
+    try {
+      conn = await connectSsh(buildSshConnectConfig(parsed));
+      const uidRes = await execRemote(conn, "id -u");
+      privilegePrefix = uidRes.stdout.trim() === "0" ? "" : "sudo -n ";
+      steps.push({
+        step: "建立 SSH 连接",
+        ok: true,
+        message: `已连接 ${parsed.username}@${parsed.host}:${parsed.port}`,
+      });
+    } catch (err) {
+      return fail("建立 SSH 连接", err);
+    }
+
+    try {
+      const stopCmd = [
+        `if command -v systemctl >/dev/null 2>&1; then ${privilegePrefix}systemctl disable --now ocula-agent >/dev/null 2>&1 || true; fi`,
+        `${privilegePrefix}rm -f /etc/systemd/system/ocula-agent.service`,
+        `if command -v systemctl >/dev/null 2>&1; then ${privilegePrefix}systemctl daemon-reload >/dev/null 2>&1 || true; fi`,
+      ].join(" && ");
+      const res = await execRemote(conn, stopCmd);
+      if (res.code !== 0) {
+        throw new Error(res.stderr || `停用并移除 systemd 服务失败 (exit ${res.code})`);
+      }
+      steps.push({
+        step: "停用并删除 systemd 服务",
+        ok: true,
+        message: "已停用并清理 /etc/systemd/system/ocula-agent.service",
+      });
+    } catch (err) {
+      return fail("停用并删除 systemd 服务", err);
+    }
+
+    try {
+      const cleanCmd = [
+        `${privilegePrefix}rm -f /etc/ocula/agent.json /usr/local/bin/ocula-agent /tmp/ocula-agent.upload /tmp/ocula-agent.json.upload /tmp/ocula-agent.service.upload`,
+        `${privilegePrefix}rmdir /etc/ocula 2>/dev/null || true`,
+      ].join(" && ");
+      const res = await execRemote(conn, cleanCmd);
+      if (res.code !== 0) {
+        throw new Error(res.stderr || `清理配置文件与二进制失败 (exit ${res.code})`);
+      }
+      steps.push({
+        step: "清理配置与二进制文件",
+        ok: true,
+        message: "已删除 /etc/ocula/agent.json 与 /usr/local/bin/ocula-agent",
+      });
+    } catch (err) {
+      return fail("清理配置与二进制文件", err);
+    }
+
+    return { ok: true, steps };
+  } finally {
+    if (conn) {
+      conn.end();
+    }
+  }
+}

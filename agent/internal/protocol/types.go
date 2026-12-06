@@ -1,0 +1,137 @@
+package protocol
+
+const (
+	DirectionQuery        = "query"
+	DirectionHeader       = "header"
+	DirectionRequestBody  = "request_body"
+	DirectionResponseBody = "response_body"
+)
+
+const (
+	AuthTypeNone   = "none"
+	AuthTypeBearer = "bearer"
+	AuthTypeCookie = "cookie"
+	AuthTypeAPIKey = "api_key"
+	AuthTypeBasic  = "basic"
+)
+
+const (
+	LevelL1 = "L1"
+	LevelL2 = "L2"
+	LevelL3 = "L3"
+	LevelL4 = "L4"
+)
+
+const (
+	ModeProxy  = "proxy"
+	ModeMirror = "mirror"
+	ModeReplay = "replay"
+	ModeSniff  = "sniff"
+)
+
+const (
+	DataTypeChinaIDCard = "china_id_card"
+	DataTypeBankCard    = "bank_card"
+	DataTypeCNPhone     = "cn_phone"
+	DataTypeEmail       = "email"
+	DataTypeAliyunAK    = "aliyun_ak"
+	DataTypeAWSAK       = "aws_ak"
+	DataTypePrivateKey  = "private_key"
+	DataTypeJWT         = "jwt"
+	DataTypePassword    = "password"
+	DataTypeSecretKey   = "secret_key"
+)
+
+const (
+	SignalWeakPassword       = "weak_password"
+	SignalCleartextBasicAuth = "cleartext_basic_auth"
+	SignalXSSPayload         = "xss_payload"
+	SignalXSSReflected       = "xss_reflected"
+	SignalSQLiPayload        = "sqli_payload"
+	SignalSQLErrorLeak       = "sql_error_leak"
+	SignalPathTraversal      = "path_traversal"
+	SignalCmdInjectionOrSSRF = "cmd_injection_or_ssrf"
+	SignalSensitiveDebugPath = "sensitive_debug_path"
+	SignalStackTraceLeak     = "stack_trace_leak"
+)
+
+// SecuritySignal represents a lightweight edge web-security signal emitted by the agent.
+type SecuritySignal struct {
+	SignalType    string `json:"signalType"`
+	Direction     string `json:"direction"`
+	Location      string `json:"location"`
+	SampleSnippet string `json:"sampleSnippet,omitempty"`
+}
+
+// IngestFinding aligns 1:1 with web/src/lib/protocol.ts IngestFindingSchema.
+type IngestFinding struct {
+	Direction    string `json:"direction"`
+	JSONPath     string `json:"jsonPath"`
+	DataType     string `json:"dataType"`
+	Level        string `json:"level"`
+	MatchedCount int    `json:"matchedCount"`
+	MaskedSample string `json:"maskedSample"`
+}
+
+// MaskedRequest aligns 1:1 with web/src/lib/protocol.ts MaskedRequestSchema.
+type MaskedRequest struct {
+	QueryKeys   []string `json:"queryKeys"`
+	HeaderKeys  []string `json:"headerKeys"`
+	MaskedQuery string   `json:"maskedQuery"`
+	ContentType string   `json:"contentType"`
+}
+
+// EphemeralRaw holds optional short-lived raw plaintext snippets for console-side
+// memory-only inspection when a request hits at least one sensitive finding.
+type EphemeralRaw struct {
+	RequestSnippet  string `json:"requestSnippet,omitempty"`
+	ResponseSnippet string `json:"responseSnippet,omitempty"`
+}
+
+// IngestEvent aligns 1:1 with web/src/lib/protocol.ts IngestEventSchema.
+type IngestEvent struct {
+	OccurredAt            string          `json:"occurredAt"`
+	Host                  string          `json:"host"`
+	Method                string          `json:"method"`
+	RawPath               string          `json:"rawPath"`
+	NormalizedPath        string          `json:"normalizedPath"`
+	StatusCode            int             `json:"statusCode"`
+	AuthType              string          `json:"authType"`
+	SourceIP              string          `json:"sourceIp"`
+	ActorHash             string          `json:"actorHash"`
+	ResponseBytes         int             `json:"responseBytes"`
+	IDTokenSample         *string         `json:"idTokenSample,omitempty"`
+	Findings              []IngestFinding  `json:"findings"`
+	SecuritySignals       []SecuritySignal `json:"securitySignals,omitempty"`
+	MaskedRequest         MaskedRequest    `json:"maskedRequest"`
+	MaskedResponseSnippet string          `json:"maskedResponseSnippet"`
+	EphemeralRaw          *EphemeralRaw   `json:"ephemeralRaw,omitempty"`
+	RequestKeys           []string        `json:"requestKeys"`
+	ResponseKeys          []string        `json:"responseKeys"`
+}
+
+// IngestBatchRequest aligns 1:1 with web/src/lib/protocol.ts IngestBatchRequestSchema.
+type IngestBatchRequest struct {
+	AgentVersion string        `json:"agentVersion,omitempty"`
+	Mode         string        `json:"mode,omitempty"`
+	Events       []IngestEvent `json:"events"`
+}
+
+// HeartbeatStats reports runtime health metrics of the capture agent.
+type HeartbeatStats struct {
+	Queued        int   `json:"queued"`
+	SentEvents    int64 `json:"sentEvents"`
+	SentBatches   int64 `json:"sentBatches"`
+	DroppedCount  int64 `json:"droppedCount"`
+	FailedBatches int64 `json:"failedBatches"`
+	UptimeSec     int64 `json:"uptimeSec"`
+}
+
+// HeartbeatRequest is sent periodically to POST /api/v1/agents/heartbeat.
+type HeartbeatRequest struct {
+	AgentVersion string         `json:"agentVersion,omitempty"`
+	Version      string         `json:"version,omitempty"`
+	Mode         string         `json:"mode,omitempty"`
+	Hostname     string         `json:"hostname,omitempty"`
+	Stats        HeartbeatStats `json:"stats"`
+}

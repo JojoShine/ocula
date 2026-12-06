@@ -1,0 +1,513 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Database,
+  Flame,
+  Layers,
+  Network,
+  Radio,
+  RefreshCw,
+  ShieldAlert,
+  TrendingUp,
+} from "lucide-react";
+import {
+  apiFetch,
+  EXPOSURE_LABEL,
+  FACT_STATUS_BADGE_CLASS,
+  FACT_STATUS_LABEL,
+  formatRelativeTime,
+  getDataTypeLabel,
+  LEVEL_BADGE_CLASS,
+  SEVERITY_BADGE_CLASS,
+  SEVERITY_LABEL,
+  type NavTabId,
+  type OverviewResponse,
+} from "@/lib/ui-types";
+import { TermTooltip } from "@/components/ui/TermTooltip";
+import { OverviewCharts } from "@/components/OverviewCharts";
+
+export interface OverviewTabProps {
+  onSelectFact?: (factId: string) => void;
+  onNavigateTab?: (
+    tab: NavTabId,
+    context?: { assetId?: string; dataType?: string; factId?: string }
+  ) => void;
+}
+
+const LEVEL_BAR_CLASS: Record<string, string> = {
+  L4: "bg-rose-500 dark:bg-rose-400",
+  L3: "bg-orange-500 dark:bg-orange-400",
+  L2: "bg-amber-500 dark:bg-amber-400",
+  L1: "bg-sky-500 dark:bg-sky-400",
+};
+
+export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
+  const [data, setData] = useState<OverviewResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadOverview = useCallback(async (isRefresh = false) => {
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
+    setError(null);
+    try {
+      const res = await apiFetch<OverviewResponse>("/api/v1/overview");
+      setData(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "加载态势总览失败");
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadOverview(false);
+  }, [loadOverview]);
+
+  const handleFactClick = (factId: string) => {
+    if (onSelectFact) onSelectFact(factId);
+    else onNavigateTab?.("facts", { factId });
+  };
+
+  if (loading && !data) {
+    return (
+      <div className="h-full overflow-y-auto pb-6 w-full space-y-5">
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <div
+              key={i}
+              className="h-24 animate-pulse rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
+            />
+          ))}
+        </div>
+        <div className="h-44 animate-pulse rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900" />
+      </div>
+    );
+  }
+
+  if (error && !data) {
+    return (
+      <div className="w-full rounded-xl border border-rose-300 bg-rose-50 p-5 text-rose-800 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-200">
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2 text-sm font-medium">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadOverview(false)}
+            className="rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-700 dark:bg-slate-900 dark:text-rose-300"
+          >
+            重新加载
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!data) return null;
+
+  const { kpi, statusBreakdown, sensitiveDistribution, ruleHitBreakdown, topRiskyAssets, priorityFacts, governanceSummary } =
+    data;
+  const showGovernanceAlert = Boolean(
+    governanceSummary &&
+      (governanceSummary.expiringWhitelists > 0 ||
+        governanceSummary.driftedWhitelists > 0 ||
+        governanceSummary.zombieWhitelists > 0 ||
+        governanceSummary.observeRulesCount > 0)
+  );
+  const closedCount = statusBreakdown.fixed + statusBreakdown.false_positive + statusBreakdown.accepted;
+  const totalFacts =
+    closedCount + statusBreakdown.open + statusBreakdown.reopened + statusBreakdown.confirmed;
+  const closureRate = totalFacts > 0 ? Math.round((closedCount / totalFacts) * 100) : 0;
+  const maxDistHits = Math.max(1, ...sensitiveDistribution.map((item) => item.totalHits));
+
+  const kpiCards = [
+    {
+      label: "资产总数",
+      term: "shadow_asset" as const,
+      value: kpi.assetsTotal,
+      sub: `影子 ${kpi.shadowAssets}`,
+      subTone: "text-amber-600 dark:text-amber-400",
+      icon: <Layers className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />,
+      onClick: () => onNavigateTab?.("assets"),
+    },
+    {
+      label: "API 接口数",
+      term: "shadow_api" as const,
+      value: kpi.endpointsTotal,
+      sub: `影子 ${kpi.shadowEndpoints}`,
+      subTone: "text-amber-600 dark:text-amber-400",
+      icon: <TrendingUp className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />,
+      onClick: () => onNavigateTab?.("assets"),
+    },
+    {
+      label: "活跃风险事实",
+      term: "risk_fact" as const,
+      value: kpi.openFactsTotal,
+      sub: `危/高 ${kpi.criticalHighFacts} · 复发 ${kpi.reopenedFacts}`,
+      subTone: "text-rose-600 dark:text-rose-400",
+      icon: <ShieldAlert className="h-4 w-4 text-rose-500 dark:text-rose-400" />,
+      onClick: () => onNavigateTab?.("facts"),
+    },
+    {
+      label: "处置闭环率",
+      term: "closure_rate" as const,
+      value: `${closureRate}%`,
+      sub: `已闭环 ${closedCount}/${totalFacts}`,
+      subTone: "text-emerald-600 dark:text-emerald-400",
+      icon: <CheckCircle2 className="h-4 w-4 text-emerald-500 dark:text-emerald-400" />,
+      onClick: () => onNavigateTab?.("facts"),
+    },
+    {
+      label: "敏感字段数",
+      term: "sensitivity_level" as const,
+      value: kpi.sensitiveFieldsTotal,
+      sub: `${sensitiveDistribution.length} 种数据类型`,
+      subTone: "text-slate-500 dark:text-slate-400",
+      icon: <Database className="h-4 w-4 text-amber-500 dark:text-amber-400" />,
+      onClick: () => onNavigateTab?.("graph"),
+    },
+    {
+      label: "在线 Agent 数",
+      term: "agent_modes" as const,
+      value: kpi.onlineAgents,
+      sub: kpi.onlineAgents > 0 ? "心跳正常" : "暂无在线探针",
+      subTone:
+        kpi.onlineAgents > 0
+          ? "text-emerald-600 dark:text-emerald-400"
+          : "text-slate-500 dark:text-slate-400",
+      icon: (
+        <Radio
+          className={`h-4 w-4 ${
+            kpi.onlineAgents > 0 ? "text-emerald-500 dark:text-emerald-400" : "text-slate-400"
+          }`}
+        />
+      ),
+      onClick: () => onNavigateTab?.("collectors"),
+    },
+  ];
+
+  return (
+    <div className="h-full overflow-y-auto pb-6 w-full space-y-5">
+      {/* Header Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+            实时 API 风险态势
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            汇总资产暴露面、鉴权覆盖、处置闭环与高危风险事实
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void loadOverview(true)}
+          disabled={refreshing}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-100 disabled:opacity-60 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+          <span>{refreshing ? "刷新中..." : "刷新数据"}</span>
+        </button>
+      </div>
+
+      {/* 1. Top 6 Compact KPI Cards */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
+        {kpiCards.map((card) => (
+          <div
+            key={card.label}
+            onClick={card.onClick}
+            className="cursor-pointer rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm transition-colors hover:border-cyan-400/70 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-cyan-700"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="inline-flex items-center text-xs font-medium text-slate-500 dark:text-slate-400">
+                {card.label}
+                <TermTooltip termKey={card.term} />
+              </span>
+              {card.icon}
+            </div>
+            <div className="mt-2 text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
+              {card.value}
+            </div>
+            <div className={`mt-1 truncate text-[11px] font-medium ${card.subTone}`}>
+              {card.sub}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* 1b. Rules & Whitelists Governance Alert Banner */}
+      {showGovernanceAlert && governanceSummary && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300/90 bg-amber-50/90 px-4 py-2.5 text-xs shadow-sm dark:border-amber-800/80 dark:bg-amber-950/35">
+          <div className="flex flex-wrap items-center gap-2 text-amber-950 dark:text-amber-100">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-amber-900 dark:text-amber-200">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              规则与白名单治理提醒
+            </span>
+            {governanceSummary.driftedWhitelists > 0 && (
+              <span className="rounded-md border border-rose-300 bg-rose-100 px-2 py-0.5 font-semibold text-rose-800 dark:border-rose-800 dark:bg-rose-950/70 dark:text-rose-300">
+                已漂移白名单 {governanceSummary.driftedWhitelists}
+              </span>
+            )}
+            {governanceSummary.expiringWhitelists > 0 && (
+              <span className="rounded-md border border-amber-300 bg-white/80 px-2 py-0.5 font-semibold text-amber-800 dark:border-amber-800 dark:bg-slate-900/70 dark:text-amber-300">
+                即将到期白名单 {governanceSummary.expiringWhitelists}
+              </span>
+            )}
+            {governanceSummary.zombieWhitelists > 0 && (
+              <span className="rounded-md border border-slate-300 bg-white/80 px-2 py-0.5 font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-900/70 dark:text-slate-300">
+                僵尸白名单 {governanceSummary.zombieWhitelists}
+              </span>
+            )}
+            {governanceSummary.observeRulesCount > 0 && (
+              <span className="rounded-md border border-violet-300 bg-violet-100/90 px-2 py-0.5 font-semibold text-violet-800 dark:border-violet-800 dark:bg-violet-950/70 dark:text-violet-300">
+                观察中规则 {governanceSummary.observeRulesCount}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigateTab?.("collectors")}
+            className="shrink-0 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-amber-700 dark:bg-amber-500 dark:text-slate-950 dark:hover:bg-amber-400"
+          >
+            前往治理 →
+          </button>
+        </div>
+      )}
+
+      {/* 2. SVG Charts Row */}
+      <OverviewCharts data={data} />
+
+      {/* 3. Three-Column Ranking Cards */}
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+        {/* 3a. Sensitive Data Exposure */}
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <div className="mb-3 flex items-center justify-between">
+            <div className="flex items-center text-sm font-semibold text-slate-900 dark:text-slate-100">
+              <span>敏感数据暴露分布</span>
+              <TermTooltip termKey="reverse_trace" />
+            </div>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">点击溯源</span>
+          </div>
+          {sensitiveDistribution.length === 0 ? (
+            <p className="py-8 text-center text-xs text-slate-400">暂无敏感字段暴露记录</p>
+          ) : (
+            <div className="space-y-2.5">
+              {sensitiveDistribution.slice(0, 6).map((item) => (
+                <div
+                  key={item.dataType}
+                  onClick={() => onNavigateTab?.("graph", { dataType: item.dataType })}
+                  className="cursor-pointer rounded-lg p-1.5 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/70"
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
+                      <span
+                        className={`rounded border px-1 py-0.5 text-[10px] font-semibold ${
+                          LEVEL_BADGE_CLASS[item.level] ?? LEVEL_BADGE_CLASS.L1
+                        }`}
+                      >
+                        {item.level}
+                      </span>
+                      {getDataTypeLabel(item.dataType)}
+                    </span>
+                    <span className="tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
+                      {item.endpointCount} 接口 · {item.totalHits} 命中
+                    </span>
+                  </div>
+                  <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                    <div
+                      style={{ width: `${Math.max(6, (item.totalHits / maxDistHits) * 100)}%` }}
+                      className={`h-full rounded-full ${LEVEL_BAR_CLASS[item.level] ?? "bg-sky-500"}`}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* 3b. Top 6 Risky Rules */}
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <div className="mb-3 flex items-center justify-between">
+            <div className="flex items-center text-sm font-semibold text-slate-900 dark:text-slate-100">
+              <span>高风险命中规则 Top 6</span>
+              <TermTooltip termKey="in_the_wild" />
+            </div>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">按事实/触发量</span>
+          </div>
+          {ruleHitBreakdown.length === 0 ? (
+            <p className="py-8 text-center text-xs text-slate-400">暂无规则命中记录</p>
+          ) : (
+            <div className="space-y-2">
+              {ruleHitBreakdown.slice(0, 6).map((rule) => (
+                <div
+                  key={rule.code}
+                  onClick={() => onNavigateTab?.("facts")}
+                  className="cursor-pointer rounded-lg border border-slate-100 px-2.5 py-2 transition-colors hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-xs font-medium text-slate-900 dark:text-slate-100">
+                      {rule.name}
+                    </span>
+                    <span
+                      className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                        SEVERITY_BADGE_CLASS[rule.severity] ?? SEVERITY_BADGE_CLASS.low
+                      }`}
+                    >
+                      {SEVERITY_LABEL[rule.severity] ?? rule.severity}
+                    </span>
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+                    <div className="flex items-center gap-1.5">
+                      {rule.owaspApiTag && (
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                          {rule.owaspApiTag}
+                        </span>
+                      )}
+                      {rule.inTheWild && (
+                        <span className="inline-flex items-center gap-0.5 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:bg-rose-950/80 dark:text-rose-300">
+                          <Flame className="h-2.5 w-2.5" />
+                          在野
+                        </span>
+                      )}
+                    </div>
+                    <span className="tabular-nums">
+                      {rule.factCount} 事实 · {rule.totalOccurrences} 次触发
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* 3c. Top 5 Risky Exposed Assets */}
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <div className="mb-3 flex items-center justify-between">
+            <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              高危暴露资产 Top 5
+            </span>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">点击下钻资产</span>
+          </div>
+          {topRiskyAssets.length === 0 ? (
+            <p className="py-8 text-center text-xs text-slate-400">暂无高危暴露资产</p>
+          ) : (
+            <div className="space-y-2">
+              {topRiskyAssets.slice(0, 5).map((asset) => (
+                <div
+                  key={asset.id}
+                  onClick={() => onNavigateTab?.("assets", { assetId: asset.id })}
+                  className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-slate-100 px-2.5 py-2 transition-colors hover:border-cyan-300 dark:border-slate-800 dark:hover:border-cyan-800"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        {asset.host}
+                      </span>
+                      {asset.status === "shadow" && (
+                        <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
+                          影子
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span>{EXPOSURE_LABEL[asset.exposure] ?? asset.exposure}</span>
+                      <span>·</span>
+                      <span className="tabular-nums">{asset.endpointCount} 接口</span>
+                      <span>·</span>
+                      <span className="font-semibold tabular-nums text-rose-600 dark:text-rose-400">
+                        {asset.openFactsCount} 活跃事实
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    title="在知识图谱中查看"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onNavigateTab?.("graph", { assetId: asset.id });
+                    }}
+                    className="shrink-0 rounded-md border border-slate-200 p-1.5 text-slate-500 transition-colors hover:border-cyan-400 hover:text-cyan-600 dark:border-slate-700 dark:text-slate-400 dark:hover:text-cyan-400"
+                  >
+                    <Network className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 4. Bottom P0 Priority Facts Top 10 */}
+      <div className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+          <div className="flex items-center text-sm font-semibold text-slate-900 dark:text-slate-100">
+            <span>P0 优先处置风险事实 Top 10</span>
+            <TermTooltip termKey="priority_score" />
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigateTab?.("facts")}
+            className="text-xs font-medium text-cyan-600 hover:underline dark:text-cyan-400"
+          >
+            查看全部事实 →
+          </button>
+        </div>
+        {priorityFacts.length === 0 ? (
+          <p className="py-10 text-center text-xs text-slate-400">当前暂无活跃优先风险事实</p>
+        ) : (
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            {priorityFacts.slice(0, 10).map((fact) => (
+              <div
+                key={fact.id}
+                onClick={() => handleFactClick(fact.id)}
+                className="flex cursor-pointer flex-wrap items-center justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[11px] font-bold tabular-nums text-white dark:bg-cyan-500/20 dark:text-cyan-300">
+                      P {fact.priorityScore}
+                    </span>
+                    <span
+                      className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                        SEVERITY_BADGE_CLASS[fact.severity] ?? SEVERITY_BADGE_CLASS.low
+                      }`}
+                    >
+                      {SEVERITY_LABEL[fact.severity] ?? fact.severity}
+                    </span>
+                    <span className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      {fact.title}
+                    </span>
+                    <span
+                      className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+                        FACT_STATUS_BADGE_CLASS[fact.status] ?? FACT_STATUS_BADGE_CLASS.open
+                      }`}
+                    >
+                      {FACT_STATUS_LABEL[fact.status] ?? fact.status}
+                    </span>
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                    <span>{fact.asset.host}</span>
+                    <span>
+                      {fact.endpoint.method} {fact.endpoint.normalizedPath}
+                    </span>
+                    {fact.rule.owaspApiTag && <span>· {fact.rule.owaspApiTag}</span>}
+                  </div>
+                </div>
+                <div className="shrink-0 text-right text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                  <div>命中 {fact.occurrenceCount} 次</div>
+                  <div>{formatRelativeTime(fact.lastSeenAt)}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

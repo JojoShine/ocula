@@ -1,0 +1,62 @@
+import { NextResponse } from "next/server";
+import { ZodError } from "zod";
+import { renderInstallScript } from "@/lib/agent-deploy";
+import { jsonError } from "@/lib/api-auth";
+
+export const runtime = "nodejs";
+
+function inferRequestOrigin(req: Request): string {
+  const url = new URL(req.url);
+  const forwardedProto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+  const forwardedHost = req.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
+  if (forwardedProto && forwardedHost) {
+    return `${forwardedProto}://${forwardedHost}`;
+  }
+  return url.origin;
+}
+
+export async function GET(req: Request) {
+  const url = new URL(req.url);
+  const sp = url.searchParams;
+
+  const serverUrl = sp.get("server")?.trim() || inferRequestOrigin(req);
+  const token = sp.get("token")?.trim() || "";
+  const mode = sp.get("mode")?.trim() || "sniff";
+  const iface = sp.get("iface")?.trim() || undefined;
+  const ports = sp.get("ports")?.trim() || undefined;
+  const listen = sp.get("listen")?.trim() || undefined;
+  const target = sp.get("target")?.trim() || undefined;
+
+  if (!token) {
+    return jsonError("Missing required query parameter: token", 400);
+  }
+
+  try {
+    const script = renderInstallScript({
+      serverUrl,
+      token,
+      mode: mode as "sniff" | "proxy" | "mirror" | "replay",
+      iface,
+      ports,
+      listen,
+      target,
+    });
+
+    return new NextResponse(script, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/x-shellscript; charset=utf-8",
+        "Content-Disposition": 'inline; filename="ocula-agent-install.sh"',
+        "Cache-Control": "no-store",
+      },
+    });
+  } catch (err) {
+    if (err instanceof ZodError) {
+      return jsonError("Invalid install script parameters", 400, err.flatten());
+    }
+    return jsonError(
+      err instanceof Error ? err.message : "Invalid install script parameters",
+      400
+    );
+  }
+}
