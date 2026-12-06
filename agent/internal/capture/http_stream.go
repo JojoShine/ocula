@@ -29,6 +29,7 @@ const (
 type SniffConfig struct {
 	Iface               string
 	Ports               string
+	OculaBasePath       string
 	MaxInspectBytes     int
 	Salt                string
 	IncludeEphemeralRaw bool
@@ -39,6 +40,7 @@ type SniffConfig struct {
 // StreamConfig configures the cross-platform TCP/HTTP stream reassembler.
 type StreamConfig struct {
 	Ports               []uint16
+	OculaBasePath       string
 	MaxBufBytes         int
 	MaxFlows            int
 	IdleTimeout         time.Duration
@@ -349,7 +351,7 @@ func (r *HTTPStreamReassembler) tryParseFlowLocked(flow *tcpFlow, now time.Time)
 		flow.dirs[sDir].buf = flow.dirs[sDir].buf[consumed:]
 		flow.pendingReqs = flow.pendingReqs[1:]
 
-		if isOculaInternalPath(headReq.rawPath) {
+		if isOculaInternalPath(headReq.rawPath, r.cfg.OculaBasePath) {
 			continue
 		}
 
@@ -392,8 +394,11 @@ func startsWithHTTPMethod(b []byte) bool {
 	return false
 }
 
-func isOculaInternalPath(rawPath string) bool {
-	return rawPath == "/api/v1/ingest/batch" || rawPath == "/api/v1/agents/heartbeat"
+func isOculaInternalPath(rawPath, basePath string) bool {
+	const ingest = "/api/v1/ingest/batch"
+	const heartbeat = "/api/v1/agents/heartbeat"
+	return rawPath == ingest || rawPath == heartbeat ||
+		rawPath == basePath+ingest || rawPath == basePath+heartbeat
 }
 
 func tryParseHTTPRequest(buf []byte, clientEP, serverEP tcpEndpoint, now time.Time) (*parsedHTTPReq, int, bool) {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -342,10 +343,16 @@ func runSniff(cfg AgentConfig, rep *reporter.Reporter, logger *log.Logger) error
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	var basePath string
+	if serverURL, err := url.Parse(strings.TrimSpace(cfg.Server)); err == nil {
+		basePath = strings.TrimRight(serverURL.Path, "/")
+	}
+
 	started := false
 	err := capture.RunSniff(ctx, capture.SniffConfig{
 		Iface:               cfg.Iface,
 		Ports:               cfg.Ports,
+		OculaBasePath:       basePath,
 		MaxInspectBytes:     cfg.MaxInspectBytes,
 		Salt:                cfg.Salt,
 		IncludeEphemeralRaw: cfg.IncludeEphemeralRaw,

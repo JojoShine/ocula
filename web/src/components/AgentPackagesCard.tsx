@@ -15,6 +15,7 @@ import {
   Terminal,
 } from "lucide-react";
 import { apiFetch } from "@/lib/ui-types";
+import { appPath } from "@/lib/app-path";
 
 export interface AgentPackagesCardProps {
   serverUrl?: string;
@@ -167,8 +168,8 @@ export function AgentPackagesCard({ serverUrl, token }: AgentPackagesCardProps =
     }
   }
 
-  const installScriptPath = data?.installScriptPath ?? "/api/v1/agents/install.sh";
-  const effectiveServerUrl = (serverUrl?.trim() || clientOrigin).replace(/\/+$/, "");
+  const installScriptPath = data?.installScriptPath ?? appPath("/api/v1/agents/install.sh");
+  const effectiveServerUrl = (serverUrl?.trim() || `${clientOrigin}${appPath()}`).replace(/\/+$/, "");
   const hasRealToken = Boolean(token && !isPlaceholderToken(token));
   const effectiveToken = hasRealToken ? token!.trim() : PLACEHOLDER_TOKEN;
 

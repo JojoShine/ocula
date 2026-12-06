@@ -1,4 +1,5 @@
 import type { PaginationMeta } from "./pagination";
+import { appPath } from "./app-path";
 export type { PaginationMeta } from "./pagination";
 
 export type NavTabId =
@@ -524,7 +525,7 @@ export async function apiFetch<T>(
     headers.set("Content-Type", "application/json");
   }
 
-  const res = await fetch(url, {
+  const res = await fetch(appPath(url), {
     credentials: "include",
     ...init,
     headers,

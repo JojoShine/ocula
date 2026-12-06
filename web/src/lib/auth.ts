@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { appPath } from "./app-path";
 
 export const SESSION_COOKIE_NAME = "ocula_session";
 export const AGENT_TOKEN_PREFIX = "ocula_agt_";
@@ -133,7 +134,7 @@ export function getSessionCookieOptions(
     httpOnly: true,
     sameSite: "lax" as const,
     secure: isRequestSecure(req),
-    path: "/",
+    path: appPath() || "/",
     maxAge: maxAgeSeconds,
   };
 }

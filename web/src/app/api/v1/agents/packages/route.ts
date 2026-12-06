@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { listAgentPackages } from "@/lib/agent-deploy";
 import { jsonError, requireAdminSession } from "@/lib/api-auth";
+import { appPath } from "@/lib/app-path";
 
 export const runtime = "nodejs";
 
@@ -13,7 +14,7 @@ export async function GET(req: Request) {
     return NextResponse.json({
       distRoot,
       packages,
-      installScriptPath: "/api/v1/agents/install.sh",
+      installScriptPath: appPath("/api/v1/agents/install.sh"),
     });
   } catch (err) {
     return jsonError(

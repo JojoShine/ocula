@@ -81,6 +81,30 @@ func gzipBytes(t *testing.T, raw []byte) []byte {
 	return buf.Bytes()
 }
 
+func TestHTTPStreamReassemblerSkipsOculaSubpathReports(t *testing.T) {
+	sink := newMemorySink()
+	reassembler := NewHTTPStreamReassembler(StreamConfig{
+		Ports:         []uint16{3200},
+		OculaBasePath: "/ocula",
+	}, sink)
+	paths := []string{
+		"/api/v1/ingest/batch",
+		"/ocula/api/v1/ingest/batch",
+		"/ocula/api/v1/agents/heartbeat",
+		"/other/api/v1/ingest/batch",
+	}
+	for i, path := range paths {
+		clientPort := 55000 + uint16(i)
+		req := fmt.Sprintf("POST %s HTTP/1.1\r\nHost: console.example.test\r\nContent-Length: 0\r\n\r\n", path)
+		res := "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+		reassembler.ProcessPacket(buildEthIPv4TCPFrame("127.0.0.1", "127.0.0.1", clientPort, 3200, 1000, 0x18, []byte(req), 0))
+		reassembler.ProcessPacket(buildEthIPv4TCPFrame("127.0.0.1", "127.0.0.1", 3200, clientPort, 5000, 0x18, []byte(res), 0))
+	}
+	if len(sink.events) != 1 || sink.events[0].RawPath != "/other/api/v1/ingest/batch" {
+		t.Fatalf("expected only the unrelated request to be captured, got %d events", len(sink.events))
+	}
+}
+
 func TestHTTPStreamReassemblerDedupFragmentGzipPhoneAndReflectedXSS(t *testing.T) {
 	sink := newMemorySink()
 	reassembler := NewHTTPStreamReassembler(StreamConfig{

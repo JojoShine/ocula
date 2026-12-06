@@ -82,6 +82,7 @@ func RunSniff(ctx context.Context, cfg SniffConfig, sink EventSink) error {
 	}
 	reassembler := NewHTTPStreamReassembler(StreamConfig{
 		Ports:               ports,
+		OculaBasePath:       cfg.OculaBasePath,
 		MaxBufBytes:         maxBuf,
 		MaxFlows:            DefaultMaxTrackedFlows,
 		IdleTimeout:         DefaultFlowIdleTimeout,

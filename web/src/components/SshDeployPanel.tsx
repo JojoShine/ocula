@@ -12,6 +12,7 @@ import {
 import { Input, Textarea } from "@/components/ui/Input";
 import { Select, type SelectOption } from "@/components/ui/Select";
 import { TermTooltip } from "@/components/ui/TermTooltip";
+import { appPath } from "@/lib/app-path";
 import { apiFetch, type AgentNodeDTO } from "@/lib/ui-types";
 
 export interface SshDeployStepDTO {
@@ -62,7 +63,7 @@ const AUTH_TYPE_OPTIONS: SelectOption<AuthType>[] = [
 
 export interface SshDeployPanelProps {
   agents: AgentNodeDTO[];
-  origin: string;
+  serverUrl: string;
   selectedUninstallAgentId?: string | null;
   onClearUninstallAgent?: () => void;
   onDeployedOrUninstalled: () => void;
@@ -70,7 +71,7 @@ export interface SshDeployPanelProps {
 
 export function SshDeployPanel({
   agents,
-  origin,
+  serverUrl: defaultServerUrl,
   selectedUninstallAgentId,
   onClearUninstallAgent,
   onDeployedOrUninstalled,
@@ -91,7 +92,7 @@ export function SshDeployPanel({
   const [ports, setPorts] = useState("auto");
   const [listen, setListen] = useState(":18080");
   const [target, setTarget] = useState("http://127.0.0.1:8080");
-  const [serverUrl, setServerUrl] = useState(origin);
+  const [serverUrl, setServerUrl] = useState(defaultServerUrl);
   const [uninstallAgentId, setUninstallAgentId] = useState<string>("");
 
   const [submitting, setSubmitting] = useState(false);
@@ -100,8 +101,8 @@ export function SshDeployPanel({
   const [resultError, setResultError] = useState<string | null>(null);
 
   useEffect(() => {
-    setServerUrl((prev) => (prev === "http://localhost:3000" && origin ? origin : prev || origin));
-  }, [origin]);
+    setServerUrl((prev) => (prev === `http://localhost:3000${appPath()}` && defaultServerUrl ? defaultServerUrl : prev || defaultServerUrl));
+  }, [defaultServerUrl]);
 
   useEffect(() => {
     if (selectedUninstallAgentId) {
@@ -149,7 +150,7 @@ export function SshDeployPanel({
           ports: mode === "sniff" ? ports.trim() || "auto" : undefined,
           listen: mode === "proxy" || mode === "mirror" ? listen.trim() || ":18080" : undefined,
           target: mode === "proxy" ? target.trim() || undefined : undefined,
-          serverUrl: serverUrl.trim() || origin,
+          serverUrl: serverUrl.trim() || defaultServerUrl,
         }),
       });
 

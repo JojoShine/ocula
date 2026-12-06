@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { Client, type ConnectConfig, type SFTPWrapper } from "ssh2";
 import { z } from "zod";
+import { appPath } from "./app-path";
 import { AgentModeSchema, type AgentMode } from "./protocol";
 
 export const ALLOWED_AGENT_OS = ["linux", "darwin"] as const;
@@ -182,7 +183,7 @@ export async function listAgentPackages(
   const packages = await Promise.all(
     AGENT_PACKAGE_TARGETS.map(async (target): Promise<AgentPackageInfo> => {
       const resolved = resolveAgentBinaryPath(target.os, target.arch, distRoot);
-      const downloadPath = `/api/v1/agents/download/${target.os}/${target.arch}`;
+      const downloadPath = appPath(`/api/v1/agents/download/${target.os}/${target.arch}`);
 
       try {
         const stat = await fs.stat(resolved.filePath);

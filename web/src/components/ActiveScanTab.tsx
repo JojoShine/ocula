@@ -5,6 +5,7 @@ import { AlertTriangle, CheckCircle2, Download, ExternalLink, FileText, Loader2,
 import { ScanScheduleCard } from "@/components/ScanScheduleCard";
 import { Pagination } from "@/components/ui/Pagination";
 import { TermTooltip } from "@/components/ui/TermTooltip";
+import { appPath } from "@/lib/app-path";
 import { apiFetch, formatDateTime, formatRelativeTime, type NavTabId, type ScanAuthorizedAssetDTO, type ScanJobDTO, type ScanLogEntryDTO, type ScanProfileId, type ScansListResponse } from "@/lib/ui-types";
 
 export interface ActiveScanTabProps {
@@ -237,7 +238,7 @@ export function ActiveScanTab({ onNavigateTab, onScanCompleted }: ActiveScanTabP
                     <div className="flex flex-wrap items-center gap-1.5">
                       {isRunning && <button type="button" disabled={cancellingId === job.id} onClick={() => void handleCancel(job.id)} className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-rose-50 px-2 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300"><Square className="h-3 w-3" />中止</button>}
                       <button type="button" onClick={() => void handleToggleLogs(job.id)} className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"><Terminal className="h-3 w-3" />{isOpen ? "收起日志" : "日志"}</button>
-                      <a href={`/api/v1/scans/${job.id}/report`} download className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"><Download className="h-3 w-3" />导出整改清单 (.md)</a>
+                      <a href={appPath(`/api/v1/scans/${job.id}/report`)} download className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"><Download className="h-3 w-3" />导出整改清单 (.md)</a>
                       <button type="button" onClick={() => onNavigateTab?.("facts")} className="inline-flex items-center gap-1 rounded-md border border-cyan-300 bg-cyan-50 px-2 py-1 text-xs font-medium text-cyan-800 hover:bg-cyan-100 dark:border-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300"><FileText className="h-3 w-3" />查看风险</button>
                     </div>
                   </div>
