@@ -645,6 +645,43 @@ async function evaluateWhitelistExemption(
   return false;
 }
 
+const MANAGEMENT_MONITOR_PATH = "/custom-app/api/v1/internal/management/service-monitor";
+const MANAGEMENT_SCHEDULER_PATH =
+  "/custom-app/api/v1/internal/management/operations/content/scheduled";
+const MANAGEMENT_SIGNING_HEADERS = [
+  "x-management-key",
+  "x-management-time",
+  "x-management-nonce",
+  "x-management-actor",
+  "x-management-signature",
+];
+
+type ObservedAuthType = AuthType | "management_signature";
+
+function filterSignedManagementFindings(event: IngestEvent, findings: IngestFinding[]): IngestFinding[] {
+  let hasNumericDuration = false;
+  if (event.rawPath === MANAGEMENT_MONITOR_PATH && event.maskedResponseSnippet &&
+      findings.some((finding) => finding.jsonPath === "$.requests.durationSum")) {
+    try {
+      const body = JSON.parse(event.maskedResponseSnippet);
+      hasNumericDuration = Number.isFinite(body?.requests?.durationSum);
+    } catch {
+      // Keep the finding when the sampled response does not establish a numeric metric.
+    }
+  }
+
+  return findings.filter((finding) => {
+    if (finding.direction === "header" &&
+        (finding.jsonPath === "$.header.x-management-signature" ||
+         finding.jsonPath === "$.header.x-management-nonce") &&
+        (finding.dataType === "cn_phone" || finding.dataType === "bank_card")) {
+      return false;
+    }
+    return !(hasNumericDuration && finding.direction === "response_body" &&
+      finding.jsonPath === "$.requests.durationSum" && finding.dataType === "cn_phone");
+  });
+}
+
 interface RuleHit {
   code: BuiltinRuleCode;
   affectedRecords: number;
@@ -694,7 +731,7 @@ function isReviewedSuccessResponse(config: unknown, event: IngestEvent, hit: Rul
 }
 
 function evaluateBuiltinRules(
-  event: IngestEvent,
+  event: Omit<IngestEvent, "authType"> & { authType: ObservedAuthType },
   findings: IngestFinding[],
   signals: SecuritySignal[],
   endpoint: { id: string; assetId: string; normalizedPath: string; isShadow: boolean },
@@ -1097,8 +1134,19 @@ export async function ingestEvents(
     const normalizedPath = event.normalizedPath?.trim()
       ? event.normalizedPath.trim()
       : normalizePath(event.rawPath);
-    const eventAuthType: AuthType = event.authType || "none";
-    const sanitizedFindings = sanitizeFindings(event.findings ?? []);
+    // These two routes are protected by the application's management signature guard.
+    const reviewedManagementRoute = host === "tbtparent.me" && observedPort === 0 &&
+      method === "GET" && event.rawPath === normalizedPath &&
+      (normalizedPath === MANAGEMENT_MONITOR_PATH || normalizedPath === MANAGEMENT_SCHEDULER_PATH);
+    const signedManagement = reviewedManagementRoute && event.statusCode === 200 &&
+      MANAGEMENT_SIGNING_HEADERS.every((header) =>
+        event.maskedRequest?.headerKeys.some((key) => key.toLowerCase() === header)
+      );
+    const eventAuthType: ObservedAuthType = signedManagement ? "management_signature" : (event.authType || "none");
+    const findings = event.findings ?? [];
+    const sanitizedFindings = sanitizeFindings(
+      signedManagement ? filterSignedManagementFindings(event, findings) : findings
+    );
     const sanitizedSignals = sanitizeSecuritySignals(event.securitySignals);
 
     // 1. Upsert Asset
@@ -1168,7 +1216,7 @@ export async function ingestEvents(
             normalizedPath,
             observedPort,
             authType: eventAuthType,
-            isShadow: true,
+            isShadow: !reviewedManagementRoute,
             hitCount: 1,
             avgResponseBytes: responseBytes,
             statusCodesJson: { [String(event.statusCode)]: 1 } as Prisma.InputJsonValue,
@@ -1266,7 +1314,7 @@ export async function ingestEvents(
 
     // 4. Evaluate 19 built-in rules
     const ruleHits = evaluateBuiltinRules(
-      event,
+      { ...event, authType: eventAuthType },
       sanitizedFindings,
       sanitizedSignals,
       {

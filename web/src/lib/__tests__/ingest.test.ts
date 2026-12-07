@@ -352,6 +352,59 @@ describe("ingest.ts", () => {
     expect(store.endpoints.filter((ep) => ep.assetId === store.assets[2].id)).toHaveLength(1);
   });
 
+  it("drops only the reviewed management metadata and recognizes successful signed traffic", async () => {
+    const base = "/custom-app/api/v1/internal/management";
+    const monitor = `${base}/service-monitor`;
+    const scheduler = `${base}/operations/content/scheduled`;
+    const event = makeEvent({
+      host: "tbtparent.me", authType: "none", rawPath: monitor, normalizedPath: monitor,
+      maskedRequest: {
+        queryKeys: [], maskedQuery: "", contentType: "application/json",
+        headerKeys: ["x-management-key", "x-management-time", "x-management-nonce",
+          "x-management-actor", "x-management-signature"],
+      },
+      maskedResponseSnippet: '{"requests":{"durationSum":1117.7386771390313}}',
+      findings: [
+        { direction: "header", jsonPath: "$.header.x-management-signature",
+          dataType: "bank_card", level: "L4", matchedCount: 1, maskedSample: "3107****0696" },
+        { direction: "header", jsonPath: "$.header.x-management-nonce",
+          dataType: "cn_phone", level: "L3", matchedCount: 1, maskedSample: "132****3152" },
+        { direction: "response_body", jsonPath: "$.requests.durationSum",
+          dataType: "cn_phone", level: "L3", matchedCount: 1, maskedSample: "138****1234" },
+      ],
+    });
+    await ingestEvents([
+      event,
+      { ...event, rawPath: scheduler, normalizedPath: scheduler, maskedResponseSnippet: "[]", findings: event.findings.slice(0,2) },
+    ], { db, windowStore });
+
+    expect(store.endpoints.map(({ authType, isShadow }) => ({ authType, isShadow }))).toEqual([
+      { authType: "management_signature", isShadow: false },
+      { authType: "management_signature", isShadow: false },
+    ]);
+    expect(store.sensitiveFields).toHaveLength(0);
+    expect(store.riskFacts).toHaveLength(0);
+
+    await ingestEvents([
+      { ...event, host: "other.example" },
+      { ...event, host: "tbtparent.me:6002" },
+      { ...event, maskedRequest: { ...event.maskedRequest, headerKeys: ["x-management-signature"] } },
+      { ...event, maskedResponseSnippet: '{"requests":{"durationSum":"138****1234"}}' },
+      { ...event, maskedResponseSnippet: '{"privateKey":"[REDACTED_PRIVATE_KEY]"}', findings: [{
+        direction: "response_body", jsonPath: "$.privateKey", dataType: "private_key",
+        level: "L4", matchedCount: 1, maskedSample: "[REDACTED_PRIVATE_KEY]",
+      }] },
+    ], { db, windowStore });
+
+    const reviewedEndpointId = store.endpoints[0].id;
+    expect(store.endpoints.slice(2).every((item) => item.authType === "none")).toBe(true);
+    expect(store.sensitiveFields.filter((item) => item.endpointId === reviewedEndpointId).map((item) => item.jsonPath))
+      .toEqual(["$.header.x-management-signature", "$.header.x-management-nonce", "$.requests.durationSum", "$.privateKey"]);
+    expect(store.riskFacts.filter((item) => item.endpointId === reviewedEndpointId).map((item) => {
+      return store.riskRules.find((rule) => rule.id === item.ruleId)?.code;
+    })).toEqual(["UNAUTH_SENSITIVE_PLAINTEXT", "SECRET_KEY_RESPONSE_LEAK"]);
+  });
+
   it("records one probe fact per asset and source until a quiet period", async () => {
     const start = Date.now() - 120_000;
     const probes = (host: string, first: number, count: number, offset = 0) =>
