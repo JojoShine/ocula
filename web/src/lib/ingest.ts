@@ -650,13 +650,12 @@ function evaluateBuiltinRules(
   const responseHighFindings = responseFindings.filter((f) => isHighSensitivity(f.level));
 
   // 1. UNAUTH_SENSITIVE_PLAINTEXT
-  if (event.authType === "none" && highFindings.length > 0) {
-    const relevant = responseHighFindings.length > 0 ? responseHighFindings : highFindings;
-    const total = relevant.reduce((sum, f) => sum + f.matchedCount, 0);
+  if (event.authType === "none" && responseHighFindings.length > 0) {
+    const total = responseHighFindings.reduce((sum, f) => sum + f.matchedCount, 0);
     hits.push({
       code: "UNAUTH_SENSITIVE_PLAINTEXT",
       affectedRecords: Math.max(1, total),
-      matchedFindings: relevant,
+      matchedFindings: responseHighFindings,
     });
   }
 

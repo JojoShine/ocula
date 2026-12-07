@@ -33,6 +33,48 @@ const SAMPLE_PASSWORD = "SuperSecret!Pass#2026";
 const SAMPLE_SECRET_KEY = "sk_live_9876543210abcdef_secret";
 
 describe("detector.ts", () => {
+  it("ignores PII patterns inside a full management signature in HAR request headers", () => {
+    const signature = `a${SAMPLE_PHONE}F${VALID_BANK_CARD}${"b".repeat(35)}`;
+    const request = {
+      method: "GET",
+      url: "https://api.example.com/health",
+      headers: [
+        { name: "X-Management-Signature", value: signature },
+        { name: "X-Management-Nonce", value: `a${SAMPLE_PHONE}b${VALID_BANK_CARD}abc` },
+      ],
+    };
+    const [event] = parseHarToIngestEvents({ log: { entries: [{ request }] } });
+    expect(event.findings).toEqual([]);
+    expect(event.authType).toBe("none");
+    expect(event.maskedRequest?.headerKeys).toContain("x-management-signature");
+    expect(event.ephemeralRaw).toBeUndefined();
+
+    request.headers.push(
+      { name: "X-Management-Signature", value: SAMPLE_PHONE },
+      { name: "X-Contact", value: SAMPLE_PHONE }
+    );
+    const response = { content: { text: JSON.stringify({ card: VALID_BANK_CARD }) } };
+    const [mixedEvent] = parseHarToIngestEvents({ log: { entries: [{ request, response }] } });
+    expect(mixedEvent.findings.map(({ direction, jsonPath, dataType, matchedCount }) =>
+      [direction, jsonPath, dataType, matchedCount]
+    )).toEqual([
+      ["header", "$.header.x-management-signature", "cn_phone", 1],
+      ["header", "$.header.x-contact", "cn_phone", 1],
+      ["response_body", "$.card", "bank_card", 1],
+    ]);
+  });
+
+  it("ignores phone-like decimal digits in JSON measurements while detecting numeric phone and password fields", () => {
+    const { findings } = inspectBodyText(
+      '{"durationSum":11.13812345678,"phone":13812345678,"password":11.13812345678}',
+      "response_body"
+    );
+    expect(findings.map(({ jsonPath, dataType }) => [jsonPath, dataType])).toEqual([
+      ["$.phone", "cn_phone"],
+      ["$.password", "password"],
+    ]);
+  });
+
   describe("normalizePath & extractPathIdTokenSample", () => {
     it("collapses numeric IDs, snowflake IDs, UUIDs, hex hashes, and strips query/hash", () => {
       expect(normalizePath("/api/v1/users/12345/orders/9876543210123456789?page=1#top")).toBe(

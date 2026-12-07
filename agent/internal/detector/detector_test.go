@@ -84,6 +84,53 @@ func TestAuthTypeAndActorHash(t *testing.T) {
 	}
 }
 
+func TestManagementSignatureHeaderDoesNotReportPII(t *testing.T) {
+	const phone = "13800138000"
+	const card = "6222021001123459"
+	signature := "a" + phone + "F" + card + strings.Repeat("b", 35)
+	ex := HTTPExchange{
+		RequestHeaders: http.Header{
+			"X-Management-Signature": {signature},
+			"X-Management-Nonce":     {"a" + phone + "b" + card + "abc"},
+		},
+	}
+	event := BuildEvent(ex)
+	if len(event.Findings) != 0 {
+		t.Fatalf("signature produced PII findings: %+v", event.Findings)
+	}
+	if event.AuthType != protocol.AuthTypeNone {
+		t.Fatalf("signature was treated as verified authentication: %s", event.AuthType)
+	}
+	if len(event.MaskedRequest.HeaderKeys) != 2 || event.MaskedRequest.HeaderKeys[1] != "x-management-signature" {
+		t.Fatalf("management header names missing from request summary")
+	}
+
+	ex.RequestHeaders.Add("X-Management-Signature", phone)
+	ex.RequestHeaders.Set("X-Contact", phone)
+	ex.ResponseBody = `{"card":"` + card + `"}`
+	event = BuildEvent(ex)
+	if len(event.Findings) != 3 {
+		t.Fatalf("expected three findings outside the digest: %+v", event.Findings)
+	}
+	for _, finding := range event.Findings {
+		if finding.MatchedCount != 1 {
+			t.Fatalf("expected one finding per field: %+v", finding)
+		}
+	}
+}
+
+func TestJSONMeasurementDoesNotReportPhoneFragment(t *testing.T) {
+	findings, _, _ := InspectBodyText(
+		`{"durationSum":11.13800138000,"phone":13800138000,"password":11.13800138000}`,
+		protocol.DirectionResponseBody,
+		DefaultMaxSnippetLen,
+	)
+	if len(findings) != 2 || findings[0].JSONPath != "$.password" || findings[0].DataType != protocol.DataTypePassword ||
+		findings[1].JSONPath != "$.phone" || findings[1].DataType != protocol.DataTypeCNPhone {
+		t.Fatalf("unexpected findings: %+v", findings)
+	}
+}
+
 func TestAllSensitiveTypesDetectionAndZeroPlaintextRedline(t *testing.T) {
 	secrets := map[string]string{
 		"china_id_card": "110105199001010010",

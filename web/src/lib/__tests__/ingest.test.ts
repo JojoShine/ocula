@@ -329,6 +329,25 @@ describe("ingest.ts", () => {
     windowStore = new SlidingWindowStore();
   });
 
+  it("requires a sensitive response finding for the unauthenticated disclosure rule", async () => {
+    const requestMatch = {
+      direction: "header", jsonPath: "$.header.x-management-signature", dataType: "bank_card",
+      level: "L4", matchedCount: 1, maskedSample: "[REDACTED]",
+    } as const;
+    const event = makeEvent({ authType: "none", findings: [requestMatch] });
+    await ingestEvents([event], { db, windowStore });
+    const rule = store.riskRules.find((rule) => rule.code === "UNAUTH_SENSITIVE_PLAINTEXT");
+    expect(rule).toBeDefined();
+    expect(store.riskFacts.some((fact) => fact.ruleId === rule?.id)).toBe(false);
+
+    await ingestEvents([{ ...event, findings: [
+      requestMatch, { ...requestMatch, direction: "response_body", jsonPath: "$.card" },
+    ] }], { db, windowStore });
+    const fact = store.riskFacts.find((fact) => fact.ruleId === rule?.id);
+    expect(fact).toBeDefined();
+    expect(store.factEvidences.find((evidence) => evidence.factId === fact?.id)?.matchedPaths).toEqual(["$.card"]);
+  });
+
   it("auto-infers shadow Asset, ApiEndpoint, SensitiveField and merges metrics/keys", async () => {
     const res = await ingestEvents(
       [

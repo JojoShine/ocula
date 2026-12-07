@@ -67,6 +67,8 @@ const BANK_CARD_GLOBAL = /(?<!\d)[3-6]\d{14,18}(?!\d)/g;
 const CN_PHONE_GLOBAL = /(?<!\d)1[3-9]\d{9}(?!\d)/g;
 const EMAIL_GLOBAL =
   /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+const MANAGEMENT_SIGNATURE_REGEX = /^[0-9a-f]{64}$/i;
+const MANAGEMENT_NONCE_REGEX = /^[0-9a-f]{32}$/i;
 
 const PASSWORD_KEY_REGEX =
   /(?:^|[_.-])(pass(?:word|wd)?|pwd|login_?pass|user_?pass)(?:$|[_.-])/i;
@@ -510,7 +512,9 @@ export function inspectJsonPayload(
     if (typeof node === "number") {
       const asStr = String(node);
       if (asStr.length >= 11) {
-        const detected = detectSensitiveInString(asStr, fieldKey);
+        const detected = detectSensitiveInString(asStr, fieldKey).filter((match) =>
+          Number.isInteger(node) || match.dataType === "password" || match.dataType === "secret_key"
+        );
         for (const match of detected) {
           addFindingAggregate(findingMap, direction, path, match);
         }
@@ -748,16 +752,21 @@ export function parseHarToIngestEvents(harInput: unknown): IngestEvent[] {
     const headerKeys: string[] = [];
     let contentType = req.postData?.mimeType || "";
     for (const h of headers) {
-      headerKeys.push(h.name.toLowerCase());
-      if (!contentType && h.name.toLowerCase() === "content-type") {
+      const lower = h.name.toLowerCase();
+      headerKeys.push(lower);
+      if (!contentType && lower === "content-type") {
         contentType = h.value;
       }
-      const lower = h.name.toLowerCase();
-      if (lower !== "authorization" && lower !== "cookie") {
-        const hMatches = detectSensitiveInString(h.value, h.name);
-        for (const m of hMatches) {
-          addFindingAggregate(findingMap, "header", `$.header.${lower}`, m);
-        }
+      if (lower === "authorization" || lower === "cookie") continue;
+      // A complete signature or nonce is opaque, even if it contains a run of digits.
+      if (
+        (lower === "x-management-signature" && MANAGEMENT_SIGNATURE_REGEX.test(h.value.trim())) ||
+        (lower === "x-management-nonce" && MANAGEMENT_NONCE_REGEX.test(h.value.trim()))
+      ) {
+        continue;
+      }
+      for (const m of detectSensitiveInString(h.value, h.name)) {
+        addFindingAggregate(findingMap, "header", `$.header.${lower}`, m);
       }
     }
 

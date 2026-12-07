@@ -41,14 +41,18 @@ var (
 	idCardWeights    = [17]int{7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2}
 	idCardCheckCodes = [11]byte{'1', '0', 'X', '9', '8', '7', '6', '5', '4', '3', '2'}
 
-	pemPrivateKeyRegex = regexp.MustCompile(`(?s)-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----.*?(?:-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----|$)`)
-	jwtRegex           = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
-	aliyunAKRegex      = regexp.MustCompile(`\bLTAI[A-Za-z0-9]{12,26}\b`)
-	awsAKRegex         = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)
-	chinaIDCandidate   = regexp.MustCompile(`[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]`)
-	bankCardCandidate  = regexp.MustCompile(`[3-6]\d{14,18}`)
-	cnPhoneCandidate   = regexp.MustCompile(`1[3-9]\d{9}`)
-	emailRegex         = regexp.MustCompile(`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b`)
+	pemPrivateKeyRegex      = regexp.MustCompile(`(?s)-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----.*?(?:-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----|$)`)
+	jwtRegex                = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
+	aliyunAKRegex           = regexp.MustCompile(`\bLTAI[A-Za-z0-9]{12,26}\b`)
+	awsAKRegex              = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)
+	chinaIDCandidate        = regexp.MustCompile(`[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]`)
+	bankCardCandidate       = regexp.MustCompile(`[3-6]\d{14,18}`)
+	cnPhoneCandidate        = regexp.MustCompile(`1[3-9]\d{9}`)
+	emailRegex              = regexp.MustCompile(`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b`)
+	managementHeaderDigests = map[string]*regexp.Regexp{
+		"x-management-signature": regexp.MustCompile(`(?i)^[0-9a-f]{64}$`),
+		"x-management-nonce":     regexp.MustCompile(`(?i)^[0-9a-f]{32}$`),
+	}
 
 	passwordKeyRegex = regexp.MustCompile(`(?i)(?:^|[_.-])(pass(?:word|wd)?|pwd|login_?pass|user_?pass|new_?pass(?:word|wd)?|old_?pass(?:word|wd)?|confirm_?pass(?:word|wd)?)(?:$|[_.-])`)
 	secretKeyRegex   = regexp.MustCompile(`(?i)(?:^|[_.-])(secret(?:_?key)?|access_?key_?secret|private_?key|api_?secret|client_?secret|app_?secret|signing_?key|master_?key|token_?secret|ak_?secret|sk)(?:$|[_.-])`)
@@ -526,6 +530,33 @@ func InspectJSONPayload(payload any, direction string) (findings []protocol.Inge
 	keySet := make(map[string]struct{})
 	keyOrder := make([]string, 0)
 
+	inspectNumber := func(raw, path, fieldKey string) string {
+		if isPasswordKey(fieldKey) {
+			masked := MaskValue(protocol.DataTypePassword, raw)
+			agg.add(direction, path, DetectedMatch{
+				DataType:     protocol.DataTypePassword,
+				Level:        SensitiveLevelMap[protocol.DataTypePassword],
+				MaskedSample: masked,
+			})
+			return masked
+		}
+		if len(raw) < 11 {
+			return ""
+		}
+		// Decimal and exponent fragments of JSON numbers are not standalone identifiers.
+		wholeDigits := !strings.ContainsAny(raw, ".eE")
+		masked := ""
+		for _, m := range DetectSensitiveInString(raw, fieldKey) {
+			if wholeDigits || m.DataType == protocol.DataTypeSecretKey {
+				agg.add(direction, path, m)
+				if masked == "" {
+					masked = m.MaskedSample
+				}
+			}
+		}
+		return masked
+	}
+
 	var walk func(node any, path string, fieldKey string) any
 	walk = func(node any, path string, fieldKey string) any {
 		switch v := node.(type) {
@@ -541,43 +572,13 @@ func InspectJSONPayload(payload any, direction string) (findings []protocol.Inge
 			}
 			return SanitizeText(v)
 		case json.Number:
-			asStr := v.String()
-			if isPasswordKey(fieldKey) {
-				agg.add(direction, path, DetectedMatch{
-					DataType:     protocol.DataTypePassword,
-					Level:        SensitiveLevelMap[protocol.DataTypePassword],
-					MaskedSample: MaskValue(protocol.DataTypePassword, asStr),
-				})
-				return "[REDACTED_PASSWORD]"
-			}
-			if len(asStr) >= 11 {
-				detected := DetectSensitiveInString(asStr, fieldKey)
-				for _, m := range detected {
-					agg.add(direction, path, m)
-				}
-				if len(detected) > 0 {
-					return detected[0].MaskedSample
-				}
+			if masked := inspectNumber(v.String(), path, fieldKey); masked != "" {
+				return masked
 			}
 			return v
 		case float64:
-			asStr := strconv.FormatFloat(v, 'f', -1, 64)
-			if isPasswordKey(fieldKey) {
-				agg.add(direction, path, DetectedMatch{
-					DataType:     protocol.DataTypePassword,
-					Level:        SensitiveLevelMap[protocol.DataTypePassword],
-					MaskedSample: MaskValue(protocol.DataTypePassword, asStr),
-				})
-				return "[REDACTED_PASSWORD]"
-			}
-			if len(asStr) >= 11 {
-				detected := DetectSensitiveInString(asStr, fieldKey)
-				for _, m := range detected {
-					agg.add(direction, path, m)
-				}
-				if len(detected) > 0 {
-					return detected[0].MaskedSample
-				}
+			if masked := inspectNumber(strconv.FormatFloat(v, 'f', -1, 64), path, fieldKey); masked != "" {
+				return masked
 			}
 			return v
 		case []any:
@@ -839,8 +840,20 @@ func BuildEvent(ex HTTPExchange) protocol.IngestEvent {
 			if contentType == "" && lower == "content-type" {
 				contentType = joined
 			}
-			if lower != "authorization" && lower != "cookie" {
-				for _, m := range DetectSensitiveInString(joined, k) {
+			if lower == "authorization" || lower == "cookie" {
+				continue
+			}
+			values := []string{joined}
+			digest := managementHeaderDigests[lower]
+			if digest != nil {
+				values = ex.RequestHeaders[k]
+			}
+			for _, value := range values {
+				// A complete signature or nonce is opaque, even if it contains a run of digits.
+				if digest != nil && digest.MatchString(strings.TrimSpace(value)) {
+					continue
+				}
+				for _, m := range DetectSensitiveInString(value, k) {
 					agg.add(protocol.DirectionHeader, "$.header."+lower, m)
 				}
 			}
