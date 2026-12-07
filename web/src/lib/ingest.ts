@@ -27,7 +27,10 @@ import {
   detectWhitelistDrift,
   toTimestampMs,
 } from "./governance";
-import { isBenignAuthJwtResponseSecretHit } from "./fact-eligibility";
+import {
+  isBenignAuthJwtResponseSecretHit,
+  isReviewedPrototypeMockPreviewHit,
+} from "./fact-eligibility";
 
 export type PrismaClientLike = PrismaClient;
 
@@ -769,9 +772,22 @@ function evaluateBuiltinRules(
   const responseFindings = findings.filter((f) => f.direction === "response_body");
   const highFindings = findings.filter((f) => isHighSensitivity(f.level));
   const responseHighFindings = responseFindings.filter((f) => isHighSensitivity(f.level));
+  const parsedAuthority = parseAssetAuthority(event.host);
+  const canonicalHost = parsedAuthority
+    ? parsedAuthority.port === 0
+      ? parsedAuthority.host
+      : `${parsedAuthority.host}:${parsedAuthority.port}`
+    : event.host;
+  const isReviewedPrototypeMock = isReviewedPrototypeMockPreviewHit({
+    host: canonicalHost,
+    method: event.method,
+    pathTemplate: endpoint.normalizedPath,
+    responseSnippet: event.ephemeralRaw?.responseSnippet || event.maskedResponseSnippet,
+    responseDataTypes: responseFindings.map((f) => f.dataType),
+  });
 
   // 1. UNAUTH_SENSITIVE_PLAINTEXT
-  if (event.authType === "none" && responseHighFindings.length > 0) {
+  if (!isReviewedPrototypeMock && event.authType === "none" && responseHighFindings.length > 0) {
     const total = responseHighFindings.reduce((sum, f) => sum + f.matchedCount, 0);
     hits.push({
       code: "UNAUTH_SENSITIVE_PLAINTEXT",
@@ -823,7 +839,7 @@ function evaluateBuiltinRules(
   }
 
   // 5. SHADOW_API_SENSITIVE_FLOW
-  if (endpoint.isShadow && highFindings.length > 0) {
+  if (!isReviewedPrototypeMock && endpoint.isShadow && highFindings.length > 0) {
     hits.push({
       code: "SHADOW_API_SENSITIVE_FLOW",
       affectedRecords: Math.max(

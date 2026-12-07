@@ -133,4 +133,36 @@ WHERE f."excludedAt" IS NULL
   AND f.status IN ('fixed', 'mitigated')
   AND f."resolutionNote" LIKE '%原告警把签名路径当成了无鉴权请求%';
 
+-- 5e. Reviewed signed prototype preview sandbox JS mock-data assets (strictly scoped)
+UPDATE "RiskFact" f
+SET "excludedAt" = NOW(),
+    "excludedReason" = 'legacy_signed_preview_mock_asset'
+FROM "Asset" a,
+     "ApiEndpoint" e,
+     "RiskRule" r
+WHERE f."assetId" = a.id
+  AND f."endpointId" = e.id
+  AND f."ruleId" = r.id
+  AND f."excludedAt" IS NULL
+  AND f.status = 'observing'
+  AND a.host = 'tbtparent.me'
+  AND r.code = 'SHADOW_API_SENSITIVE_FLOW'
+  AND e.method = 'GET'
+  AND e."normalizedPath" LIKE '/task-sprite/library/preview-sandbox/%/bundle/prototype/js/%'
+  AND (
+    e."normalizedPath" LIKE '%/bundle/prototype/js/mock-data.js'
+    OR e."normalizedPath" LIKE '%/bundle/prototype/js/data.js'
+  )
+  AND COALESCE(f."resolutionNote", '') LIKE '%已核对生产预览签名校验%'
+  AND EXISTS (
+    SELECT 1
+    FROM "FactEvidence" ev
+    WHERE ev."factId" = f.id
+      AND (
+        COALESCE(ev."maskedResponseSnippet", '') LIKE '%原型演示%'
+        OR COALESCE(ev."maskedResponseSnippet", '') LIKE '%Mock 数据层%'
+        OR COALESCE(ev."maskedResponseSnippet", '') LIKE '%虚构数据%'
+      )
+  );
+
 COMMIT;

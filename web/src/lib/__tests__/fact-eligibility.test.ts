@@ -8,6 +8,7 @@ import {
   buildFactListWhere,
   isBenignAuthJwtResponseSecretHit,
   isFactEligible,
+  isReviewedPrototypeMockPreviewHit,
 } from "../fact-eligibility";
 import { SlidingWindowStore, ingestEvents } from "../ingest";
 
@@ -166,6 +167,248 @@ describe("fact-eligibility", () => {
     expect(res.factsReopened).toBe(0);
   });
 
+  it("strictly scopes reviewed prototype mock preview hits and rejects unreviewed or secret leaks", () => {
+    const mockPath =
+      "/task-sprite/library/preview-sandbox/sig_token.abc/bundle/prototype/js/mock-data.js";
+    const dataPath =
+      "/task-sprite/library/preview-sandbox/sig_token.abc/bundle/prototype/js/data.js?v=2";
+    expect(
+      isReviewedPrototypeMockPreviewHit({
+        host: "tbtparent.me",
+        method: "GET",
+        pathTemplate: mockPath,
+        responseSnippet: "// 我的句容模拟数据：仅供原型演示使用的虚构数据",
+        responseDataTypes: ["cn_phone", "china_id_card"],
+      })
+    ).toBe(true);
+    expect(
+      isReviewedPrototypeMockPreviewHit({
+        host: "tbtparent.me",
+        method: "GET",
+        pathTemplate: dataPath,
+        responseSnippet: "// 救助申请原型 Mock 数据层",
+        responseDataTypes: ["cn_phone"],
+      })
+    ).toBe(true);
+    // Reject wrong host, non-GET, other JS/HTML preview files, missing mock declaration, or real secrets
+    expect(
+      isReviewedPrototypeMockPreviewHit({
+        host: "other.example.com",
+        method: "GET",
+        pathTemplate: mockPath,
+        responseSnippet: "// 原型演示虚构数据",
+        responseDataTypes: ["cn_phone"],
+      })
+    ).toBe(false);
+    expect(
+      isReviewedPrototypeMockPreviewHit({
+        host: "tbtparent.me",
+        method: "POST",
+        pathTemplate: mockPath,
+        responseSnippet: "// 原型演示虚构数据",
+        responseDataTypes: ["cn_phone"],
+      })
+    ).toBe(false);
+    expect(
+      isReviewedPrototypeMockPreviewHit({
+        host: "tbtparent.me",
+        method: "GET",
+        pathTemplate: "/task-sprite/library/preview-sandbox/sig_token.abc/bundle/index.html",
+        responseSnippet: "// 原型演示虚构数据",
+        responseDataTypes: ["cn_phone"],
+      })
+    ).toBe(false);
+    expect(
+      isReviewedPrototypeMockPreviewHit({
+        host: "tbtparent.me",
+        method: "GET",
+        pathTemplate: "/task-sprite/library/preview-sandbox/sig_token.abc/bundle/prototype/js/app.js",
+        responseSnippet: "// 原型演示虚构数据",
+        responseDataTypes: ["cn_phone"],
+      })
+    ).toBe(false);
+    expect(
+      isReviewedPrototypeMockPreviewHit({
+        host: "tbtparent.me",
+        method: "GET",
+        pathTemplate: mockPath,
+        responseSnippet: "export const users = [{ phone: '138****5678' }];",
+        responseDataTypes: ["cn_phone"],
+      })
+    ).toBe(false);
+    expect(
+      isReviewedPrototypeMockPreviewHit({
+        host: "tbtparent.me",
+        method: "GET",
+        pathTemplate: mockPath,
+        responseSnippet: "// 原型演示虚构数据",
+        responseDataTypes: ["cn_phone", "aliyun_ak"],
+      })
+    ).toBe(false);
+    expect(
+      isReviewedPrototypeMockPreviewHit({
+        host: "tbtparent.me",
+        method: "GET",
+        pathTemplate: "/api/visitor/list",
+        responseSnippet: "// 原型演示虚构数据",
+        responseDataTypes: ["cn_phone"],
+      })
+    ).toBe(false);
+  });
+
+  it("skips SHADOW_API_SENSITIVE_FLOW/UNAUTH_SENSITIVE_PLAINTEXT only for declared reviewed prototype mock JS", async () => {
+    const { db, store } = createMockDb();
+    const windowStore = new SlidingWindowStore();
+    const mockPath =
+      "/task-sprite/library/preview-sandbox/sig_token.abc/bundle/prototype/js/mock-data.js";
+    await ingestEvents(
+      [
+        makeEvent({
+          host: "tbtparent.me",
+          method: "GET",
+          rawPath: mockPath,
+          normalizedPath: mockPath,
+          authType: "none",
+          maskedResponseSnippet: "// 我的句容模拟数据原型演示虚构数据\nconst phone = '138****5678';",
+          findings: [
+            {
+              direction: "response_body",
+              jsonPath: "$raw",
+              dataType: "cn_phone",
+              level: "L3",
+              matchedCount: 2,
+              maskedSample: "138****5678",
+            },
+            {
+              direction: "response_body",
+              jsonPath: "$raw",
+              dataType: "china_id_card",
+              level: "L4",
+              matchedCount: 2,
+              maskedSample: "321***********1234",
+            },
+          ],
+        }),
+      ],
+      { db, windowStore }
+    );
+    const ruleCodeById = new Map(
+      store.riskRules.map((r) => [r.id as string, r.code as string])
+    );
+    const firedCodes = new Set(
+      store.riskFacts.map((f) => ruleCodeById.get(f.ruleId as string))
+    );
+    expect(firedCodes.has("SHADOW_API_SENSITIVE_FLOW")).toBe(false);
+    expect(firedCodes.has("UNAUTH_SENSITIVE_PLAINTEXT")).toBe(false);
+  });
+
+  it("still creates risk facts for preview JS lacking mock declaration or leaking aliyun_ak", async () => {
+    const mockPath =
+      "/task-sprite/library/preview-sandbox/sig_token/bundle/prototype/js/mock-data.js";
+    const otherJsPath =
+      "/task-sprite/library/preview-sandbox/sig_token/bundle/prototype/js/real-config.js";
+
+    // Case 1: Same mock-data.js WITHOUT prototype mock declaration still triggers risk facts
+    const run1 = createMockDb();
+    await ingestEvents(
+      [
+        makeEvent({
+          host: "tbtparent.me",
+          method: "GET",
+          rawPath: mockPath,
+          normalizedPath: mockPath,
+          authType: "none",
+          maskedResponseSnippet: "export const contacts = [{ phone: '138****5678' }];",
+          findings: [
+            {
+              direction: "response_body",
+              jsonPath: "$raw",
+              dataType: "cn_phone",
+              level: "L3",
+              matchedCount: 2,
+              maskedSample: "138****5678",
+            },
+          ],
+        }),
+      ],
+      { db: run1.db, windowStore: new SlidingWindowStore() }
+    );
+    const codes1 = new Set(
+      run1.store.riskFacts.map(
+        (f) => run1.store.riskRules.find((r) => r.id === f.ruleId)?.code
+      )
+    );
+    expect(codes1.has("SHADOW_API_SENSITIVE_FLOW")).toBe(true);
+    expect(codes1.has("UNAUTH_SENSITIVE_PLAINTEXT")).toBe(true);
+
+    // Case 1b: Other JS file in the same preview directory even with mock comment still triggers risk facts
+    const run1b = createMockDb();
+    await ingestEvents(
+      [
+        makeEvent({
+          host: "tbtparent.me",
+          method: "GET",
+          rawPath: otherJsPath,
+          normalizedPath: otherJsPath,
+          authType: "none",
+          maskedResponseSnippet: "// 原型演示虚构数据\nexport const contacts = [{ phone: '138****5678' }];",
+          findings: [
+            {
+              direction: "response_body",
+              jsonPath: "$raw",
+              dataType: "cn_phone",
+              level: "L3",
+              matchedCount: 2,
+              maskedSample: "138****5678",
+            },
+          ],
+        }),
+      ],
+      { db: run1b.db, windowStore: new SlidingWindowStore() }
+    );
+    const codes1b = new Set(
+      run1b.store.riskFacts.map(
+        (f) => run1b.store.riskRules.find((r) => r.id === f.ruleId)?.code
+      )
+    );
+    expect(codes1b.has("SHADOW_API_SENSITIVE_FLOW")).toBe(true);
+    expect(codes1b.has("UNAUTH_SENSITIVE_PLAINTEXT")).toBe(true);
+
+    // Case 2: Same mock-data.js WITH prototype mock declaration BUT leaking aliyun_ak
+    const run2 = createMockDb();
+    await ingestEvents(
+      [
+        makeEvent({
+          host: "tbtparent.me",
+          method: "GET",
+          rawPath: mockPath,
+          normalizedPath: mockPath,
+          authType: "none",
+          maskedResponseSnippet: "// 原型演示虚构数据\nconst ak = 'LTAI****1234';",
+          findings: [
+            {
+              direction: "response_body",
+              jsonPath: "$raw",
+              dataType: "aliyun_ak",
+              level: "L4",
+              matchedCount: 1,
+              maskedSample: "LTAI****1234",
+            },
+          ],
+        }),
+      ],
+      { db: run2.db, windowStore: new SlidingWindowStore() }
+    );
+    const codes2 = new Set(
+      run2.store.riskFacts.map(
+        (f) => run2.store.riskRules.find((r) => r.id === f.ruleId)?.code
+      )
+    );
+    expect(codes2.has("SECRET_KEY_RESPONSE_LEAK")).toBe(true);
+    expect(codes2.has("SHADOW_API_SENSITIVE_FLOW")).toBe(true);
+    expect(codes2.has("UNAUTH_SENSITIVE_PLAINTEXT")).toBe(true);
+  });
+
   it("validates reversible exclusion migration SQL preserves data and real fixed records", () => {
     const sql = readFileSync(
       path.resolve(process.cwd(), "prisma/migrations/20261207160000_reversible_fact_exclusion/migration.sql"),
@@ -176,6 +419,9 @@ describe("fact-eligibility", () => {
     for (const marker of [
       "原记录命中会话 JWT", "逐路径重复告警", "密码策略枚举",
       "原告警把签名路径当成了无鉴权请求", "NOT LIKE '%校验缺失%'", "NOT LIKE '%已部署%'",
+      "legacy_signed_preview_mock_asset", "a.host = 'tbtparent.me'",
+      "r.code = 'SHADOW_API_SENSITIVE_FLOW'", "f.status = 'observing'",
+      "已核对生产预览签名校验", "原型演示", "Mock 数据层", "虚构数据",
     ]) {
       expect(sql).toContain(marker);
     }

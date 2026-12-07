@@ -129,3 +129,53 @@ export function isBenignAuthJwtResponseSecretHit(
   }
   return normalized.every((item) => item === "jwt");
 }
+
+const REVIEWED_PROTOTYPE_MOCK_PATH_RE =
+  /^\/task-sprite\/library\/preview-sandbox\/[^/]+\/bundle\/prototype\/js\/(mock-data|data)\.js$/;
+const PROTOTYPE_MOCK_DECLARATION_RE = /原型演示|Mock\s*数据层|虚构数据/i;
+const FORBIDDEN_PREVIEW_SECRET_TYPES = new Set([
+  "aliyun_ak",
+  "aws_ak",
+  "private_key",
+  "password",
+  "secret_key",
+  "jwt",
+  "api_key",
+  "generic_secret",
+  "db_uri",
+]);
+
+export interface ReviewedPrototypeMockPreviewParams {
+  host: string;
+  method: string;
+  pathTemplate: string;
+  responseSnippet?: string | null;
+  responseDataTypes: string[];
+}
+
+export function isReviewedPrototypeMockPreviewHit(
+  params: ReviewedPrototypeMockPreviewParams
+): boolean {
+  const host = params.host.trim().toLowerCase().replace(/\.$/, "");
+  if (host !== "tbtparent.me") {
+    return false;
+  }
+  if (params.method.trim().toUpperCase() !== "GET") {
+    return false;
+  }
+  const cleanPath = params.pathTemplate.trim().split("?")[0]?.split("#")[0] ?? "";
+  if (!REVIEWED_PROTOTYPE_MOCK_PATH_RE.test(cleanPath)) {
+    return false;
+  }
+  const snippet = params.responseSnippet ?? "";
+  if (!PROTOTYPE_MOCK_DECLARATION_RE.test(snippet)) {
+    return false;
+  }
+  const normalizedTypes = params.responseDataTypes
+    .map((item) => item.trim().toLowerCase())
+    .filter((item) => item.length > 0);
+  if (normalizedTypes.some((item) => FORBIDDEN_PREVIEW_SECRET_TYPES.has(item))) {
+    return false;
+  }
+  return true;
+}
