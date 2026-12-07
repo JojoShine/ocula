@@ -164,9 +164,8 @@ export const BUILTIN_RISK_RULES: BuiltinRiskRuleSeed[] = [
   },
   {
     code: "AUTOMATED_REDTEAM_BURST",
-    name: "短时高频探测与集中凭证试探（含 ARTEX 类自动化红队行为）",
-    description:
-      "60 秒内同一来源或主体触发大量 404/401 探测路径或集中凭证试探，符合自动化红队工具（如 ARTEX 类扫描/爆破流水线）典型在野攻击特征。",
+    name: "短时高频鉴权失败",
+    description: "60 秒内同一资产上的同一来源触发 25 次及以上 HTTP 401 或 403。",
     category: "threat_detection",
     severity: "medium",
     owaspApiTag: "API4:2023",
@@ -176,10 +175,8 @@ export const BUILTIN_RISK_RULES: BuiltinRiskRuleSeed[] = [
     isBuiltin: true,
     ruleConfigJson: {
       windowSeconds: 60,
-      min404DistinctPaths: 15,
-      min401Attempts: 12,
-      minCombinedProbeCount: 20,
-      watchedStatusCodes: [401, 403, 404],
+      minAttempts: 25,
+      watchedStatusCodes: [401, 403],
     },
     remediation:
       "针对异常来源 IP/主体启用 WAF 速率限制、动态挑战或临时封禁，关闭非必要调试端点与详细报错，并核查近期认证日志是否存在撞库成功记录。",

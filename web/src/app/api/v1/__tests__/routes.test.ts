@@ -9,6 +9,8 @@ const { mockPrisma, mockIngestEvents } = vi.hoisted(() => ({
       update: vi.fn(),
     },
     riskFact: { count: vi.fn(), findMany: vi.fn() },
+    apiEndpoint: { findMany: vi.fn() },
+    sensitiveField: { findMany: vi.fn() },
     auditLog: {
       create: vi.fn(),
     },
@@ -69,6 +71,35 @@ describe("Ocula /api/v1 Route Handlers", () => {
       expect(mockPrisma.riskFact.count).toHaveBeenLastCalledWith({ where });
       expect(mockPrisma.riskFact.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ where }));
     }
+  });
+
+  it("filters graph facts to the action queue without dropping the endpoint topology", async () => {
+    const session = createSessionToken(getAdminCredentials().username);
+    const headers = { cookie: `${SESSION_COOKIE_NAME}=${session}` };
+    mockPrisma.apiEndpoint.findMany.mockResolvedValue([]);
+    mockPrisma.sensitiveField.findMany.mockResolvedValue([]);
+    mockPrisma.riskFact.findMany.mockResolvedValue([]);
+    const url = "https://console.example.test/api/v1/graph";
+
+    expect((await graphGet(new Request(`${url}?status=active`, { headers }))).status).toBe(200);
+    const active = { status: { in: ["open", "confirmed", "reopened"] } };
+    expect(mockPrisma.apiEndpoint.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      include: expect.objectContaining({ riskFacts: expect.objectContaining({ where: active }) }),
+    }));
+    expect(mockPrisma.riskFact.findMany).not.toHaveBeenCalled();
+
+    await graphGet(new Request(`${url}?status=active&dataType=email`, { headers }));
+    expect(mockPrisma.sensitiveField.findMany.mock.lastCall?.[0].include.endpoint.include.riskFacts.where).toEqual(active);
+
+    await graphGet(new Request(`${url}?status=active&severity=high`, { headers }));
+    expect(mockPrisma.riskFact.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: { ...active, severity: "high", asset: { inventoryExcluded: false } },
+    }));
+
+    await graphGet(new Request(url, { headers }));
+    expect(mockPrisma.apiEndpoint.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      include: expect.objectContaining({ riskFacts: expect.objectContaining({ where: {} }) }),
+    }));
   });
 
   it("uses the configured base path for browser API requests", async () => {

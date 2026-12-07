@@ -113,6 +113,7 @@ export default function GraphExplorerTab({
   const [assetId, setAssetId] = useState(initialAssetId ?? "");
   const [dataType, setDataType] = useState(initialDataType ?? "");
   const [severity, setSeverity] = useState("");
+  const [includeHistory, setIncludeHistory] = useState(false);
   const [shadowOnly, setShadowOnly] = useState(false);
 
   const [assets, setAssets] = useState<AssetItemDTO[]>([]);
@@ -149,6 +150,7 @@ export default function GraphExplorerTab({
       if (assetId) qs.set("assetId", assetId);
       if (dataType) qs.set("dataType", dataType);
       if (severity) qs.set("severity", severity);
+      if (!includeHistory) qs.set("status", "active");
       if (shadowOnly) qs.set("shadowOnly", "true");
       qs.set("limit", "180");
       const res = await apiFetch<GraphResponse>(`/api/v1/graph?${qs.toString()}`);
@@ -161,7 +163,7 @@ export default function GraphExplorerTab({
     } finally {
       setLoading(false);
     }
-  }, [assetId, dataType, severity, shadowOnly]);
+  }, [assetId, dataType, severity, shadowOnly, includeHistory]);
 
   useEffect(() => {
     void fetchGraph();
@@ -260,6 +262,7 @@ export default function GraphExplorerTab({
     setAssetId("");
     setDataType("");
     setSeverity("");
+    setIncludeHistory(false);
     setShadowOnly(false);
     setSelectedId(null);
   };
@@ -333,6 +336,18 @@ export default function GraphExplorerTab({
           </label>
           <TermTooltip termKey="shadow_api" />
         </div>
+
+        <Select
+          size="sm"
+          ariaLabel="图谱风险范围"
+          value={includeHistory ? "all" : "active"}
+          onChange={(value) => setIncludeHistory(value === "all")}
+          options={[
+            { value: "active", label: "待处置风险" },
+            { value: "all", label: "全部风险状态" },
+          ]}
+          className="w-[138px]"
+        />
 
         <div className="ml-auto flex items-center gap-2">
           <span className="hidden text-xs text-slate-500 sm:inline dark:text-slate-400">

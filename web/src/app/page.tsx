@@ -21,7 +21,6 @@ import {
 interface FactNavigation {
   factId?: string;
   ruleCode?: string;
-  includeHistory?: boolean;
 }
 
 export default function HomePage() {
@@ -118,8 +117,8 @@ export default function HomePage() {
     setActiveTab(tab);
   }, []);
 
-  const handleSelectFact = useCallback((factId: string, includeHistory = false) => {
-    setFactNavigation({ factId, includeHistory });
+  const handleSelectFact = useCallback((factId: string) => {
+    setFactNavigation({ factId });
     setActiveTab("facts");
   }, []);
 
@@ -198,7 +197,7 @@ export default function HomePage() {
           key={`graph-${graphAssetId ?? "all"}-${graphDataType ?? "all"}-${refreshKey}`}
           initialAssetId={graphAssetId}
           initialDataType={graphDataType}
-          onSelectFact={(factId) => handleSelectFact(factId, true)}
+          onSelectFact={handleSelectFact}
           onSelectAsset={handleSelectAsset}
         />
       )}
@@ -211,10 +210,10 @@ export default function HomePage() {
       )}
       {activeTab === "facts" && (
         <FactsTab
-          key={`facts-${factNavigation.factId ?? "first"}-${factNavigation.ruleCode ?? ""}-${factNavigation.includeHistory ?? false}-${refreshKey}`}
+          key={`facts-${factNavigation.factId ?? "first"}-${factNavigation.ruleCode ?? ""}-${refreshKey}`}
           initialFactId={factNavigation.factId}
           initialRuleCode={factNavigation.ruleCode}
-          includeHistory={factNavigation.includeHistory}
+          onBackToList={() => setFactNavigation({})}
           onInspectInGraph={handleInspectInGraph}
         />
       )}

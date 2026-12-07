@@ -645,6 +645,7 @@ export const AUTH_TYPE_LABEL: Record<string, string> = {
   bearer_jwt: "Bearer JWT",
   api_key: "API Key",
   management_signature: "管理签名",
+  signed_link: "签名链接",
   cookie: "Cookie",
   basic: "Basic",
   oauth2: "OAuth2",

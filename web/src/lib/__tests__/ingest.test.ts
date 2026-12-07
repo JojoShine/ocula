@@ -405,17 +405,18 @@ describe("ingest.ts", () => {
     })).toEqual(["UNAUTH_SENSITIVE_PLAINTEXT", "SECRET_KEY_RESPONSE_LEAK"]);
   });
 
-  it("records one probe fact per asset and source until a quiet period", async () => {
+  it("keeps 404-only activity out of risks and groups repeated authorization failures", async () => {
     const start = Date.now() - 120_000;
-    const probes = (host: string, first: number, count: number, offset = 0) =>
+    const probes = (host: string, first: number, count: number, offset = 0, statusCode = 403) =>
       Array.from({ length: count }, (_, index) => makeEvent({
         host,
         sourceIp: "192.0.2.10",
         rawPath: `/probe-${first + index}`,
         normalizedPath: `/probe-${first + index}`,
-        statusCode: 404,
+        statusCode,
         occurredAt: new Date(start + offset + index * 100).toISOString(),
       }));
+    await ingestEvents(probes("first.example", 200, 30, 0, 404), { db, windowStore });
     await ingestEvents([
       ...probes("first.example", 0, 24),
       ...probes("second.example", 0, 1, 2_400),
@@ -428,6 +429,41 @@ describe("ingest.ts", () => {
     expect(probeFacts()).toHaveLength(1);
     await ingestEvents(probes("first.example", 100, 30, 65_000), { db, windowStore });
     expect(probeFacts()).toHaveLength(2);
+  });
+
+  it("recognizes reviewed service routes and preserves detections outside their verified scope", async () => {
+    const login = "/api/auth";
+    const config = "/api/system/system-config";
+    const preview = "/task-sprite/library/preview-sandbox/local.fixture/bundle/index.html";
+    const passwordPolicy = {
+      direction: "response_body", jsonPath: "$.data.password_policy", dataType: "password",
+      level: "L4", matchedCount: 1, maskedSample: "[REDACTED_PASSWORD]",
+    } as const;
+    const body = makeEvent({
+      host: "tbtparent.me", rawPath: config, normalizedPath: config, authType: "none",
+      findings: [passwordPolicy], maskedResponseSnippet: '{"success":true,"data":{"password_policy":"standard"}}',
+    });
+    await ingestEvents([
+      { ...body, method: "POST", rawPath: login, normalizedPath: login, findings: [] },
+      body,
+      { ...body, rawPath: preview, normalizedPath: preview, findings: [{
+        ...passwordPolicy, jsonPath: "$raw", dataType: "cn_phone", level: "L3",
+      }] },
+      { ...body, host: "other.example" },
+      { ...body, host: "tbtparent.me:6002" },
+      { ...body, maskedResponseSnippet: '{"success":true,"data":{"password_policy":"unexpected"}}' },
+    ], { db, windowStore });
+
+    expect(store.endpoints[0].isShadow).toBe(false);
+    expect(store.endpoints[1].isShadow).toBe(false);
+    expect(store.endpoints[2].authType).toBe("signed_link");
+    expect(store.sensitiveFields.filter(field => field.endpointId === store.endpoints[1].id))
+      .toEqual([expect.objectContaining({ jsonPath: "$.data.password_policy", hitCount: 1 })]);
+    const unauthRuleId = store.riskRules.find(rule => rule.code === "UNAUTH_SENSITIVE_PLAINTEXT")?.id;
+    const unauth = store.riskFacts.filter(fact => fact.ruleId === unauthRuleId);
+    expect(unauth.map(fact => fact.endpointId)).toEqual([
+      store.endpoints[3].id, store.endpoints[4].id, store.endpoints[1].id,
+    ]);
   });
 
   it("closes only reviewed response fields on the expected successful route", async () => {
@@ -657,16 +693,16 @@ describe("ingest.ts", () => {
       store.riskFacts.some((f) => ruleCodeById.get(f.ruleId as string) === "IDOR_TRAVERSAL_BURST")
     ).toBe(true);
 
-    // Rule 8: AUTOMATED_REDTEAM_BURST (>= 25 probes of 401/403/404 within 60s from same sourceIp)
+    // Rule 8: AUTOMATED_REDTEAM_BURST (>= 25 probes of 401/403 within 60s from same sourceIp)
     const probeEvents: IngestEvent[] = [];
-    const statuses = [401, 403, 404];
+    const statuses = [401, 403];
     for (let i = 0; i < 24; i += 1) {
       probeEvents.push(
         makeEvent({
           occurredAt: new Date(baseMs + i * 1000).toISOString(),
           normalizedPath: `/admin/probe-${i}`,
           rawPath: `/admin/probe-${i}`,
-          statusCode: statuses[i % 3],
+          statusCode: statuses[i % 2],
           sourceIp: "198.51.100.77",
           actorHash: "",
           findings: [],
@@ -685,7 +721,7 @@ describe("ingest.ts", () => {
           occurredAt: new Date(baseMs + 25_000).toISOString(),
           normalizedPath: "/admin/probe-25",
           rawPath: "/admin/probe-25",
-          statusCode: 404,
+          statusCode: 403,
           sourceIp: "198.51.100.77",
           actorHash: "",
           findings: [],

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/api-auth";
+import { ACTIVE_FACT_STATUSES } from "@/lib/governance";
 
 export type GraphNodeType =
   | "asset"
@@ -250,7 +251,7 @@ export async function GET(req: Request) {
 
   const factWhere: Prisma.RiskFactWhereInput = {
     ...(severity ? { severity } : {}),
-    ...(status ? { status } : {}),
+    ...(status ? { status: status === "active" ? { in: ACTIVE_FACT_STATUSES } : status } : {}),
   };
 
   // Mode 1: Reverse lineage by dataType (SensitiveField -> ApiEndpoint -> Asset + RiskFact -> RiskRule)
@@ -332,7 +333,7 @@ export async function GET(req: Request) {
   }
 
   // Mode 2: Fact-focused view when filtering by severity or status without assetId
-  if ((severity || status) && !assetId) {
+  if ((severity || (status && status !== "active")) && !assetId) {
     const facts = await prisma.riskFact.findMany({
       where: {
         ...factWhere,

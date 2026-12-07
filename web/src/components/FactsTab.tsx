@@ -24,6 +24,7 @@ import { Select, type SelectOption } from "@/components/ui/Select";
 import { TermTooltip } from "@/components/ui/TermTooltip";
 import {
   apiFetch,
+  ApiError,
   AUTH_TYPE_LABEL,
   formatDateTime,
   formatRelativeTime,
@@ -38,7 +39,7 @@ import {
 export interface FactsTabProps {
   initialFactId?: string;
   initialRuleCode?: string;
-  includeHistory?: boolean;
+  onBackToList?: () => void;
   onInspectInGraph?: (context: { assetId?: string; dataType?: string }) => void;
 }
 
@@ -131,13 +132,15 @@ const STATUS_BADGE: Record<string, string> = {
 export function FactsTab({
   initialFactId,
   initialRuleCode,
-  includeHistory = false,
+  onBackToList,
   onInspectInGraph,
 }: FactsTabProps) {
   const [facts, setFacts] = useState<FactItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(initialFactId ?? null);
-  const [detail, setDetail] = useState<FactDetailDTO | null>(null);
-  const [statusFilter, setStatusFilter] = useState(includeHistory || initialRuleCode ? "" : "active");
+  const [loadedDetail, setDetail] = useState<FactDetailDTO | null>(null);
+  const detail = loadedDetail?.id === selectedId ? loadedDetail : null;
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState(initialRuleCode ? "" : "active");
   const [ruleCode, setRuleCode] = useState(initialRuleCode);
   const [severityFilter, setSeverityFilter] = useState("");
   const [sourceFilter, setSourceFilter] = useState("");
@@ -158,6 +161,7 @@ export function FactsTab({
   const [selectedEvidenceId, setSelectedEvidenceId] = useState<string | null>(null);
 
   const loadFacts = useCallback(async () => {
+    if (initialFactId) return;
     setLoadingList(true);
     setError(null);
     try {
@@ -190,7 +194,6 @@ export function FactsTab({
       }
       setSelectedId((prev) => {
         if (prev && res.facts.some((f) => f.id === prev)) return prev;
-        if (initialFactId && res.facts.some((f) => f.id === initialFactId)) return initialFactId;
         return res.facts[0]?.id ?? null;
       });
     } catch (err) {
@@ -200,29 +203,43 @@ export function FactsTab({
     }
   }, [statusFilter, ruleCode, severityFilter, sourceFilter, search, page, pageSize, initialFactId]);
 
-  const loadDetail = useCallback(async (id: string) => {
+  const loadDetail = useCallback(async (id: string, signal?: AbortSignal) => {
     setLoadingDetail(true);
+    setDetailError(null);
     try {
-      const res = await apiFetch<{ fact: FactDetailDTO }>(`/api/v1/facts/${id}`);
+      const res = await apiFetch<{ fact: FactDetailDTO }>(`/api/v1/facts/${encodeURIComponent(id)}`, { signal });
+      if (signal?.aborted) return;
       setDetail(res.fact);
       setNote(res.fact.resolutionNote ?? "");
     } catch (err) {
-      setFeedback({ type: "err", text: err instanceof Error ? err.message : "加载详情失败" });
+      if (signal?.aborted) return;
+      setDetail(null);
+      setDetailError(err instanceof ApiError && err.status === 404
+        ? "这条风险事实已不存在，请刷新原视图。"
+        : err instanceof Error ? err.message : "加载详情失败");
     } finally {
-      setLoadingDetail(false);
+      if (!signal?.aborted) setLoadingDetail(false);
     }
   }, []);
 
   useEffect(() => {
+    if (initialFactId) return;
     const t = window.setTimeout(() => void loadFacts(), 180);
     return () => window.clearTimeout(t);
-  }, [loadFacts]);
+  }, [initialFactId, loadFacts]);
 
   useEffect(() => {
     setSelectedEvidenceId(null);
     setEvidencePage(1);
-    if (selectedId) void loadDetail(selectedId);
-    else setDetail(null);
+    if (!selectedId) {
+      setDetail(null);
+      setDetailError(null);
+      setLoadingDetail(false);
+      return;
+    }
+    const controller = new AbortController();
+    void loadDetail(selectedId, controller.signal);
+    return () => controller.abort();
   }, [selectedId, loadDetail]);
 
   const handleTriage = async (
@@ -273,7 +290,14 @@ export function FactsTab({
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col gap-3.5">
-      <div className="relative z-10 flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      {initialFactId && onBackToList && (
+        <button type="button" onClick={onBackToList}
+          className="self-start rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+        >
+          返回待处置风险列表
+        </button>
+      )}
+      <div className={initialFactId ? "hidden" : "relative z-10 flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900"}>
         <Input
           size="md"
           type="text"
@@ -351,7 +375,7 @@ export function FactsTab({
       )}
 
       <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row">
-        <div className="flex max-h-[420px] w-full shrink-0 flex-col gap-2 lg:h-full lg:max-h-none lg:min-h-0 lg:w-[380px] xl:w-[420px]">
+        <div className={initialFactId ? "hidden" : "flex max-h-[420px] w-full shrink-0 flex-col gap-2 lg:h-full lg:max-h-none lg:min-h-0 lg:w-[380px] xl:w-[420px]"}>
           <div className="flex shrink-0 items-center justify-between px-1 text-xs font-medium text-slate-500 dark:text-slate-400">
             <span className="inline-flex items-center">
               {statusFilter === "active" ? "待处置风险事实" : "聚合风险事实"}
@@ -449,7 +473,7 @@ export function FactsTab({
         <div className="flex min-w-0 flex-1 flex-col lg:h-full lg:min-h-0">
           {!selectedId || (!detail && !loadingDetail) ? (
             <div className="flex min-h-[240px] flex-1 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400">
-              请从左侧选择一条风险事实查看脱敏证据与修复建议
+              {detailError ?? (initialFactId ? "正在加载所选风险事实…" : "请从左侧选择一条风险事实查看脱敏证据与修复建议")}
             </div>
           ) : loadingDetail && !detail ? (
             <div className="h-96 animate-pulse rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900" />

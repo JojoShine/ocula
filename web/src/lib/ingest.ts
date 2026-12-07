@@ -84,7 +84,7 @@ const SECRET_DATA_TYPES = new Set([
   "jwt",
 ]);
 
-const REDTEAM_PROBE_STATUSES = new Set([401, 403, 404]);
+const REDTEAM_PROBE_STATUSES = new Set([401, 403]);
 const WINDOW_MS = 60_000;
 const RECENT_EVIDENCE_KEEP_COUNT = 20;
 const ALREADY_MASKED_PATTERN = /(\*{3,}|\[REDACTED[^\]]*\])/;
@@ -173,8 +173,8 @@ const BUILTIN_RULE_DEFAULTS: BuiltinRuleDefault[] = [
   },
   {
     code: "AUTOMATED_REDTEAM_BURST",
-    name: "短时高频探测与集中凭证试探（含 ARTEX 类自动化红队行为）",
-    description: "60 秒内同一来源 IP 触发 25 次及以上 401/403/404 探测行为。",
+    name: "短时高频鉴权失败",
+    description: "60 秒内同一资产上的同一来源触发 25 次及以上 HTTP 401 或 403。",
     category: "threat_detection",
     severity: "medium",
     owaspApiTag: "API4:2023",
@@ -656,7 +656,32 @@ const MANAGEMENT_SIGNING_HEADERS = [
   "x-management-signature",
 ];
 
-type ObservedAuthType = AuthType | "management_signature";
+const REVIEWED_SERVICE_ROUTES = new Set([
+  "tbtparent.me POST /api/auth",
+  "tbtparent.me GET /api/system/system-config",
+  "tbtparent.me POST /surveys/api/auth/login",
+  "tbtparent.me POST /task-sprite/admin/login",
+  "www.counttech.cloud POST /api/auth/login",
+  "www.counttech.cloud POST /api/user/auth",
+  "www.counttech.cloud GET /api/user/info",
+  "www.counttech.cloud POST /api/visitor/apply",
+  "www.counttech.cloud GET /api/visitor/latest-record",
+  "www.counttech.cloud GET /api/visitor/list",
+]);
+const OWL_SYSTEM_CONFIG = "tbtparent.me GET /api/system/system-config";
+const PREVIEW_BUNDLE_PATH = /^\/task-sprite\/library\/preview-sandbox\/[\w-]+\.[\w-]+\/bundle\/.+$/;
+
+type ObservedAuthType = AuthType | "management_signature" | "signed_link";
+
+function isPasswordPolicyResponse(snippet: string | undefined): boolean {
+  if (!snippet) return false;
+  try {
+    const body = JSON.parse(snippet);
+    return ["basic", "standard", "strict"].includes(body?.data?.password_policy);
+  } catch {
+    return false;
+  }
+}
 
 function filterSignedManagementFindings(event: IngestEvent, findings: IngestFinding[]): IngestFinding[] {
   let hasNumericDuration = false;
@@ -1142,11 +1167,26 @@ export async function ingestEvents(
       MANAGEMENT_SIGNING_HEADERS.every((header) =>
         event.maskedRequest?.headerKeys.some((key) => key.toLowerCase() === header)
       );
-    const eventAuthType: ObservedAuthType = signedManagement ? "management_signature" : (event.authType || "none");
-    const findings = event.findings ?? [];
-    const sanitizedFindings = sanitizeFindings(
-      signedManagement ? filterSignedManagementFindings(event, findings) : findings
-    );
+    const reviewedRoute = observedPort === 0 && event.rawPath === normalizedPath
+      ? `${host} ${method} ${normalizedPath}`
+      : "";
+    // The preview bundle handler validates the signed URL before serving any resource.
+    const signedPreview = host === "tbtparent.me" && observedPort === 0 && method === "GET" &&
+      event.statusCode === 200 && PREVIEW_BUNDLE_PATH.test(event.rawPath);
+    let eventAuthType: ObservedAuthType = event.authType || "none";
+    if (signedManagement) eventAuthType = "management_signature";
+    else if (signedPreview) eventAuthType = "signed_link";
+
+    let findings = event.findings ?? [];
+    if (signedManagement) findings = filterSignedManagementFindings(event, findings);
+    if (reviewedRoute === OWL_SYSTEM_CONFIG && event.statusCode === 200 && findings.some((f) =>
+      f.direction === "response_body" && f.jsonPath === "$.data.password_policy" && f.dataType === "password"
+    ) && isPasswordPolicyResponse(event.ephemeralRaw?.responseSnippet || event.maskedResponseSnippet)) {
+      findings = findings.filter((f) =>
+        f.direction !== "response_body" || f.jsonPath !== "$.data.password_policy" || f.dataType !== "password"
+      );
+    }
+    const sanitizedFindings = sanitizeFindings(findings);
     const sanitizedSignals = sanitizeSecuritySignals(event.securitySignals);
 
     // 1. Upsert Asset
@@ -1216,7 +1256,7 @@ export async function ingestEvents(
             normalizedPath,
             observedPort,
             authType: eventAuthType,
-            isShadow: !reviewedManagementRoute,
+            isShadow: !reviewedManagementRoute && !REVIEWED_SERVICE_ROUTES.has(reviewedRoute),
             hitCount: 1,
             avgResponseBytes: responseBytes,
             statusCodesJson: { [String(event.statusCode)]: 1 } as Prisma.InputJsonValue,
