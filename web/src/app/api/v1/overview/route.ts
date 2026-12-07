@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/api-auth";
-import { ACTIVE_FACT_STATUSES, evaluateWhitelistHealth, hasLocalOverride } from "@/lib/governance";
+import { evaluateWhitelistHealth, hasLocalOverride } from "@/lib/governance";
+import { ACTIONABLE_FACT_WHERE, ELIGIBLE_FACT_WHERE } from "@/lib/fact-eligibility";
 
 const LEVEL_WEIGHT: Record<string, number> = {
   L4: 4,
@@ -70,14 +71,19 @@ export async function GET(req: Request) {
     prisma.asset.count({ where: { inventoryExcluded: false, status: "shadow" } }),
     prisma.apiEndpoint.count({ where: { asset: { inventoryExcluded: false } } }),
     prisma.apiEndpoint.count({ where: { asset: { inventoryExcluded: false }, isShadow: true } }),
-    prisma.riskFact.count({ where: { status: { in: ACTIVE_FACT_STATUSES } } }),
+    prisma.riskFact.count({ where: ACTIONABLE_FACT_WHERE }),
     prisma.riskFact.count({
       where: {
-        status: { in: ACTIVE_FACT_STATUSES },
+        ...ACTIONABLE_FACT_WHERE,
         severity: { in: ["critical", "high"] },
       },
     }),
-    prisma.riskFact.count({ where: { status: "reopened" } }),
+    prisma.riskFact.count({
+      where: {
+        ...ELIGIBLE_FACT_WHERE,
+        status: "reopened",
+      },
+    }),
     prisma.sensitiveField.count(),
     prisma.agentNode.count({
       where: {
@@ -86,7 +92,7 @@ export async function GET(req: Request) {
       },
     }),
     prisma.riskFact.findMany({
-      where: { status: { in: ACTIVE_FACT_STATUSES } },
+      where: ACTIONABLE_FACT_WHERE,
       orderBy: [{ priorityScore: "desc" }, { lastSeenAt: "desc" }],
       take: 10,
       include: {
@@ -130,20 +136,27 @@ export async function GET(req: Request) {
       },
     }),
     prisma.riskFact.findMany({
-      where: { firstSeenAt: { gte: sevenDaysStart } },
+      where: {
+        ...ELIGIBLE_FACT_WHERE,
+        firstSeenAt: { gte: sevenDaysStart },
+      },
       select: { firstSeenAt: true },
     }),
     prisma.factEvidence.findMany({
-      where: { occurredAt: { gte: sevenDaysStart } },
+      where: {
+        occurredAt: { gte: sevenDaysStart },
+        fact: ELIGIBLE_FACT_WHERE,
+      },
       select: { occurredAt: true },
     }),
     prisma.riskFact.groupBy({
       by: ["severity"],
-      where: { status: { in: ACTIVE_FACT_STATUSES } },
+      where: ACTIONABLE_FACT_WHERE,
       _count: { _all: true },
     }),
     prisma.riskFact.groupBy({
       by: ["status"],
+      where: ELIGIBLE_FACT_WHERE,
       _count: { _all: true },
     }),
     prisma.apiEndpoint.groupBy({
@@ -168,7 +181,7 @@ export async function GET(req: Request) {
           },
         },
         riskFacts: {
-          where: { status: { in: ACTIVE_FACT_STATUSES } },
+          where: ACTIONABLE_FACT_WHERE,
           select: {
             severity: true,
             priorityScore: true,
@@ -177,7 +190,7 @@ export async function GET(req: Request) {
       },
     }),
     prisma.riskRule.findMany({
-      where: { riskFacts: { some: {} } },
+      where: { riskFacts: { some: ELIGIBLE_FACT_WHERE } },
       select: {
         code: true,
         name: true,
@@ -185,6 +198,7 @@ export async function GET(req: Request) {
         owaspApiTag: true,
         inTheWild: true,
         riskFacts: {
+          where: ELIGIBLE_FACT_WHERE,
           select: {
             occurrenceCount: true,
           },

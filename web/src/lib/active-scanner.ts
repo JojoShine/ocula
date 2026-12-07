@@ -153,6 +153,10 @@ async function persistProbeFinding(
     },
   });
 
+  if (existing && (existing.excludedAt != null || existing.status === "false_positive")) {
+    return { created: false, factId: null };
+  }
+
   const priorityScore = computePriorityScore(finding.severity, rule.inTheWild, asset.exposure);
   let factId: string;
   let created = false;
@@ -203,6 +207,8 @@ async function persistProbeFinding(
         assetId: asset.id,
         endpointId: finding.endpointId,
         source: "passive_traffic",
+        excludedAt: null,
+        status: { not: "false_positive" },
         rule: { code: { in: PASSIVE_LEAK_RULE_CODES } },
       },
       data: { source: "both", lastSeenAt: now },

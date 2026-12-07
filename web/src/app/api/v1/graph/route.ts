@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/api-auth";
-import { ACTIVE_FACT_STATUSES } from "@/lib/governance";
+import { buildFactListWhere } from "@/lib/fact-eligibility";
 
 export type GraphNodeType =
   | "asset"
@@ -249,10 +249,10 @@ export async function GET(req: Request) {
 
   const builder = new GraphBuilder(limit);
 
-  const factWhere: Prisma.RiskFactWhereInput = {
-    ...(severity ? { severity } : {}),
-    ...(status ? { status: status === "active" ? { in: ACTIVE_FACT_STATUSES } : status } : {}),
-  };
+  const factWhere: Prisma.RiskFactWhereInput = buildFactListWhere({
+    status,
+    severity,
+  });
 
   // Mode 1: Reverse lineage by dataType (SensitiveField -> ApiEndpoint -> Asset + RiskFact -> RiskRule)
   if (dataType) {
@@ -336,9 +336,10 @@ export async function GET(req: Request) {
   if ((severity || (status && status !== "active")) && !assetId) {
     const facts = await prisma.riskFact.findMany({
       where: {
-        ...factWhere,
-        asset: { inventoryExcluded: false },
-        ...(shadowOnly ? { endpoint: { isShadow: true } } : {}),
+        AND: [
+          factWhere,
+          ...(shadowOnly ? [{ endpoint: { isShadow: true } }] : []),
+        ],
       },
       orderBy: [{ priorityScore: "desc" }, { lastSeenAt: "desc" }],
       take: limit,

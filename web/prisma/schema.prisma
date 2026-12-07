@@ -123,6 +123,9 @@ model RiskFact {
   lastSeenAt         DateTime       @default(now())
   assignee           String?
   resolutionNote     String?
+  excludedAt         DateTime?
+  excludedReason     String?
+  supersededByFactId String?
 
   asset              Asset          @relation(fields: [assetId], references: [id], onDelete: Cascade)
   endpoint           ApiEndpoint    @relation(fields: [endpointId], references: [id], onDelete: Cascade)
@@ -130,6 +133,7 @@ model RiskFact {
   evidences          FactEvidence[]
 
   @@unique([assetId, endpointId, ruleId])
+  @@index([excludedAt, status, priorityScore(sort: Desc)])
   @@index([status, priorityScore(sort: Desc)])
   @@index([severity, lastSeenAt(sort: Desc)])
   @@index([assetId, status])

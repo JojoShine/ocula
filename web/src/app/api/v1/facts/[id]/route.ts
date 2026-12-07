@@ -15,6 +15,7 @@ import {
   buildBaselineSignatureFromFact,
   computeExpiresAtFromTtlDays,
 } from "@/lib/governance";
+import { isFactEligible } from "@/lib/fact-eligibility";
 
 const PatchFactSchema = z.object({
   status: z
@@ -64,20 +65,36 @@ export async function GET(
           },
         },
       },
+      _count: {
+        select: {
+          evidences: true,
+        },
+      },
     },
   });
 
-  if (!fact) {
+  if (
+    !fact ||
+    !isFactEligible({
+      excludedAt: fact.excludedAt,
+      status: fact.status,
+      asset: fact.asset,
+      evidenceCount: fact._count.evidences,
+    })
+  ) {
     return jsonError("Risk fact not found", 404);
   }
 
+  const { _count: _factCount, ...factData } = fact;
+  void _factCount;
+
   const persistentStatusMap = await getBatchPersistentRawEvidenceStatus(
-    fact.evidences.map((ev) => ev.id)
+    factData.evidences.map((ev) => ev.id)
   );
 
   const factWithEphemeralFlags = {
-    ...fact,
-    evidences: fact.evidences.map((ev) => {
+    ...factData,
+    evidences: factData.evidences.map((ev) => {
       const dbStatus = persistentStatusMap.get(ev.id);
       if (dbStatus?.available) {
         return {
@@ -137,6 +154,7 @@ export async function PATCH(
   const existing = await prisma.riskFact.findUnique({
     where: { id },
     include: {
+      asset: { select: { inventoryExcluded: true } },
       rule: { select: { code: true } },
       endpoint: {
         include: {
@@ -158,19 +176,39 @@ export async function PATCH(
           matchedCount: true,
         },
       },
+      _count: {
+        select: {
+          evidences: true,
+        },
+      },
     },
   });
-  if (!existing) {
+  if (
+    !existing ||
+    !isFactEligible({
+      excludedAt: existing.excludedAt,
+      status: existing.status,
+      asset: existing.asset,
+      evidenceCount: existing._count.evidences,
+    })
+  ) {
     return jsonError("Risk fact not found", 404);
   }
 
   const data = parsed.data;
+  const markingFalsePositive = data.status === "false_positive";
   const { updatedFact, createdWhitelist } = await prisma.$transaction(
     async (tx) => {
       const updated = await tx.riskFact.update({
         where: { id },
         data: {
           ...(data.status !== undefined ? { status: data.status } : {}),
+          ...(markingFalsePositive
+            ? {
+                excludedAt: new Date(),
+                excludedReason: "false_positive_marked",
+              }
+            : {}),
           ...(data.assignee !== undefined ? { assignee: data.assignee } : {}),
           ...(data.resolutionNote !== undefined
             ? { resolutionNote: data.resolutionNote }
@@ -237,6 +275,8 @@ export async function PATCH(
       nextStatus: updatedFact.status,
       assignee: updatedFact.assignee,
       resolutionNote: updatedFact.resolutionNote,
+      excludedAt: updatedFact.excludedAt?.toISOString() ?? null,
+      excludedReason: updatedFact.excludedReason ?? null,
       whitelistId: createdWhitelist?.id ?? null,
       whitelistExpiresAt: createdWhitelist?.expiresAt?.toISOString() ?? null,
     },

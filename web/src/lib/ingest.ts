@@ -27,6 +27,7 @@ import {
   detectWhitelistDrift,
   toTimestampMs,
 } from "./governance";
+import { isBenignAuthJwtResponseSecretHit } from "./fact-eligibility";
 
 export type PrismaClientLike = PrismaClient;
 
@@ -804,7 +805,13 @@ function evaluateBuiltinRules(
 
   // 4. SECRET_KEY_RESPONSE_LEAK
   const secretFindings = responseFindings.filter((f) => SECRET_DATA_TYPES.has(f.dataType));
-  if (secretFindings.length > 0) {
+  if (
+    secretFindings.length > 0 &&
+    !isBenignAuthJwtResponseSecretHit(
+      endpoint.normalizedPath,
+      secretFindings.map((f) => f.dataType)
+    )
+  ) {
     hits.push({
       code: "SECRET_KEY_RESPONSE_LEAK",
       affectedRecords: Math.max(
@@ -1035,8 +1042,42 @@ async function pruneFactEvidences(db: PrismaClient, factId: string): Promise<voi
   }
 }
 
+export interface UpsertRiskFactInput {
+  asset: {
+    id: string;
+    exposure: string;
+    environment: string;
+    inventoryExcluded?: boolean;
+  };
+  endpoint: {
+    id: string;
+    normalizedPath: string;
+    isShadow: boolean;
+  };
+  rule: {
+    id: string;
+    code: string;
+    name: string;
+    severity: string;
+    inTheWild: boolean;
+    mode: string;
+  };
+  method: string;
+  eventAuthType: string;
+  affectedRecords: number;
+  occurredAt: Date;
+}
+
+export interface UpsertRiskFactResult {
+  fact: { id: string; status: string; excludedAt?: Date | null } | null;
+  created: boolean;
+  reopened: boolean;
+  skipped: boolean;
+}
+
 export interface IngestStore {
   saveEncryptedRawEvidence?(evidenceId: string, raw: EphemeralRawPayload, ttlDays?: number): Promise<void>;
+  upsertRiskFact?(input: UpsertRiskFactInput): Promise<UpsertRiskFactResult>;
 }
 
 export class PrismaIngestStore implements IngestStore {
@@ -1051,6 +1092,119 @@ export class PrismaIngestStore implements IngestStore {
       return;
     }
     await storePersistentRawEvidence(evidenceId, raw, this.db, ttlDays);
+  }
+
+  async upsertRiskFact(input: UpsertRiskFactInput): Promise<UpsertRiskFactResult> {
+    const { asset, endpoint, rule, method, eventAuthType, affectedRecords, occurredAt } = input;
+    const isObserveMode = rule.mode === "observe";
+
+    const existingFact = await this.db.riskFact.findUnique({
+      where: {
+        assetId_endpointId_ruleId: {
+          assetId: asset.id,
+          endpointId: endpoint.id,
+          ruleId: rule.id,
+        },
+      },
+    });
+
+    if (existingFact) {
+      if (existingFact.excludedAt != null || existingFact.status === "false_positive") {
+        return { fact: null, created: false, reopened: false, skipped: true };
+      }
+
+      if (asset.inventoryExcluded) {
+        await this.db.riskFact.update({
+          where: { id: existingFact.id },
+          data: {
+            excludedAt: occurredAt,
+            excludedReason: "asset_inventory_excluded",
+          },
+        });
+        return { fact: null, created: false, reopened: false, skipped: true };
+      }
+
+      const nextOccurrenceCount = existingFact.occurrenceCount + 1;
+      const nextMaxAffectedRecords = Math.max(
+        existingFact.maxAffectedRecords,
+        affectedRecords
+      );
+
+      let nextStatus = existingFact.status;
+      let nextReopenCount = existingFact.reopenCount;
+      let reopened = false;
+      if (existingFact.status === "observing") {
+        nextStatus = isObserveMode ? "observing" : "open";
+      } else if (existingFact.status === "fixed") {
+        if (isObserveMode) {
+          nextStatus = "observing";
+        } else {
+          nextStatus = "reopened";
+          nextReopenCount = existingFact.reopenCount + 1;
+          reopened = true;
+        }
+      }
+
+      const priorityScore = computePriorityScore({
+        severity: rule.severity,
+        exposure: asset.exposure,
+        environment: asset.environment,
+        authType: eventAuthType,
+        isShadow: endpoint.isShadow,
+        inTheWild: rule.inTheWild,
+        maxAffectedRecords: nextMaxAffectedRecords,
+        occurrenceCount: nextOccurrenceCount,
+        reopenCount: nextReopenCount,
+      });
+
+      const fact = await this.db.riskFact.update({
+        where: { id: existingFact.id },
+        data: {
+          severity: rule.severity,
+          priorityScore,
+          status: nextStatus,
+          occurrenceCount: nextOccurrenceCount,
+          maxAffectedRecords: nextMaxAffectedRecords,
+          reopenCount: nextReopenCount,
+          lastSeenAt: maxDate(existingFact.lastSeenAt, occurredAt),
+        },
+      });
+      return { fact, created: false, reopened, skipped: false };
+    }
+
+    if (asset.inventoryExcluded) {
+      return { fact: null, created: false, reopened: false, skipped: true };
+    }
+
+    const priorityScore = computePriorityScore({
+      severity: rule.severity,
+      exposure: asset.exposure,
+      environment: asset.environment,
+      authType: eventAuthType,
+      isShadow: endpoint.isShadow,
+      inTheWild: rule.inTheWild,
+      maxAffectedRecords: affectedRecords,
+      occurrenceCount: 1,
+      reopenCount: 0,
+    });
+
+    const fact = await this.db.riskFact.create({
+      data: {
+        assetId: asset.id,
+        endpointId: endpoint.id,
+        ruleId: rule.id,
+        title: `${rule.name} (${method} ${endpoint.normalizedPath})`,
+        severity: rule.severity,
+        priorityScore,
+        status: isObserveMode ? "observing" : "open",
+        occurrenceCount: 1,
+        maxAffectedRecords: affectedRecords,
+        reopenCount: 0,
+        firstSeenAt: occurredAt,
+        lastSeenAt: occurredAt,
+      },
+    });
+    return { fact, created: true, reopened: false, skipped: false };
   }
 }
 
@@ -1397,96 +1551,44 @@ export async function ingestEvents(
         continue;
       }
 
-      result.factsTriggered += 1;
-      const isObserveMode = rule.mode === "observe";
-
-      const existingFact = await db.riskFact.findUnique({
-        where: {
-          assetId_endpointId_ruleId: {
-            assetId: asset.id,
-            endpointId: endpoint.id,
-            ruleId: rule.id,
-          },
+      const fallbackStore = store.upsertRiskFact ? store : new PrismaIngestStore(db);
+      const upserted = await fallbackStore.upsertRiskFact!({
+        asset: {
+          id: asset.id,
+          exposure: asset.exposure,
+          environment: asset.environment,
+          inventoryExcluded: asset.inventoryExcluded,
         },
+        endpoint: {
+          id: endpoint.id,
+          normalizedPath: endpoint.normalizedPath,
+          isShadow: endpoint.isShadow,
+        },
+        rule: {
+          id: rule.id,
+          code: rule.code,
+          name: rule.name,
+          severity: rule.severity,
+          inTheWild: rule.inTheWild,
+          mode: rule.mode,
+        },
+        method,
+        eventAuthType,
+        affectedRecords: hit.affectedRecords,
+        occurredAt: safeOccurredAt,
       });
 
-      let fact;
-      if (!existingFact) {
-        const priorityScore = computePriorityScore({
-          severity: rule.severity,
-          exposure: asset.exposure,
-          environment: asset.environment,
-          authType: eventAuthType,
-          isShadow: endpoint.isShadow,
-          inTheWild: rule.inTheWild,
-          maxAffectedRecords: hit.affectedRecords,
-          occurrenceCount: 1,
-          reopenCount: 0,
-        });
+      if (upserted.skipped || !upserted.fact) {
+        continue;
+      }
 
-        fact = await db.riskFact.create({
-          data: {
-            assetId: asset.id,
-            endpointId: endpoint.id,
-            ruleId: rule.id,
-            title: `${rule.name} (${method} ${normalizedPath})`,
-            severity: rule.severity,
-            priorityScore,
-            status: isObserveMode ? "observing" : "open",
-            occurrenceCount: 1,
-            maxAffectedRecords: hit.affectedRecords,
-            reopenCount: 0,
-            firstSeenAt: safeOccurredAt,
-            lastSeenAt: safeOccurredAt,
-          },
-        });
+      const fact = upserted.fact;
+      result.factsTriggered += 1;
+      if (upserted.created) {
         result.factsCreated += 1;
-      } else {
-        const nextOccurrenceCount = existingFact.occurrenceCount + 1;
-        const nextMaxAffectedRecords = Math.max(
-          existingFact.maxAffectedRecords,
-          hit.affectedRecords
-        );
-
-        let nextStatus = existingFact.status;
-        let nextReopenCount = existingFact.reopenCount;
-        if (existingFact.status === "observing") {
-          nextStatus = isObserveMode ? "observing" : "open";
-        } else if (existingFact.status === "fixed") {
-          if (isObserveMode) {
-            nextStatus = "observing";
-          } else {
-            nextStatus = "reopened";
-            nextReopenCount = existingFact.reopenCount + 1;
-            result.factsReopened += 1;
-          }
-        }
-        // Preserve false_positive / accepted without forcing back to open
-
-        const priorityScore = computePriorityScore({
-          severity: rule.severity,
-          exposure: asset.exposure,
-          environment: asset.environment,
-          authType: eventAuthType,
-          isShadow: endpoint.isShadow,
-          inTheWild: rule.inTheWild,
-          maxAffectedRecords: nextMaxAffectedRecords,
-          occurrenceCount: nextOccurrenceCount,
-          reopenCount: nextReopenCount,
-        });
-
-        fact = await db.riskFact.update({
-          where: { id: existingFact.id },
-          data: {
-            severity: rule.severity,
-            priorityScore,
-            status: nextStatus,
-            occurrenceCount: nextOccurrenceCount,
-            maxAffectedRecords: nextMaxAffectedRecords,
-            reopenCount: nextReopenCount,
-            lastSeenAt: maxDate(existingFact.lastSeenAt, safeOccurredAt),
-          },
-        });
+      }
+      if (upserted.reopened) {
+        result.factsReopened += 1;
       }
 
       // 5. Write FactEvidence (defense-in-depth sanitized) and retain recent 20 + peak

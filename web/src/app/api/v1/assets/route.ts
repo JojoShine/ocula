@@ -4,8 +4,7 @@ import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/api-auth";
 import { buildPaginationMeta, parsePaginationParams } from "@/lib/pagination";
-
-const ACTIVE_FACT_STATUSES = ["open", "confirmed", "reopened"];
+import { ACTIONABLE_FACT_WHERE } from "@/lib/fact-eligibility";
 
 export async function GET(req: Request) {
   const auth = requireAdminSession(req);
@@ -62,7 +61,7 @@ export async function GET(req: Request) {
         _count: {
           select: {
             riskFacts: {
-              where: { status: { in: ACTIVE_FACT_STATUSES } },
+              where: ACTIONABLE_FACT_WHERE,
             },
           },
         },
@@ -71,7 +70,7 @@ export async function GET(req: Request) {
     _count: {
       select: {
         riskFacts: {
-          where: { status: { in: ACTIVE_FACT_STATUSES } },
+          where: ACTIONABLE_FACT_WHERE,
         },
       },
     },

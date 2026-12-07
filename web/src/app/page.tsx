@@ -21,6 +21,7 @@ import {
 interface FactNavigation {
   factId?: string;
   ruleCode?: string;
+  focusFromGraph?: boolean;
 }
 
 export default function HomePage() {
@@ -117,10 +118,16 @@ export default function HomePage() {
     setActiveTab(tab);
   }, []);
 
-  const handleSelectFact = useCallback((factId: string) => {
-    setFactNavigation({ factId });
-    setActiveTab("facts");
-  }, []);
+  const handleSelectFact = useCallback(
+    (factId: string, options?: { focusFromGraph?: boolean }) => {
+      setFactNavigation({
+        factId,
+        focusFromGraph: Boolean(options?.focusFromGraph),
+      });
+      setActiveTab("facts");
+    },
+    []
+  );
 
   const handleSelectAsset = useCallback((assetId: string) => {
     setSelectedAssetId(assetId);
@@ -188,7 +195,7 @@ export default function HomePage() {
       {activeTab === "overview" && (
         <OverviewTab
           key={`overview-${refreshKey}`}
-          onSelectFact={handleSelectFact}
+          onSelectFact={(factId) => handleSelectFact(factId)}
           onNavigateTab={handleNavigateTab}
         />
       )}
@@ -197,7 +204,7 @@ export default function HomePage() {
           key={`graph-${graphAssetId ?? "all"}-${graphDataType ?? "all"}-${refreshKey}`}
           initialAssetId={graphAssetId}
           initialDataType={graphDataType}
-          onSelectFact={handleSelectFact}
+          onSelectFact={(factId) => handleSelectFact(factId, { focusFromGraph: true })}
           onSelectAsset={handleSelectAsset}
         />
       )}
@@ -210,10 +217,10 @@ export default function HomePage() {
       )}
       {activeTab === "facts" && (
         <FactsTab
-          key={`facts-${factNavigation.factId ?? "first"}-${factNavigation.ruleCode ?? ""}-${refreshKey}`}
+          key={`facts-${factNavigation.factId ?? "first"}-${factNavigation.ruleCode ?? ""}-${factNavigation.focusFromGraph ? "graph" : "default"}-${refreshKey}`}
           initialFactId={factNavigation.factId}
           initialRuleCode={factNavigation.ruleCode}
-          onBackToList={() => setFactNavigation({})}
+          focusFromGraph={factNavigation.focusFromGraph}
           onInspectInGraph={handleInspectInGraph}
         />
       )}

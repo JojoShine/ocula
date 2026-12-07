@@ -46,6 +46,7 @@ function createMockDb(): { db: PrismaClient; store: MockStore } {
           serviceName: null,
           owner: null,
           tags: [],
+          inventoryExcluded: false,
           ...data,
         };
         store.assets.push(rec);
@@ -196,7 +197,15 @@ function createMockDb(): { db: PrismaClient; store: MockStore } {
         );
       },
       create: async ({ data }: { data: Record<string, unknown> }) => {
-        const rec = { id: nextId("fact"), assignee: null, resolutionNote: null, ...data };
+        const rec = {
+          id: nextId("fact"),
+          assignee: null,
+          resolutionNote: null,
+          excludedAt: null,
+          excludedReason: null,
+          supersededByFactId: null,
+          ...data,
+        };
         store.riskFacts.push(rec);
         return rec;
       },
@@ -848,9 +857,9 @@ describe("ingest.ts", () => {
     expect(unauthFact.reopenCount).toBe(1);
     expect(unauthFact.occurrenceCount).toBe(2);
 
-    // false_positive stays false_positive while updating occurrenceCount
+    // false_positive is never resurrected or mutated by subsequent hits
     expect(shadowFact.status).toBe("false_positive");
-    expect(shadowFact.occurrenceCount).toBe(2);
+    expect(shadowFact.occurrenceCount).toBe(1);
   });
 
   it("retains recent 20 evidences plus the peak sample when fact evidences exceed 20", async () => {

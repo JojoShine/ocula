@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -39,7 +39,7 @@ import {
 export interface FactsTabProps {
   initialFactId?: string;
   initialRuleCode?: string;
-  onBackToList?: () => void;
+  focusFromGraph?: boolean;
   onInspectInGraph?: (context: { assetId?: string; dataType?: string }) => void;
 }
 
@@ -61,13 +61,12 @@ interface FactDetailDTO extends FactItem {
 
 const STATUS_OPTIONS: SelectOption<string>[] = [
   { value: "active", label: "待处置" },
-  { value: "", label: "全部状态" },
-  { value: "open", label: "待确认 (open)" },
-  { value: "reopened", label: "复发 (reopened)" },
+  { value: "", label: "全部有效" },
+  { value: "open", label: "待处理 (open)" },
   { value: "confirmed", label: "已确认 (confirmed)" },
+  { value: "reopened", label: "已重开 (reopened)" },
   { value: "observing", label: "观察中 (observing)" },
   { value: "fixed", label: "已修复 (fixed)" },
-  { value: "false_positive", label: "误报 (false_positive)" },
   { value: "accepted", label: "风险接受 (accepted)" },
 ];
 
@@ -110,8 +109,8 @@ const SOURCE_BADGE: Record<string, string> = {
 };
 
 const STATUS_LABEL: Record<string, string> = {
-  open: "待确认",
-  reopened: "复发",
+  open: "待处理",
+  reopened: "已重开",
   confirmed: "已确认",
   observing: "观察中",
   fixed: "已修复",
@@ -132,11 +131,15 @@ const STATUS_BADGE: Record<string, string> = {
 export function FactsTab({
   initialFactId,
   initialRuleCode,
-  onBackToList,
+  focusFromGraph = false,
   onInspectInGraph,
 }: FactsTabProps) {
+  const initialFocusFactId = focusFromGraph && initialFactId ? initialFactId : null;
   const [facts, setFacts] = useState<FactItem[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(initialFactId ?? null);
+  const [focusFactId, setFocusFactId] = useState<string | null>(initialFocusFactId);
+  const [selectedId, setSelectedId] = useState<string | null>(
+    initialFocusFactId ? null : (initialFactId ?? null)
+  );
   const [loadedDetail, setDetail] = useState<FactDetailDTO | null>(null);
   const detail = loadedDetail?.id === selectedId ? loadedDetail : null;
   const [detailError, setDetailError] = useState<string | null>(null);
@@ -159,79 +162,143 @@ export function FactsTab({
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [selectedEvidenceId, setSelectedEvidenceId] = useState<string | null>(null);
+  const validDetailIdRef = useRef<string | null>(null);
+  const clearedFocusRef = useRef(false);
 
-  const loadFacts = useCallback(async () => {
-    if (initialFactId) return;
-    setLoadingList(true);
-    setError(null);
-    try {
-      const qs = new URLSearchParams();
-      qs.set("page", String(page));
-      qs.set("pageSize", String(pageSize));
-      if (statusFilter) qs.set("status", statusFilter);
-      if (ruleCode) qs.set("ruleCode", ruleCode);
-      if (severityFilter) qs.set("severity", severityFilter);
-      if (sourceFilter) qs.set("source", sourceFilter);
-      if (search.trim()) qs.set("search", search.trim());
-      const res = await apiFetch<{
-        facts: FactItem[];
-        total: number;
-        page?: number;
-        pageSize?: number;
-        totalPages?: number;
-        pagination?: PaginationMeta;
-      }>(`/api/v1/facts?${qs.toString()}`);
-      setFacts(res.facts);
-      const nextTotal = res.pagination?.total ?? res.total ?? res.facts.length;
-      const nextTotalPages =
-        res.pagination?.totalPages ??
-        res.totalPages ??
-        Math.max(1, Math.ceil(nextTotal / pageSize));
-      setTotal(nextTotal);
-      setTotalPages(nextTotalPages);
-      if (page > nextTotalPages) {
-        setPage(nextTotalPages);
+  const loadFacts = useCallback(
+    async (overrides?: {
+      focusFactId?: string | null;
+      statusFilter?: string;
+      page?: number;
+    }) => {
+      const effectiveFocusFactId =
+        overrides && "focusFactId" in overrides ? (overrides.focusFactId ?? null) : focusFactId;
+      const effectiveStatus =
+        overrides && "statusFilter" in overrides
+          ? (overrides.statusFilter ?? "")
+          : statusFilter;
+      const effectivePage = overrides?.page ?? page;
+
+      setLoadingList(true);
+      setError(null);
+      try {
+        const qs = new URLSearchParams();
+        qs.set("page", String(effectivePage));
+        qs.set("pageSize", String(pageSize));
+        if (effectiveFocusFactId) {
+          qs.set("factId", effectiveFocusFactId);
+        } else {
+          if (effectiveStatus) qs.set("status", effectiveStatus);
+          if (ruleCode) qs.set("ruleCode", ruleCode);
+          if (severityFilter) qs.set("severity", severityFilter);
+          if (sourceFilter) qs.set("source", sourceFilter);
+          if (search.trim()) qs.set("search", search.trim());
+        }
+        const res = await apiFetch<{
+          facts: FactItem[];
+          total: number;
+          page?: number;
+          pageSize?: number;
+          totalPages?: number;
+          pagination?: PaginationMeta;
+        }>(`/api/v1/facts?${qs.toString()}`);
+        setFacts(res.facts);
+        const nextTotal = res.pagination?.total ?? res.total ?? res.facts.length;
+        const nextTotalPages =
+          res.pagination?.totalPages ??
+          res.totalPages ??
+          Math.max(1, Math.ceil(nextTotal / pageSize));
+        setTotal(nextTotal);
+        setTotalPages(nextTotalPages);
+        if (effectivePage > nextTotalPages) {
+          setPage(nextTotalPages);
+        }
+        setSelectedId((prev) => {
+          if (effectiveFocusFactId) {
+            return res.facts.some((f) => f.id === effectiveFocusFactId)
+              ? effectiveFocusFactId
+              : null;
+          }
+          if (prev && res.facts.some((f) => f.id === prev)) return prev;
+          if (prev && validDetailIdRef.current === prev) return prev;
+          if (
+            initialFactId &&
+            !clearedFocusRef.current &&
+            res.facts.some((f) => f.id === initialFactId)
+          ) {
+            return initialFactId;
+          }
+          return res.facts[0]?.id ?? null;
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "加载风险事实失败");
+      } finally {
+        setLoadingList(false);
       }
-      setSelectedId((prev) => {
-        if (prev && res.facts.some((f) => f.id === prev)) return prev;
-        return res.facts[0]?.id ?? null;
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "加载风险事实失败");
-    } finally {
-      setLoadingList(false);
-    }
-  }, [statusFilter, ruleCode, severityFilter, sourceFilter, search, page, pageSize, initialFactId]);
+    },
+    [
+      focusFactId,
+      statusFilter,
+      ruleCode,
+      severityFilter,
+      sourceFilter,
+      search,
+      page,
+      pageSize,
+      initialFactId,
+    ]
+  );
+
+  const clearGraphFocus = useCallback(() => {
+    clearedFocusRef.current = true;
+    setFocusFactId(null);
+    setStatusFilter("active");
+    setSeverityFilter("");
+    setSourceFilter("");
+    setSearch("");
+    setRuleCode(undefined);
+    setPage(1);
+    setFeedback(null);
+  }, []);
 
   const loadDetail = useCallback(async (id: string, signal?: AbortSignal) => {
     setLoadingDetail(true);
     setDetailError(null);
     try {
-      const res = await apiFetch<{ fact: FactDetailDTO }>(`/api/v1/facts/${encodeURIComponent(id)}`, { signal });
+      const res = await apiFetch<{ fact: FactDetailDTO }>(
+        `/api/v1/facts/${encodeURIComponent(id)}`,
+        { signal }
+      );
       if (signal?.aborted) return;
+      validDetailIdRef.current = res.fact.id;
       setDetail(res.fact);
       setNote(res.fact.resolutionNote ?? "");
     } catch (err) {
       if (signal?.aborted) return;
+      validDetailIdRef.current = null;
       setDetail(null);
-      setDetailError(err instanceof ApiError && err.status === 404
-        ? "这条风险事实已不存在，请刷新原视图。"
-        : err instanceof Error ? err.message : "加载详情失败");
+      setDetailError(
+        err instanceof ApiError && err.status === 404
+          ? "这条风险事实已被排除或不存在，请刷新原视图。"
+          : err instanceof Error
+            ? err.message
+            : "加载详情失败"
+      );
     } finally {
       if (!signal?.aborted) setLoadingDetail(false);
     }
   }, []);
 
   useEffect(() => {
-    if (initialFactId) return;
     const t = window.setTimeout(() => void loadFacts(), 180);
     return () => window.clearTimeout(t);
-  }, [initialFactId, loadFacts]);
+  }, [loadFacts]);
 
   useEffect(() => {
     setSelectedEvidenceId(null);
     setEvidencePage(1);
     if (!selectedId) {
+      validDetailIdRef.current = null;
       setDetail(null);
       setDetailError(null);
       setLoadingDetail(false);
@@ -247,10 +314,11 @@ export function FactsTab({
     addWhitelist = false
   ) => {
     if (!detail) return;
+    const targetId = detail.id;
     setSaving(true);
     setFeedback(null);
     try {
-      await apiFetch(`/api/v1/facts/${detail.id}`, {
+      await apiFetch(`/api/v1/facts/${targetId}`, {
         method: "PATCH",
         body: JSON.stringify({
           status: nextStatus,
@@ -264,13 +332,37 @@ export function FactsTab({
             : {}),
         }),
       });
-      setFeedback({
-        type: "ok",
-        text: addWhitelist
-          ? `已标为误报并加入接口级白名单（${whitelistTtl === "permanent" ? "长期有效" : `${whitelistTtl} 天`}，已采集基线防漂移）`
-          : `状态已更新为「${STATUS_LABEL[nextStatus]}」`,
-      });
-      await Promise.all([loadFacts(), loadDetail(detail.id)]);
+
+      if (nextStatus === "false_positive") {
+        validDetailIdRef.current = null;
+        setDetail(null);
+        setSelectedEvidenceId(null);
+        setSelectedId(null);
+        setFacts((prev) => prev.filter((item) => item.id !== targetId));
+        setTotal((prev) => Math.max(0, prev - 1));
+        const clearingFocus = focusFactId === targetId;
+        if (clearingFocus) {
+          clearedFocusRef.current = true;
+          setFocusFactId(null);
+          setStatusFilter("active");
+          setPage(1);
+        }
+        setFeedback({
+          type: "ok",
+          text: "已标记为误报并移出风险视图（原始审计证据已保留）",
+        });
+        await loadFacts(
+          clearingFocus
+            ? { focusFactId: null, statusFilter: "active", page: 1 }
+            : undefined
+        );
+      } else {
+        setFeedback({
+          type: "ok",
+          text: `状态已更新为「${STATUS_LABEL[nextStatus]}」`,
+        });
+        await Promise.all([loadFacts(), loadDetail(targetId)]);
+      }
     } catch (err) {
       setFeedback({ type: "err", text: err instanceof Error ? err.message : "研判提交失败" });
     } finally {
@@ -290,19 +382,16 @@ export function FactsTab({
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col gap-3.5">
-      {initialFactId && onBackToList && (
-        <button type="button" onClick={onBackToList}
-          className="self-start rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-        >
-          返回待处置风险列表
-        </button>
-      )}
-      <div className={initialFactId ? "hidden" : "relative z-10 flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900"}>
+      <div className="relative z-10 flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <Input
           size="md"
           type="text"
           value={search}
           onChange={(e) => {
+            if (focusFactId) {
+              clearedFocusRef.current = true;
+              setFocusFactId(null);
+            }
             setSearch(e.target.value);
             setPage(1);
           }}
@@ -315,6 +404,10 @@ export function FactsTab({
           ariaLabel="按状态筛选"
           value={statusFilter}
           onChange={(v) => {
+            if (focusFactId) {
+              clearedFocusRef.current = true;
+              setFocusFactId(null);
+            }
             setStatusFilter(v);
             setPage(1);
           }}
@@ -326,6 +419,10 @@ export function FactsTab({
           ariaLabel="按严重度筛选"
           value={severityFilter}
           onChange={(v) => {
+            if (focusFactId) {
+              clearedFocusRef.current = true;
+              setFocusFactId(null);
+            }
             setSeverityFilter(v);
             setPage(1);
           }}
@@ -337,6 +434,10 @@ export function FactsTab({
           ariaLabel="按来源筛选"
           value={sourceFilter}
           onChange={(v) => {
+            if (focusFactId) {
+              clearedFocusRef.current = true;
+              setFocusFactId(null);
+            }
             setSourceFilter(v);
             setPage(1);
           }}
@@ -367,6 +468,50 @@ export function FactsTab({
         </button>
       </div>
 
+      {focusFactId && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 rounded-xl border border-cyan-300 bg-cyan-50/90 px-4 py-2.5 text-xs text-cyan-900 shadow-sm dark:border-cyan-800 dark:bg-cyan-950/50 dark:text-cyan-100">
+          <div className="flex items-center gap-2 font-medium">
+            <Network className="h-4 w-4 shrink-0 text-cyan-600 dark:text-cyan-400" />
+            <span>已从知识图谱定位目标风险事实</span>
+          </div>
+          <button
+            type="button"
+            onClick={clearGraphFocus}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/70 bg-white px-2.5 py-1 text-xs font-semibold text-cyan-800 transition-colors hover:bg-cyan-100 dark:border-cyan-700 dark:bg-cyan-950/80 dark:text-cyan-200 dark:hover:bg-cyan-900/70"
+          >
+            <X className="h-3.5 w-3.5" />
+            清除定位，查看待处置风险
+          </button>
+        </div>
+      )}
+
+      {feedback && (
+        <div
+          className={`flex shrink-0 items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs font-medium ${
+            feedback.type === "ok"
+              ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200"
+              : "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-200"
+          }`}
+        >
+          <span className="inline-flex items-center gap-2">
+            {feedback.type === "ok" ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+            ) : (
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+            )}
+            <span>{feedback.text}</span>
+          </span>
+          <button
+            type="button"
+            aria-label="关闭提示"
+            onClick={() => setFeedback(null)}
+            className="rounded p-0.5 opacity-70 hover:opacity-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {error && (
         <div className="flex shrink-0 items-center gap-2 rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-200">
           <AlertTriangle className="h-4 w-4 shrink-0" />
@@ -375,10 +520,14 @@ export function FactsTab({
       )}
 
       <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row">
-        <div className={initialFactId ? "hidden" : "flex max-h-[420px] w-full shrink-0 flex-col gap-2 lg:h-full lg:max-h-none lg:min-h-0 lg:w-[380px] xl:w-[420px]"}>
+        <div className="flex max-h-[420px] w-full shrink-0 flex-col gap-2 lg:h-full lg:max-h-none lg:min-h-0 lg:w-[380px] xl:w-[420px]">
           <div className="flex shrink-0 items-center justify-between px-1 text-xs font-medium text-slate-500 dark:text-slate-400">
             <span className="inline-flex items-center">
-              {statusFilter === "active" ? "待处置风险事实" : "聚合风险事实"}
+              {focusFactId
+                ? "图谱定位风险事实"
+                : statusFilter === "active"
+                  ? "待处置风险事实"
+                  : "有效风险事实"}
               <TermTooltip termKey="risk_fact" />
               <span className="ml-1">（按优先级</span>
               <TermTooltip termKey="priority_score" />
@@ -389,9 +538,27 @@ export function FactsTab({
           {loadingList && facts.length === 0 ? (
             <div className="h-64 animate-pulse rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900" />
           ) : facts.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400">
-              当前筛选条件下暂无风险事实
-            </div>
+            focusFactId ? (
+              <div className="space-y-3 rounded-xl border border-dashed border-cyan-300 bg-white p-6 text-center text-sm text-slate-600 dark:border-cyan-800/80 dark:bg-slate-900 dark:text-slate-300">
+                <p className="font-medium text-slate-800 dark:text-slate-100">
+                  该风险记录已被排除或不存在
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  该记录可能已被标记为误报、属于已排除资产或无有效审计证据。
+                </p>
+                <button
+                  type="button"
+                  onClick={clearGraphFocus}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-cyan-500 dark:bg-cyan-600 dark:hover:bg-cyan-500"
+                >
+                  清除定位，查看待处置风险
+                </button>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400">
+                当前筛选条件下暂无风险事实
+              </div>
+            )
           ) : (
             <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
               {facts.map((item) => {
@@ -471,7 +638,20 @@ export function FactsTab({
         </div>
 
         <div className="flex min-w-0 flex-1 flex-col lg:h-full lg:min-h-0">
-          {!selectedId || (!detail && !loadingDetail) ? (
+          {focusFactId && !loadingList && facts.length === 0 ? (
+            <div className="flex min-h-[240px] flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-cyan-300 bg-white p-10 text-center text-sm text-slate-500 dark:border-cyan-800/80 dark:bg-slate-900 dark:text-slate-400">
+              <p className="font-medium text-slate-800 dark:text-slate-100">
+                该风险记录已被排除或不存在
+              </p>
+              <button
+                type="button"
+                onClick={clearGraphFocus}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500 bg-cyan-50 px-3 py-1.5 text-xs font-semibold text-cyan-800 hover:bg-cyan-100 dark:border-cyan-700 dark:bg-cyan-950/60 dark:text-cyan-200 dark:hover:bg-cyan-900/60"
+              >
+                清除定位，查看待处置风险
+              </button>
+            </div>
+          ) : !selectedId || (!detail && !loadingDetail) ? (
             <div className="flex min-h-[240px] flex-1 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400">
               {detailError ?? (initialFactId ? "正在加载所选风险事实…" : "请从左侧选择一条风险事实查看脱敏证据与修复建议")}
             </div>
@@ -611,17 +791,6 @@ export function FactsTab({
                     受控只读复测（V2 · 预留 ARTEX/重放验证）
                   </button>
                 </div>
-                {feedback && (
-                  <div
-                    className={`text-xs font-medium ${
-                      feedback.type === "ok"
-                        ? "text-emerald-700 dark:text-emerald-400"
-                        : "text-rose-700 dark:text-rose-400"
-                    }`}
-                  >
-                    {feedback.text}
-                  </div>
-                )}
               </div>
 
               <div className="space-y-3">

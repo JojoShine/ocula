@@ -44,6 +44,7 @@ import { GET as agentPackagesGet } from "../agents/packages/route";
 import { GET as rulesGet } from "../rules/route";
 import { GET as whitelistsGet } from "../whitelists/route";
 import { apiFetch } from "@/lib/ui-types";
+import { ELIGIBLE_FACT_WHERE } from "@/lib/fact-eligibility";
 
 describe("Ocula /api/v1 Route Handlers", () => {
   beforeEach(() => {
@@ -62,9 +63,9 @@ describe("Ocula /api/v1 Route Handlers", () => {
     mockPrisma.riskFact.count.mockResolvedValue(0);
     mockPrisma.riskFact.findMany.mockResolvedValue([]);
     for (const [query, where] of [
-      ["?status=active", { status: { in: ["open", "confirmed", "reopened"] } }],
-      ["?status=fixed", { status: "fixed" }],
-      ["", {}],
+      ["?status=active", { AND: [ELIGIBLE_FACT_WHERE, { status: { in: ["open", "confirmed", "reopened"] } }] }],
+      ["?status=fixed", { AND: [ELIGIBLE_FACT_WHERE, { status: { in: ["fixed", "mitigated"] } }] }],
+      ["", { AND: [ELIGIBLE_FACT_WHERE] }],
     ] as const) {
       const result = await factsGet(new Request(`https://console.example.test/api/v1/facts${query}`, { headers }));
       expect(result.status).toBe(200);
@@ -82,7 +83,7 @@ describe("Ocula /api/v1 Route Handlers", () => {
     const url = "https://console.example.test/api/v1/graph";
 
     expect((await graphGet(new Request(`${url}?status=active`, { headers }))).status).toBe(200);
-    const active = { status: { in: ["open", "confirmed", "reopened"] } };
+    const active = { AND: [ELIGIBLE_FACT_WHERE, { status: { in: ["open", "confirmed", "reopened"] } }] };
     expect(mockPrisma.apiEndpoint.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
       include: expect.objectContaining({ riskFacts: expect.objectContaining({ where: active }) }),
     }));
@@ -93,12 +94,22 @@ describe("Ocula /api/v1 Route Handlers", () => {
 
     await graphGet(new Request(`${url}?status=active&severity=high`, { headers }));
     expect(mockPrisma.riskFact.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
-      where: { ...active, severity: "high", asset: { inventoryExcluded: false } },
+      where: {
+        AND: [
+          {
+            AND: [
+              ELIGIBLE_FACT_WHERE,
+              { status: { in: ["open", "confirmed", "reopened"] } },
+              { severity: "high" },
+            ],
+          },
+        ],
+      },
     }));
 
     await graphGet(new Request(url, { headers }));
     expect(mockPrisma.apiEndpoint.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
-      include: expect.objectContaining({ riskFacts: expect.objectContaining({ where: {} }) }),
+      include: expect.objectContaining({ riskFacts: expect.objectContaining({ where: { AND: [ELIGIBLE_FACT_WHERE] } }) }),
     }));
   });
 
