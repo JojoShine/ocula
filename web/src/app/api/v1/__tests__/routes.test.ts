@@ -1,6 +1,6 @@
 import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { generateAgentToken, getAdminCredentials, SESSION_COOKIE_NAME } from "@/lib/auth";
+import { createSessionToken, generateAgentToken, getAdminCredentials, SESSION_COOKIE_NAME } from "@/lib/auth";
 
 const { mockPrisma, mockIngestEvents } = vi.hoisted(() => ({
   mockPrisma: {
@@ -8,6 +8,7 @@ const { mockPrisma, mockIngestEvents } = vi.hoisted(() => ({
       findUnique: vi.fn(),
       update: vi.fn(),
     },
+    riskFact: { count: vi.fn(), findMany: vi.fn() },
     auditLog: {
       create: vi.fn(),
     },
@@ -51,6 +52,23 @@ describe("Ocula /api/v1 Route Handlers", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
+  });
+
+  it("filters the action queue while preserving historical and unfiltered queries", async () => {
+    const session = createSessionToken(getAdminCredentials().username);
+    const headers = { cookie: `${SESSION_COOKIE_NAME}=${session}` };
+    mockPrisma.riskFact.count.mockResolvedValue(0);
+    mockPrisma.riskFact.findMany.mockResolvedValue([]);
+    for (const [query, where] of [
+      ["?status=active", { status: { in: ["open", "confirmed", "reopened"] } }],
+      ["?status=fixed", { status: "fixed" }],
+      ["", {}],
+    ] as const) {
+      const result = await factsGet(new Request(`https://console.example.test/api/v1/facts${query}`, { headers }));
+      expect(result.status).toBe(200);
+      expect(mockPrisma.riskFact.count).toHaveBeenLastCalledWith({ where });
+      expect(mockPrisma.riskFact.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ where }));
+    }
   });
 
   it("uses the configured base path for browser API requests", async () => {

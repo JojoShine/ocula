@@ -56,6 +56,7 @@ interface FactDetailDTO extends FactItem {
 }
 
 const STATUS_OPTIONS: SelectOption<string>[] = [
+  { value: "active", label: "待处置" },
   { value: "", label: "全部状态" },
   { value: "open", label: "待确认 (open)" },
   { value: "reopened", label: "复发 (reopened)" },
@@ -128,7 +129,7 @@ export function FactsTab({ initialFactId, onInspectInGraph }: FactsTabProps) {
   const [facts, setFacts] = useState<FactItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(initialFactId ?? null);
   const [detail, setDetail] = useState<FactDetailDTO | null>(null);
-  const [statusFilter, setStatusFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState(initialFactId ? "" : "active");
   const [severityFilter, setSeverityFilter] = useState("");
   const [sourceFilter, setSourceFilter] = useState("");
   const [search, setSearch] = useState("");
@@ -208,7 +209,10 @@ export function FactsTab({ initialFactId, onInspectInGraph }: FactsTabProps) {
   }, [loadFacts]);
 
   useEffect(() => {
-    if (initialFactId) setSelectedId(initialFactId);
+    if (initialFactId) {
+      setStatusFilter("");
+      setSelectedId(initialFactId);
+    }
   }, [initialFactId]);
 
   useEffect(() => {

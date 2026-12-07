@@ -329,6 +329,61 @@ describe("ingest.ts", () => {
     windowStore = new SlidingWindowStore();
   });
 
+  it("records one probe fact per asset and source until a quiet period", async () => {
+    const start = Date.now() - 120_000;
+    const probes = (host: string, first: number, count: number, offset = 0) =>
+      Array.from({ length: count }, (_, index) => makeEvent({
+        host,
+        sourceIp: "192.0.2.10",
+        rawPath: `/probe-${first + index}`,
+        normalizedPath: `/probe-${first + index}`,
+        statusCode: 404,
+        occurredAt: new Date(start + offset + index * 100).toISOString(),
+      }));
+    await ingestEvents([
+      ...probes("first.example", 0, 24),
+      ...probes("second.example", 0, 1, 2_400),
+    ], { db, windowStore });
+    const probeRule = store.riskRules.find((rule) => rule.code === "AUTOMATED_REDTEAM_BURST");
+    const probeFacts = () => store.riskFacts.filter((fact) => fact.ruleId === probeRule?.id);
+    expect(probeFacts()).toHaveLength(0);
+
+    await ingestEvents(probes("first.example", 24, 10, 2_500), { db, windowStore });
+    expect(probeFacts()).toHaveLength(1);
+    await ingestEvents(probes("first.example", 100, 30, 65_000), { db, windowStore });
+    expect(probeFacts()).toHaveLength(2);
+  });
+
+  it("closes only reviewed response fields on the expected successful route", async () => {
+    const token = {
+      direction: "response_body", jsonPath: "$.data.token", dataType: "jwt",
+      level: "L4", matchedCount: 1, maskedSample: "[REDACTED]",
+    } as const;
+    const event = makeEvent({
+      host: "verified.example", method: "POST", rawPath: "/login", normalizedPath: "/login",
+      authType: "none", findings: [], maskedResponseSnippet: '{"success":true}',
+    });
+    await ingestEvents([event], { db, windowStore });
+    const rule = store.riskRules.find((item) => item.code === "UNAUTH_SENSITIVE_PLAINTEXT")!;
+    rule.ruleConfigJson = { reviewedSuccessResponses: [{
+      host: "verified.example", method: "POST", path: "/login", marker: "success_true",
+      fields: [{ path: "$.data.token", type: "jwt" }],
+    }] };
+    await ingestEvents([{ ...event, findings: [token] }], { db, windowStore });
+    expect(store.riskFacts.some((fact) => fact.ruleId === rule.id)).toBe(false);
+    for (const unexpected of [
+      { ...event, host: "other.example", findings: [token] },
+      { ...event, statusCode: 401, findings: [token] },
+      { ...event, maskedResponseSnippet: '{"success":false}', findings: [token] },
+      { ...event, findings: [{ ...token, matchedCount: 2 }] },
+      { ...event, findings: [token, { ...token, jsonPath: "$.password", dataType: "password" }] },
+    ] as IngestEvent[]) {
+      await ingestEvents([unexpected], { db, windowStore });
+    }
+    const factIds = store.riskFacts.filter((fact) => fact.ruleId === rule.id).map((fact) => fact.id);
+    expect(store.factEvidences.filter((evidence) => factIds.includes(evidence.factId))).toHaveLength(5);
+  });
+
   it("requires a sensitive response finding for the unauthenticated disclosure rule", async () => {
     const requestMatch = {
       direction: "header", jsonPath: "$.header.x-management-signature", dataType: "bank_card",

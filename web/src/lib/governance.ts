@@ -1,5 +1,7 @@
 import type { IngestFinding } from "./protocol";
 
+export const ACTIVE_FACT_STATUSES = ["open", "confirmed", "reopened"];
+
 export const BUILTIN_RULE_VERSION = "2026.12.1";
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const EXPIRING_SOON_DAYS = 3;

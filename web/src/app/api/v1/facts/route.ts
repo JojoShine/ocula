@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/api-auth";
 import { buildPaginationMeta, parsePaginationParams } from "@/lib/pagination";
+import { ACTIVE_FACT_STATUSES } from "@/lib/governance";
 
 export async function GET(req: Request) {
   const auth = requireAdminSession(req);
@@ -21,7 +22,7 @@ export async function GET(req: Request) {
   });
 
   const where: Prisma.RiskFactWhereInput = {
-    ...(status ? { status } : {}),
+    ...(status ? { status: status === "active" ? { in: ACTIVE_FACT_STATUSES } : status } : {}),
     ...(severity ? { severity } : {}),
     ...(source ? { source } : {}),
     ...(assetId ? { assetId } : {}),

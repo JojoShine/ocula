@@ -14,7 +14,7 @@ export interface BuiltinRiskRuleSeed {
   inTheWild: boolean;
   enabled: boolean;
   isBuiltin: boolean;
-  ruleConfigJson: Prisma.InputJsonValue;
+  ruleConfigJson: Prisma.InputJsonObject;
   remediation: string;
 }
 
@@ -557,6 +557,11 @@ export async function seedBuiltinRules(prisma: PrismaClient): Promise<number> {
     }
 
     const override = parseLocalOverride(existing.localOverrideJson);
+    const existingConfig = existing.ruleConfigJson;
+    const reviewedSuccessResponses =
+      existingConfig && typeof existingConfig === "object" && !Array.isArray(existingConfig)
+        ? existingConfig.reviewedSuccessResponses
+        : undefined;
     const updateData: Prisma.RiskRuleUpdateInput = {
       name: rule.name,
       description: rule.description,
@@ -564,7 +569,10 @@ export async function seedBuiltinRules(prisma: PrismaClient): Promise<number> {
       owaspApiTag: rule.owaspApiTag,
       cveId: rule.cveId,
       isBuiltin: rule.isBuiltin,
-      ruleConfigJson: rule.ruleConfigJson,
+      ruleConfigJson: {
+        ...rule.ruleConfigJson,
+        ...(Array.isArray(reviewedSuccessResponses) ? { reviewedSuccessResponses } : {}),
+      },
       ruleVersion: BUILTIN_RULE_VERSION,
       baselineUpdatedAt: now,
     };

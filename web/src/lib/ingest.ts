@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
+import { z } from "zod";
 import prisma from "./prisma";
 import ephemeralVault, {
   storePersistentRawEvidence,
@@ -296,9 +297,15 @@ interface IdorEntry {
   idToken: string;
 }
 
+interface ProbeBucket {
+  timestamps: number[];
+  lastSeenAt: number;
+  reported: boolean;
+}
+
 export class SlidingWindowStore {
   private idorBuckets = new Map<string, IdorEntry[]>();
-  private probeBuckets = new Map<string, number[]>();
+  private probeBuckets = new Map<string, ProbeBucket>();
   private loginBruteBuckets = new Map<string, number[]>();
 
   recordIdorHit(key: string, idToken: string, nowMs: number, windowMs = WINDOW_MS): number {
@@ -311,12 +318,21 @@ export class SlidingWindowStore {
   }
 
   recordProbeHit(key: string, nowMs: number, windowMs = WINDOW_MS): number {
-    const cutoff = nowMs - windowMs;
-    const prev = this.probeBuckets.get(key) ?? [];
-    const next = prev.filter((ts) => ts >= cutoff);
-    next.push(nowMs);
-    this.probeBuckets.set(key, next);
-    return next.length;
+    const previous = this.probeBuckets.get(key);
+    const lastSeenAt = Math.max(nowMs, previous?.lastSeenAt ?? nowMs);
+    const cutoff = lastSeenAt - windowMs;
+    if (nowMs < cutoff) return 0;
+
+    if (previous?.reported && previous.lastSeenAt >= cutoff) {
+      previous.lastSeenAt = lastSeenAt;
+      return 0;
+    }
+
+    const timestamps = (previous?.timestamps ?? []).filter((ts) => ts >= cutoff);
+    timestamps.push(nowMs);
+    const reported = timestamps.length >= 25;
+    this.probeBuckets.set(key, { timestamps: reported ? [] : timestamps, lastSeenAt, reported });
+    return reported ? timestamps.length : 0;
   }
 
   recordLoginBruteHit(key: string, nowMs: number, windowMs = WINDOW_MS): number {
@@ -635,11 +651,52 @@ interface RuleHit {
   matchedSignals?: SecuritySignal[];
 }
 
+const ReviewedSuccessResponses = z.object({
+  reviewedSuccessResponses: z.array(z.object({
+    host: z.string().min(1),
+    method: z.enum(["GET", "POST"]),
+    path: z.string().startsWith("/"),
+    marker: z.enum(["success_true", "code_success"]),
+    fields: z.array(z.object({ path: z.string().startsWith("$."), type: z.string().min(1) })).min(1),
+  })).max(30),
+});
+
+function isReviewedSuccessResponse(config: unknown, event: IngestEvent, hit: RuleHit): boolean {
+  if (
+    event.statusCode !== 200 || !event.maskedResponseSnippet ||
+    !hit.matchedFindings.length || hit.matchedSignals?.length ||
+    hit.matchedFindings.some((finding) => finding.direction !== "response_body" || finding.matchedCount !== 1)
+  ) {
+    return false;
+  }
+  const parsed = ReviewedSuccessResponses.safeParse(config);
+  if (!parsed.success) return false;
+  const cases = parsed.data.reviewedSuccessResponses.filter((item) =>
+    item.host === event.host.trim().toLowerCase() &&
+    item.method === event.method.trim().toUpperCase() &&
+    item.path === event.rawPath && item.path === event.normalizedPath
+  );
+  if (!cases.length) return false;
+
+  let body: { success?: unknown; code?: unknown } | null;
+  try {
+    body = JSON.parse(event.maskedResponseSnippet);
+  } catch {
+    return false;
+  }
+  return cases.some((item) =>
+    (item.marker === "success_true" ? body?.success === true : body?.code === "SUCCESS") &&
+    hit.matchedFindings.every((finding) => item.fields.some((field) =>
+      field.path === finding.jsonPath && field.type === finding.dataType
+    ))
+  );
+}
+
 function evaluateBuiltinRules(
   event: IngestEvent,
   findings: IngestFinding[],
   signals: SecuritySignal[],
-  endpoint: { id: string; normalizedPath: string; isShadow: boolean },
+  endpoint: { id: string; assetId: string; normalizedPath: string; isShadow: boolean },
   occurredAtMs: number,
   windowStore: SlidingWindowStore
 ): RuleHit[] {
@@ -764,8 +821,8 @@ function evaluateBuiltinRules(
           ? `actor:${event.actorHash.trim()}`
           : "";
     if (probeKey) {
-      const probeCount = windowStore.recordProbeHit(probeKey, occurredAtMs);
-      if (probeCount >= 25) {
+      const probeCount = windowStore.recordProbeHit(`${endpoint.assetId}:${probeKey}`, occurredAtMs);
+      if (probeCount > 0) {
         hits.push({
           code: "AUTOMATED_REDTEAM_BURST",
           affectedRecords: probeCount,
@@ -1198,6 +1255,7 @@ export async function ingestEvents(
       sanitizedSignals,
       {
         id: endpoint.id,
+        assetId: asset.id,
         normalizedPath: endpoint.normalizedPath,
         isShadow: endpoint.isShadow,
       },
@@ -1213,7 +1271,7 @@ export async function ingestEvents(
 
     for (const hit of ruleHits) {
       const rule = ruleMap.get(hit.code);
-      if (!rule || !rule.enabled) {
+      if (!rule || !rule.enabled || isReviewedSuccessResponse(rule.ruleConfigJson, event, hit)) {
         continue;
       }
 

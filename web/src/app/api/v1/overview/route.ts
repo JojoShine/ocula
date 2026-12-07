@@ -1,9 +1,8 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/api-auth";
-import { evaluateWhitelistHealth, hasLocalOverride } from "@/lib/governance";
+import { ACTIVE_FACT_STATUSES, evaluateWhitelistHealth, hasLocalOverride } from "@/lib/governance";
 
-const ACTIVE_FACT_STATUSES = ["open", "confirmed", "reopened"];
 const LEVEL_WEIGHT: Record<string, number> = {
   L4: 4,
   L3: 3,
