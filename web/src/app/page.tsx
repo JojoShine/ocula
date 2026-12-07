@@ -18,15 +18,19 @@ import {
   type OverviewResponse,
 } from "@/lib/ui-types";
 
+interface FactNavigation {
+  factId?: string;
+  ruleCode?: string;
+  includeHistory?: boolean;
+}
+
 export default function HomePage() {
   const [authLoading, setAuthLoading] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
   const [username, setUsername] = useState("");
 
   const [activeTab, setActiveTab] = useState<NavTabId>("overview");
-  const [selectedFactId, setSelectedFactId] = useState<string | undefined>(
-    undefined
-  );
+  const [factNavigation, setFactNavigation] = useState<FactNavigation>({});
   const [selectedAssetId, setSelectedAssetId] = useState<string | undefined>(
     undefined
   );
@@ -97,7 +101,7 @@ export default function HomePage() {
       setAuthenticated(false);
       setUsername("");
       setActiveTab("overview");
-      setSelectedFactId(undefined);
+      setFactNavigation({});
       setSelectedAssetId(undefined);
       setGraphAssetId(undefined);
       setGraphDataType(undefined);
@@ -106,6 +110,7 @@ export default function HomePage() {
   }, []);
 
   const handleSidebarTabChange = useCallback((tab: NavTabId) => {
+    if (tab === "facts") setFactNavigation({});
     if (tab === "graph") {
       setGraphAssetId(undefined);
       setGraphDataType(undefined);
@@ -113,8 +118,8 @@ export default function HomePage() {
     setActiveTab(tab);
   }, []);
 
-  const handleSelectFact = useCallback((factId: string) => {
-    setSelectedFactId(factId);
+  const handleSelectFact = useCallback((factId: string, includeHistory = false) => {
+    setFactNavigation({ factId, includeHistory });
     setActiveTab("facts");
   }, []);
 
@@ -135,10 +140,10 @@ export default function HomePage() {
   const handleNavigateTab = useCallback(
     (
       tab: NavTabId,
-      context?: { assetId?: string; dataType?: string; factId?: string }
+      context?: { assetId?: string; dataType?: string; factId?: string; ruleCode?: string }
     ) => {
-      if (context?.factId) {
-        setSelectedFactId(context.factId);
+      if (tab === "facts") {
+        setFactNavigation({ factId: context?.factId, ruleCode: context?.ruleCode });
       }
       if (tab === "graph") {
         setGraphAssetId(context?.assetId);
@@ -193,7 +198,7 @@ export default function HomePage() {
           key={`graph-${graphAssetId ?? "all"}-${graphDataType ?? "all"}-${refreshKey}`}
           initialAssetId={graphAssetId}
           initialDataType={graphDataType}
-          onSelectFact={handleSelectFact}
+          onSelectFact={(factId) => handleSelectFact(factId, true)}
           onSelectAsset={handleSelectAsset}
         />
       )}
@@ -206,8 +211,10 @@ export default function HomePage() {
       )}
       {activeTab === "facts" && (
         <FactsTab
-          key={`facts-${selectedFactId ?? "first"}-${refreshKey}`}
-          initialFactId={selectedFactId}
+          key={`facts-${factNavigation.factId ?? "first"}-${factNavigation.ruleCode ?? ""}-${factNavigation.includeHistory ?? false}-${refreshKey}`}
+          initialFactId={factNavigation.factId}
+          initialRuleCode={factNavigation.ruleCode}
+          includeHistory={factNavigation.includeHistory}
           onInspectInGraph={handleInspectInGraph}
         />
       )}

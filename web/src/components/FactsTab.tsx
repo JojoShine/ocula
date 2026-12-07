@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   ShieldOff,
   Sparkles,
+  X,
 } from "lucide-react";
 import { EvidenceDetailDrawer } from "@/components/EvidenceDetailDrawer";
 import { Input } from "@/components/ui/Input";
@@ -36,6 +37,8 @@ import {
 
 export interface FactsTabProps {
   initialFactId?: string;
+  initialRuleCode?: string;
+  includeHistory?: boolean;
   onInspectInGraph?: (context: { assetId?: string; dataType?: string }) => void;
 }
 
@@ -125,11 +128,17 @@ const STATUS_BADGE: Record<string, string> = {
   accepted: "bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-800",
 };
 
-export function FactsTab({ initialFactId, onInspectInGraph }: FactsTabProps) {
+export function FactsTab({
+  initialFactId,
+  initialRuleCode,
+  includeHistory = false,
+  onInspectInGraph,
+}: FactsTabProps) {
   const [facts, setFacts] = useState<FactItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(initialFactId ?? null);
   const [detail, setDetail] = useState<FactDetailDTO | null>(null);
-  const [statusFilter, setStatusFilter] = useState(initialFactId ? "" : "active");
+  const [statusFilter, setStatusFilter] = useState(includeHistory || initialRuleCode ? "" : "active");
+  const [ruleCode, setRuleCode] = useState(initialRuleCode);
   const [severityFilter, setSeverityFilter] = useState("");
   const [sourceFilter, setSourceFilter] = useState("");
   const [search, setSearch] = useState("");
@@ -156,6 +165,7 @@ export function FactsTab({ initialFactId, onInspectInGraph }: FactsTabProps) {
       qs.set("page", String(page));
       qs.set("pageSize", String(pageSize));
       if (statusFilter) qs.set("status", statusFilter);
+      if (ruleCode) qs.set("ruleCode", ruleCode);
       if (severityFilter) qs.set("severity", severityFilter);
       if (sourceFilter) qs.set("source", sourceFilter);
       if (search.trim()) qs.set("search", search.trim());
@@ -188,7 +198,7 @@ export function FactsTab({ initialFactId, onInspectInGraph }: FactsTabProps) {
     } finally {
       setLoadingList(false);
     }
-  }, [statusFilter, severityFilter, sourceFilter, search, page, pageSize, initialFactId]);
+  }, [statusFilter, ruleCode, severityFilter, sourceFilter, search, page, pageSize, initialFactId]);
 
   const loadDetail = useCallback(async (id: string) => {
     setLoadingDetail(true);
@@ -207,13 +217,6 @@ export function FactsTab({ initialFactId, onInspectInGraph }: FactsTabProps) {
     const t = window.setTimeout(() => void loadFacts(), 180);
     return () => window.clearTimeout(t);
   }, [loadFacts]);
-
-  useEffect(() => {
-    if (initialFactId) {
-      setStatusFilter("");
-      setSelectedId(initialFactId);
-    }
-  }, [initialFactId]);
 
   useEffect(() => {
     setSelectedEvidenceId(null);
@@ -316,6 +319,20 @@ export function FactsTab({ initialFactId, onInspectInGraph }: FactsTabProps) {
           options={SOURCE_FILTER_OPTIONS}
           className="w-[144px]"
         />
+        {ruleCode && (
+          <button
+            type="button"
+            aria-label="清除规则筛选"
+            onClick={() => {
+              setRuleCode(undefined);
+              setPage(1);
+            }}
+            className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <span className="truncate">规则 {ruleCode}</span>
+            <X className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          </button>
+        )}
         <button
           type="button"
           onClick={() => void loadFacts()}
@@ -337,7 +354,7 @@ export function FactsTab({ initialFactId, onInspectInGraph }: FactsTabProps) {
         <div className="flex max-h-[420px] w-full shrink-0 flex-col gap-2 lg:h-full lg:max-h-none lg:min-h-0 lg:w-[380px] xl:w-[420px]">
           <div className="flex shrink-0 items-center justify-between px-1 text-xs font-medium text-slate-500 dark:text-slate-400">
             <span className="inline-flex items-center">
-              聚合风险事实
+              {statusFilter === "active" ? "待处置风险事实" : "聚合风险事实"}
               <TermTooltip termKey="risk_fact" />
               <span className="ml-1">（按优先级</span>
               <TermTooltip termKey="priority_score" />

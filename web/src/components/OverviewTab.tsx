@@ -34,7 +34,7 @@ export interface OverviewTabProps {
   onSelectFact?: (factId: string) => void;
   onNavigateTab?: (
     tab: NavTabId,
-    context?: { assetId?: string; dataType?: string; factId?: string }
+    context?: { assetId?: string; dataType?: string; factId?: string; ruleCode?: string }
   ) => void;
 }
 
@@ -330,7 +330,7 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
               {ruleHitBreakdown.slice(0, 6).map((rule) => (
                 <div
                   key={rule.code}
-                  onClick={() => onNavigateTab?.("facts")}
+                  onClick={() => onNavigateTab?.("facts", { ruleCode: rule.code })}
                   className="cursor-pointer rounded-lg border border-slate-100 px-2.5 py-2 transition-colors hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700"
                 >
                   <div className="flex items-center justify-between gap-2">
