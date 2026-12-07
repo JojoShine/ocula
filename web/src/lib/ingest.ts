@@ -973,7 +973,7 @@ async function pruneFactEvidences(db: PrismaClient, factId: string): Promise<voi
 }
 
 export interface IngestStore {
-  saveEncryptedRawEvidence?(evidenceId: string, raw: EphemeralRawPayload): Promise<void>;
+  saveEncryptedRawEvidence?(evidenceId: string, raw: EphemeralRawPayload, ttlDays?: number): Promise<void>;
 }
 
 export class PrismaIngestStore implements IngestStore {
@@ -983,11 +983,11 @@ export class PrismaIngestStore implements IngestStore {
     this.db = db;
   }
 
-  async saveEncryptedRawEvidence(evidenceId: string, raw: EphemeralRawPayload): Promise<void> {
+  async saveEncryptedRawEvidence(evidenceId: string, raw: EphemeralRawPayload, ttlDays?: number): Promise<void> {
     if (typeof (this.db as Partial<PrismaClient>).evidenceVault?.upsert !== "function") {
       return;
     }
-    await storePersistentRawEvidence(evidenceId, raw, this.db);
+    await storePersistentRawEvidence(evidenceId, raw, this.db, ttlDays);
   }
 }
 
@@ -1038,6 +1038,12 @@ export async function ingestEvents(
     return result;
   }
 
+  const retentionHost = process.env.OCULA_INGEST_RAW_HOST?.trim().toLowerCase().replace(/\.$/, "");
+  const retentionDaysSetting = process.env.OCULA_INGEST_RAW_TTL_DAYS;
+  const scopedRetention = retentionHost !== undefined || retentionDaysSetting !== undefined;
+  const retentionDays = Number(retentionDaysSetting);
+  const hasRetentionPolicy = Boolean(retentionHost) && Number.isSafeInteger(retentionDays) && retentionDays > 0;
+
   // Load existing rules and ensure any missing built-in rules exist (respecting disabled rules)
   const existingRules = await db.riskRule.findMany();
   const ruleMap = new Map(existingRules.map((r) => [r.code, r]));
@@ -1079,6 +1085,10 @@ export async function ingestEvents(
     const safeOccurredAt = Number.isNaN(occurredAt.getTime()) ? new Date(occurredAtMs) : occurredAt;
 
     const host = event.host.trim().toLowerCase();
+    const matchesRetentionHost = host.replace(/:\d+$/, "").replace(/\.$/, "") === retentionHost;
+    const rawEvidence = !scopedRetention || (hasRetentionPolicy && matchesRetentionHost)
+      ? event.ephemeralRaw
+      : undefined;
     const method = event.method.trim().toUpperCase();
     const normalizedPath = event.normalizedPath?.trim()
       ? event.normalizedPath.trim()
@@ -1415,14 +1425,13 @@ export async function ingestEvents(
           maskedResponseSnippet: evidencePayload.maskedResponseSnippet,
         },
       });
-      if (
-        event.ephemeralRaw &&
-        (event.ephemeralRaw.requestSnippet || event.ephemeralRaw.responseSnippet)
-      ) {
-        ephemeralVault.put(createdEvidence.id, event.ephemeralRaw);
-        if (store.saveEncryptedRawEvidence) {
-          await store.saveEncryptedRawEvidence(createdEvidence.id, event.ephemeralRaw);
+      if (rawEvidence && (rawEvidence.requestSnippet || rawEvidence.responseSnippet)) {
+        if (!scopedRetention) {
+          ephemeralVault.put(createdEvidence.id, rawEvidence);
         }
+        await store.saveEncryptedRawEvidence?.(
+          createdEvidence.id, rawEvidence, scopedRetention ? retentionDays : undefined
+        );
       }
       result.evidencesCreated += 1;
 

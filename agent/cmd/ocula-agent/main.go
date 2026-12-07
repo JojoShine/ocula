@@ -40,6 +40,7 @@ type AgentConfig struct {
 	HeartbeatSec        int    `json:"heartbeatSec"`
 	MaxInspectBytes     int    `json:"maxInspectBytes"`
 	IncludeEphemeralRaw bool   `json:"includeEphemeralRaw"`
+	RawEvidenceHost     string `json:"rawEvidenceHost"`
 	DryRun              bool   `json:"dryRun"`
 }
 
@@ -197,6 +198,9 @@ func main() {
 	}
 
 	cfg.Mode = strings.ToLower(strings.TrimSpace(cfg.Mode))
+	if cfg.RawEvidenceHost != "" && cfg.Mode != protocol.ModeSniff {
+		logger.Fatal("rawEvidenceHost is supported only in sniff mode")
+	}
 	switch cfg.Mode {
 	case protocol.ModeProxy, protocol.ModeMirror, protocol.ModeReplay, protocol.ModeSniff:
 	default:
@@ -356,6 +360,7 @@ func runSniff(cfg AgentConfig, rep *reporter.Reporter, logger *log.Logger) error
 		MaxInspectBytes:     cfg.MaxInspectBytes,
 		Salt:                cfg.Salt,
 		IncludeEphemeralRaw: cfg.IncludeEphemeralRaw,
+		RawEvidenceHost:     cfg.RawEvidenceHost,
 		Logger:              logger,
 		OnReady: func() {
 			started = true

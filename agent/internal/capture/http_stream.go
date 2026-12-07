@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -33,6 +34,7 @@ type SniffConfig struct {
 	MaxInspectBytes     int
 	Salt                string
 	IncludeEphemeralRaw bool
+	RawEvidenceHost     string
 	Logger              *log.Logger
 	OnReady             func()
 }
@@ -47,6 +49,7 @@ type StreamConfig struct {
 	CleanupInterval     time.Duration
 	Salt                string
 	IncludeEphemeralRaw bool
+	RawEvidenceHost     string
 	OnEvent             func(protocol.IngestEvent)
 }
 
@@ -86,6 +89,7 @@ type parsedHTTPReq struct {
 	occurredAt time.Time
 	method     string
 	host       string
+	authority  string
 	rawPath    string
 	rawQuery   string
 	headers    http.Header
@@ -355,6 +359,11 @@ func (r *HTTPStreamReassembler) tryParseFlowLocked(flow *tcpFlow, now time.Time)
 			continue
 		}
 
+		// Match the request authority as well as the attributed host.
+		// A forwarded host on its own must not enable raw evidence.
+		includeRaw := r.cfg.IncludeEphemeralRaw && (r.cfg.RawEvidenceHost == "" ||
+			(matchesRawEvidenceHost(headReq.authority, r.cfg.RawEvidenceHost) &&
+				matchesRawEvidenceHost(headReq.host, r.cfg.RawEvidenceHost)))
 		ev := detector.BuildEvent(detector.HTTPExchange{
 			OccurredAt:          headReq.occurredAt,
 			Host:                headReq.host,
@@ -369,7 +378,7 @@ func (r *HTTPStreamReassembler) tryParseFlowLocked(flow *tcpFlow, now time.Time)
 			ResponseBytes:       resBytes,
 			SourceIP:            headReq.sourceIP,
 			Salt:                r.cfg.Salt,
-			IncludeEphemeralRaw: r.cfg.IncludeEphemeralRaw,
+			IncludeEphemeralRaw: includeRaw,
 		})
 		if r.cfg.OnEvent != nil {
 			r.cfg.OnEvent(ev)
@@ -399,6 +408,14 @@ func isOculaInternalPath(rawPath, basePath string) bool {
 	const heartbeat = "/api/v1/agents/heartbeat"
 	return rawPath == ingest || rawPath == heartbeat ||
 		rawPath == basePath+ingest || rawPath == basePath+heartbeat
+}
+
+func matchesRawEvidenceHost(value, allowed string) bool {
+	host := strings.TrimSpace(value)
+	if withoutPort, _, err := net.SplitHostPort(host); err == nil {
+		host = withoutPort
+	}
+	return host != "" && strings.EqualFold(strings.TrimSuffix(host, "."), strings.TrimSuffix(strings.TrimSpace(allowed), "."))
 }
 
 func tryParseHTTPRequest(buf []byte, clientEP, serverEP tcpEndpoint, now time.Time) (*parsedHTTPReq, int, bool) {
@@ -453,6 +470,7 @@ func tryParseHTTPRequest(buf []byte, clientEP, serverEP tcpEndpoint, now time.Ti
 		occurredAt: now,
 		method:     req.Method,
 		host:       host,
+		authority:  req.Host,
 		rawPath:    req.URL.Path,
 		rawQuery:   req.URL.RawQuery,
 		headers:    req.Header,

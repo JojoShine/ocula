@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Ocula evidence expiry for %i every ten minutes
+
+[Timer]
+OnCalendar=*-*-* *:0/10:00
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

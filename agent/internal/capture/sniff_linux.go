@@ -89,6 +89,7 @@ func RunSniff(ctx context.Context, cfg SniffConfig, sink EventSink) error {
 		CleanupInterval:     DefaultCleanupInterval,
 		Salt:                cfg.Salt,
 		IncludeEphemeralRaw: cfg.IncludeEphemeralRaw,
+		RawEvidenceHost:     cfg.RawEvidenceHost,
 	}, sink)
 
 	fds, boundNames, err := openSniffSockets(cfg.Iface)

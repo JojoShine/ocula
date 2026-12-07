@@ -47,7 +47,7 @@ interface FeedbackNotice {
 }
 
 const UNAVAILABLE_COPY =
-  "该证据未保存原始快照，或已过保留期 / 已手动销毁；新捕获的被动流量与主动自查证据均支持加密持久化查看。";
+  "这条证据没有可查看的原始快照。只有符合留存策略的新证据会保存快照，可继续查看下方的脱敏内容。";
 
 function formatMaybeJson(raw: unknown): string {
   if (raw === null || raw === undefined) return "";

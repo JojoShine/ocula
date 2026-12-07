@@ -189,14 +189,14 @@ export function decryptRawPayload(
 export async function storePersistentRawEvidence(
   evidenceId: string,
   payload: EphemeralRawPayload,
-  db: PrismaClient = prisma
+  db: PrismaClient = prisma,
+  ttlDays = getVaultTtlDays()
 ): Promise<void> {
   if (!evidenceId) return;
   const normalized = normalizePersistentPayload(payload);
   if (!hasPayloadContent(normalized)) return;
 
   const blob = encryptRawPayload(normalized);
-  const ttlDays = getVaultTtlDays();
   const expiresAt = ttlDays > 0 ? new Date(Date.now() + ttlDays * MS_PER_DAY) : null;
 
   await db.evidenceVault.upsert({

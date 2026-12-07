@@ -371,6 +371,61 @@ describe("ephemeral-vault.ts", () => {
     expect(vault.get("ev_c")).toBeNull();
   });
 
+  it("persists scoped ingest snapshots for seven days and rejects other hosts", async () => {
+    vi.stubEnv("OCULA_INGEST_RAW_HOST", "tbtparent.me");
+    vi.stubEnv("OCULA_INGEST_RAW_TTL_DAYS", "7");
+    try {
+      const { db, store } = createMockDb();
+      const windowStore = new SlidingWindowStore();
+      const synthetic = '{"password":"synthetic-evidence-only"}';
+      const event = {
+        occurredAt: new Date().toISOString(),
+        method: "GET", rawPath: "/fixture", normalizedPath: "/fixture",
+        statusCode: 200, authType: "none", responseBytes: synthetic.length,
+        sourceIp: "192.0.2.10", actorHash: "fixture-scoped-retention", idTokenSample: null,
+        findings: [{
+          direction: "response_body", jsonPath: "$.password", dataType: "password",
+          level: "L4", matchedCount: 1, maskedSample: "[REDACTED_PASSWORD]",
+        }],
+        securitySignals: [],
+        maskedRequest: { queryKeys: [], headerKeys: [], maskedQuery: "", contentType: "" },
+        maskedResponseSnippet: '{"password":"[REDACTED_PASSWORD]"}',
+        requestKeys: [],
+        responseKeys: ["$.password"],
+        ephemeralRaw: { responseSnippet: synthetic },
+      } satisfies Omit<IngestEvent, "host">;
+      await ingestEvents(
+        ["tbtparent.me:443", "other.example", "other.tbtparent.me"].map((host) => ({ ...event, host })),
+        { db, windowStore }
+      );
+
+      expect(store.factEvidences.length).toBeGreaterThan(3);
+      const kept = store.factEvidences.filter(({ id }) => store.evidenceVaults.some(vault => vault.evidenceId === id));
+      expect(kept.length).toBeGreaterThan(0);
+      for (const evidence of store.factEvidences) {
+        const fact = store.riskFacts.find(item => item.id === evidence.factId);
+        const asset = store.assets.find(item => item.id === fact?.assetId);
+        expect(kept.includes(evidence)).toBe(asset?.host === "tbtparent.me:443");
+        expect(ephemeralVault.has(evidence.id as string)).toBe(false);
+      }
+      for (const vault of store.evidenceVaults) {
+        const duration = (vault.expiresAt as Date).getTime() - (vault.createdAt as Date).getTime();
+        expect(Math.round(duration / 86_400_000)).toBe(7);
+        expect(vault.ciphertext).not.toContain(synthetic);
+      }
+      const revealed = await revealPersistentRawEvidence(kept[0].id as string, db);
+      expect(revealed?.storage).toBe("database_encrypted");
+      expect(revealed?.raw.responseSnippet).toBe(synthetic);
+
+      vi.stubEnv("OCULA_INGEST_RAW_TTL_DAYS", "");
+      const before = store.evidenceVaults.length;
+      await ingestEvents([{ ...event, host: "tbtparent.me" }], { db, windowStore });
+      expect(store.evidenceVaults).toHaveLength(before);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("keeps database FactEvidence 100% plaintext-free while ephemeralVault holds raw snippets during ingestEvents", async () => {
     const { db, store } = createMockDb();
     const windowStore = new SlidingWindowStore();
