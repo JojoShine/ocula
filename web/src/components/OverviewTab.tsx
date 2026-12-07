@@ -10,6 +10,7 @@ import {
   Network,
   Radio,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   TrendingUp,
 } from "lucide-react";
@@ -37,6 +38,11 @@ export interface OverviewTabProps {
   ) => void;
 }
 
+const OVERVIEW_VIEWS = [
+  { id: "active", label: "待处置风险" },
+  { id: "history", label: "历史与敏感数据" },
+] as const;
+
 const LEVEL_BAR_CLASS: Record<string, string> = {
   L4: "bg-rose-500 dark:bg-rose-400",
   L3: "bg-orange-500 dark:bg-orange-400",
@@ -45,6 +51,7 @@ const LEVEL_BAR_CLASS: Record<string, string> = {
 };
 
 export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
+  const [view, setView] = useState<(typeof OVERVIEW_VIEWS)[number]["id"]>("active");
   const [data, setData] = useState<OverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -77,8 +84,8 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
   if (loading && !data) {
     return (
       <div className="h-full overflow-y-auto pb-6 w-full space-y-5">
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
-          {Array.from({ length: 6 }).map((_, i) => (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          {Array.from({ length: 3 }).map((_, i) => (
             <div
               key={i}
               className="h-24 animate-pulse rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
@@ -127,7 +134,8 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
   const closureRate = totalFacts > 0 ? Math.round((closedCount / totalFacts) * 100) : 0;
   const maxDistHits = Math.max(1, ...sensitiveDistribution.map((item) => item.totalHits));
 
-  const kpiCards = [
+  const showHistory = view === "history";
+  const historyCards = [
     {
       label: "资产总数",
       term: "shadow_asset" as const,
@@ -147,15 +155,6 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
       onClick: () => onNavigateTab?.("assets"),
     },
     {
-      label: "活跃风险事实",
-      term: "risk_fact" as const,
-      value: kpi.openFactsTotal,
-      sub: `危/高 ${kpi.criticalHighFacts} · 复发 ${kpi.reopenedFacts}`,
-      subTone: "text-rose-600 dark:text-rose-400",
-      icon: <ShieldAlert className="h-4 w-4 text-rose-500 dark:text-rose-400" />,
-      onClick: () => onNavigateTab?.("facts"),
-    },
-    {
       label: "处置闭环率",
       term: "closure_rate" as const,
       value: `${closureRate}%`,
@@ -168,7 +167,7 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
       label: "敏感字段数",
       term: "sensitivity_level" as const,
       value: kpi.sensitiveFieldsTotal,
-      sub: `${sensitiveDistribution.length} 种数据类型`,
+      sub: `${new Set(sensitiveDistribution.map((item) => item.dataType)).size} 种数据类型`,
       subTone: "text-slate-500 dark:text-slate-400",
       icon: <Database className="h-4 w-4 text-amber-500 dark:text-amber-400" />,
       onClick: () => onNavigateTab?.("graph"),
@@ -193,32 +192,16 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
     },
   ];
 
-  return (
-    <div className="h-full overflow-y-auto pb-6 w-full space-y-5">
-      {/* Header Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-            实时 API 风险态势
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            汇总资产暴露面、鉴权覆盖、处置闭环与高危风险事实
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => void loadOverview(true)}
-          disabled={refreshing}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-100 disabled:opacity-60 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-          <span>{refreshing ? "刷新中..." : "刷新数据"}</span>
-        </button>
-      </div>
+  const riskCounts = [
+    { label: "待处置", value: kpi.openFactsTotal, icon: ShieldAlert, tone: "text-cyan-600 dark:text-cyan-400" },
+    { label: "严重与高危", value: kpi.criticalHighFacts, icon: Flame, tone: "text-rose-500 dark:text-rose-400" },
+    { label: "复发", value: kpi.reopenedFacts, icon: RotateCcw, tone: "text-amber-600 dark:text-amber-400" },
+  ];
 
-      {/* 1. Top 6 Compact KPI Cards */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
-        {kpiCards.map((card) => (
+  const panel = showHistory ? (
+    <section aria-label="历史与敏感数据" className="space-y-5">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-5">
+        {historyCards.map((card) => (
           <div
             key={card.label}
             onClick={card.onClick}
@@ -289,18 +272,18 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
           <div className="mb-3 flex items-center justify-between">
             <div className="flex items-center text-sm font-semibold text-slate-900 dark:text-slate-100">
-              <span>敏感数据暴露分布</span>
+              <span>敏感字段分布</span>
               <TermTooltip termKey="reverse_trace" />
             </div>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400">点击溯源</span>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">流量识别 · 点击溯源</span>
           </div>
           {sensitiveDistribution.length === 0 ? (
-            <p className="py-8 text-center text-xs text-slate-400">暂无敏感字段暴露记录</p>
+            <p className="py-8 text-center text-xs text-slate-400">暂无敏感字段识别记录</p>
           ) : (
             <div className="space-y-2.5">
-              {sensitiveDistribution.slice(0, 6).map((item) => (
+              {sensitiveDistribution.map((item) => (
                 <div
-                  key={item.dataType}
+                  key={`${item.dataType}:${item.level}`}
                   onClick={() => onNavigateTab?.("graph", { dataType: item.dataType })}
                   className="cursor-pointer rounded-lg p-1.5 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/70"
                 >
@@ -335,10 +318,10 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
           <div className="mb-3 flex items-center justify-between">
             <div className="flex items-center text-sm font-semibold text-slate-900 dark:text-slate-100">
-              <span>高风险命中规则 Top 6</span>
+              <span>历史规则命中 Top 6</span>
               <TermTooltip termKey="in_the_wild" />
             </div>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400">按事实/触发量</span>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">全部状态 · 累计触发</span>
           </div>
           {ruleHitBreakdown.length === 0 ? (
             <p className="py-8 text-center text-xs text-slate-400">暂无规则命中记录</p>
@@ -390,12 +373,12 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
           <div className="mb-3 flex items-center justify-between">
             <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              高危暴露资产 Top 5
+              资产概况 Top 5
             </span>
             <span className="text-[11px] text-slate-500 dark:text-slate-400">点击下钻资产</span>
           </div>
           {topRiskyAssets.length === 0 ? (
-            <p className="py-8 text-center text-xs text-slate-400">暂无高危暴露资产</p>
+            <p className="py-8 text-center text-xs text-slate-400">暂无资产记录</p>
           ) : (
             <div className="space-y-2">
               {topRiskyAssets.slice(0, 5).map((asset) => (
@@ -442,12 +425,27 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
           )}
         </div>
       </div>
+    </section>
+  ) : (
+    <section aria-label="待处置风险" className="space-y-5">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        {riskCounts.map(({ label, value, icon: Icon, tone }) => (
+          <div key={label} className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
+              {label}
+              <Icon className={`h-4 w-4 ${tone}`} aria-hidden="true" />
+            </div>
+            <div className="mt-2 text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
+              {value}
+            </div>
+          </div>
+        ))}
+      </div>
 
-      {/* 4. Bottom P0 Priority Facts Top 10 */}
       <div className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
           <div className="flex items-center text-sm font-semibold text-slate-900 dark:text-slate-100">
-            <span>P0 优先处置风险事实 Top 10</span>
+            <span>优先处置风险</span>
             <TermTooltip termKey="priority_score" />
           </div>
           <button
@@ -455,11 +453,11 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
             onClick={() => onNavigateTab?.("facts")}
             className="text-xs font-medium text-cyan-600 hover:underline dark:text-cyan-400"
           >
-            查看全部事实 →
+            查看风险台账 →
           </button>
         </div>
         {priorityFacts.length === 0 ? (
-          <p className="py-10 text-center text-xs text-slate-400">当前暂无活跃优先风险事实</p>
+          <p className="py-10 text-center text-xs text-slate-400">当前暂无待处置风险</p>
         ) : (
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
             {priorityFacts.slice(0, 10).map((fact) => (
@@ -508,6 +506,48 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
           </div>
         )}
       </div>
+    </section>
+  );
+
+  return (
+    <div className="h-full overflow-y-auto pb-6 w-full space-y-5">
+      {/* Header Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">API 风险总览</h2>
+        <button
+          type="button"
+          onClick={() => void loadOverview(true)}
+          disabled={refreshing}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-100 disabled:opacity-60 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+          <span>{refreshing ? "刷新中..." : "刷新数据"}</span>
+        </button>
+      </div>
+
+      <div
+        role="group"
+        aria-label="总览视图"
+        className="flex w-fit max-w-full flex-wrap gap-1 rounded-lg border border-slate-200 bg-slate-100 p-1 dark:border-slate-800 dark:bg-slate-900"
+      >
+        {OVERVIEW_VIEWS.map(({ id, label }) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={view === id}
+            onClick={() => setView(id)}
+            className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+              view === id
+                ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100"
+                : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {panel}
     </div>
   );
 }
