@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
@@ -20,6 +21,7 @@ export async function GET(req: Request) {
   });
 
   const where: Prisma.AssetWhereInput = {
+    inventoryExcluded: false,
     ...(status ? { status } : {}),
     ...(exposure ? { exposure } : {}),
     ...(search
@@ -104,6 +106,7 @@ export async function GET(req: Request) {
       assetId: ep.assetId,
       method: ep.method,
       normalizedPath: ep.normalizedPath,
+      observedPort: ep.observedPort || null,
       authType: ep.authType,
       isShadow: ep.isShadow,
       hitCount: ep.hitCount,
@@ -122,6 +125,7 @@ export async function GET(req: Request) {
     return {
       id: asset.id,
       host: asset.host,
+      hostType: isIP(asset.host.replace(/^\[|\]$/g, "")) ? "ip" : "domain",
       serviceName: asset.serviceName,
       environment: asset.environment,
       exposure: asset.exposure,

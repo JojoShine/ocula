@@ -66,21 +66,23 @@ function createMockDb(): { db: PrismaClient; store: MockStore } {
       }: {
         where: {
           id?: string;
-          assetId_method_normalizedPath?: {
+          assetId_method_normalizedPath_observedPort?: {
             assetId: string;
             method: string;
             normalizedPath: string;
+            observedPort: number;
           };
         };
       }) => {
-        if (where.assetId_method_normalizedPath) {
-          const k = where.assetId_method_normalizedPath;
+        if (where.assetId_method_normalizedPath_observedPort) {
+          const k = where.assetId_method_normalizedPath_observedPort;
           return (
             store.endpoints.find(
               (e) =>
                 e.assetId === k.assetId &&
                 e.method === k.method &&
-                e.normalizedPath === k.normalizedPath
+                e.normalizedPath === k.normalizedPath &&
+                e.observedPort === k.observedPort
             ) ?? null
           );
         }
@@ -405,7 +407,7 @@ describe("ephemeral-vault.ts", () => {
       for (const evidence of store.factEvidences) {
         const fact = store.riskFacts.find(item => item.id === evidence.factId);
         const asset = store.assets.find(item => item.id === fact?.assetId);
-        expect(kept.includes(evidence)).toBe(asset?.host === "tbtparent.me:443");
+        expect(kept.includes(evidence)).toBe(asset?.host === "tbtparent.me");
         expect(ephemeralVault.has(evidence.id as string)).toBe(false);
       }
       for (const vault of store.evidenceVaults) {

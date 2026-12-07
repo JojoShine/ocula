@@ -59,7 +59,7 @@ export async function PATCH(
   }
 
   const existing = await prisma.asset.findUnique({ where: { id } });
-  if (!existing) {
+  if (!existing || existing.inventoryExcluded) {
     return jsonError("Asset not found", 404);
   }
 

@@ -119,6 +119,7 @@ function endpointNode(ep: {
   assetId: string;
   method: string;
   normalizedPath: string;
+  observedPort: number;
   authType: string;
   isShadow: boolean;
   hitCount: number;
@@ -134,6 +135,7 @@ function endpointNode(ep: {
       assetId: ep.assetId,
       method: ep.method,
       normalizedPath: ep.normalizedPath,
+      observedPort: ep.observedPort || null,
       authType: ep.authType,
       isShadow: ep.isShadow,
       hitCount: ep.hitCount,
@@ -256,6 +258,7 @@ export async function GET(req: Request) {
     const sfWhere: Prisma.SensitiveFieldWhereInput = {
       dataType,
       endpoint: {
+        asset: { inventoryExcluded: false },
         ...(assetId ? { assetId } : {}),
         ...(shadowOnly ? { isShadow: true } : {}),
       },
@@ -333,6 +336,7 @@ export async function GET(req: Request) {
     const facts = await prisma.riskFact.findMany({
       where: {
         ...factWhere,
+        asset: { inventoryExcluded: false },
         ...(shadowOnly ? { endpoint: { isShadow: true } } : {}),
       },
       orderBy: [{ priorityScore: "desc" }, { lastSeenAt: "desc" }],
@@ -392,7 +396,7 @@ export async function GET(req: Request) {
   // Mode 3: Forward expansion (by assetId) or full overview graph
   if (assetId) {
     const targetAsset = await prisma.asset.findUnique({
-      where: { id: assetId },
+      where: { id: assetId, inventoryExcluded: false },
     });
     if (targetAsset) {
       builder.addNode(assetNode(targetAsset));
@@ -401,6 +405,7 @@ export async function GET(req: Request) {
 
   const endpoints = await prisma.apiEndpoint.findMany({
     where: {
+      asset: { inventoryExcluded: false },
       ...(assetId ? { assetId } : {}),
       ...(shadowOnly ? { isShadow: true } : {}),
     },

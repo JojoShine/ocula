@@ -351,9 +351,11 @@ export function AssetsTab({
               setSearch(e.target.value);
               setPage(1);
             }}
-            placeholder="搜索 Host / 服务名 / 责任人 / 接口路径..."
+            placeholder="搜索域名、IP、服务名或接口路径…"
             leftIcon={<Search className="h-3.5 w-3.5" />}
           />
+
+          <p className="text-xs text-slate-500 dark:text-slate-400">按完整域名或 IP 归集，端口在接口中显示。</p>
 
           {/* Filters */}
           <div className="flex items-center gap-2">
@@ -475,6 +477,7 @@ export function AssetsTab({
 
                   <div className="mt-2.5 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
                     <div className="flex items-center gap-3 tabular-nums">
+                      <span>{asset.hostType === "ip" ? "IP 地址" : "域名"}</span>
                       <span>接口 {asset.endpointsCount}</span>
                       {asset.shadowEndpointsCount > 0 && (
                         <span className="font-semibold text-amber-600 dark:text-amber-400">
@@ -819,6 +822,9 @@ export function AssetsTab({
                               </span>
                               <span className="break-all font-mono text-sm font-medium text-slate-900 dark:text-slate-100">
                                 {ep.normalizedPath}
+                              </span>
+                              <span className="text-xs text-slate-500 dark:text-slate-400">
+                                {ep.observedPort ? `观测端口 ${ep.observedPort}` : "端口未上报"}
                               </span>
                               {ep.isShadow && (
                                 <span className="inline-flex items-center">

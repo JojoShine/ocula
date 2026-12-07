@@ -1,3 +1,4 @@
+import { parseAssetAuthority } from "./asset-host";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { z } from "zod";
 import prisma from "./prisma";
@@ -1084,8 +1085,11 @@ export async function ingestEvents(
     const occurredAtMs = Number.isNaN(occurredAt.getTime()) ? Date.now() : occurredAt.getTime();
     const safeOccurredAt = Number.isNaN(occurredAt.getTime()) ? new Date(occurredAtMs) : occurredAt;
 
-    const host = event.host.trim().toLowerCase();
-    const matchesRetentionHost = host.replace(/:\d+$/, "").replace(/\.$/, "") === retentionHost;
+    result.processedEvents += 1;
+    const authority = parseAssetAuthority(event.host);
+    if (!authority) continue;
+    const { host, port: observedPort } = authority;
+    const matchesRetentionHost = host === retentionHost;
     const rawEvidence = !scopedRetention || (hasRetentionPolicy && matchesRetentionHost)
       ? event.ephemeralRaw
       : undefined;
@@ -1119,10 +1123,11 @@ export async function ingestEvents(
     // 2. Upsert ApiEndpoint
     const existingEndpoint = await db.apiEndpoint.findUnique({
       where: {
-        assetId_method_normalizedPath: {
+        assetId_method_normalizedPath_observedPort: {
           assetId: asset.id,
           method,
           normalizedPath,
+          observedPort,
         },
       },
     });
@@ -1161,6 +1166,7 @@ export async function ingestEvents(
             assetId: asset.id,
             method,
             normalizedPath,
+            observedPort,
             authType: eventAuthType,
             isShadow: true,
             hitCount: 1,
@@ -1447,8 +1453,6 @@ export async function ingestEvents(
       });
       result.edgesUpserted += 2;
     }
-
-    result.processedEvents += 1;
   }
 
   return result;

@@ -68,21 +68,23 @@ function createMockDb(): { db: PrismaClient; store: MockStore } {
       }: {
         where: {
           id?: string;
-          assetId_method_normalizedPath?: {
+          assetId_method_normalizedPath_observedPort?: {
             assetId: string;
             method: string;
             normalizedPath: string;
+            observedPort: number;
           };
         };
       }) => {
-        if (where.assetId_method_normalizedPath) {
-          const { assetId, method, normalizedPath } = where.assetId_method_normalizedPath;
+        if (where.assetId_method_normalizedPath_observedPort) {
+          const { assetId, method, normalizedPath, observedPort } = where.assetId_method_normalizedPath_observedPort;
           return (
             store.endpoints.find(
               (e) =>
                 e.assetId === assetId &&
                 e.method === method &&
-                e.normalizedPath === normalizedPath
+                e.normalizedPath === normalizedPath &&
+                e.observedPort === observedPort
             ) ?? null
           );
         }

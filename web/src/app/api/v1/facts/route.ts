@@ -61,6 +61,7 @@ export async function GET(req: Request) {
         id: true,
         method: true,
         normalizedPath: true,
+        observedPort: true,
         authType: true,
         isShadow: true,
         hitCount: true,

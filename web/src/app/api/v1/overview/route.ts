@@ -66,10 +66,10 @@ export async function GET(req: Request) {
     allWhitelists,
     allRulesGovernance,
   ] = await Promise.all([
-    prisma.asset.count(),
-    prisma.asset.count({ where: { status: "shadow" } }),
-    prisma.apiEndpoint.count(),
-    prisma.apiEndpoint.count({ where: { isShadow: true } }),
+    prisma.asset.count({ where: { inventoryExcluded: false } }),
+    prisma.asset.count({ where: { inventoryExcluded: false, status: "shadow" } }),
+    prisma.apiEndpoint.count({ where: { asset: { inventoryExcluded: false } } }),
+    prisma.apiEndpoint.count({ where: { asset: { inventoryExcluded: false }, isShadow: true } }),
     prisma.riskFact.count({ where: { status: { in: ACTIVE_FACT_STATUSES } } }),
     prisma.riskFact.count({
       where: {
@@ -148,9 +148,11 @@ export async function GET(req: Request) {
     }),
     prisma.apiEndpoint.groupBy({
       by: ["authType"],
+      where: { asset: { inventoryExcluded: false } },
       _count: { _all: true },
     }),
     prisma.asset.findMany({
+      where: { inventoryExcluded: false },
       select: {
         id: true,
         host: true,

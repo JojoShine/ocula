@@ -495,7 +495,8 @@ export function FactsTab({
                   </div>
                   <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">{detail.title}</h2>
                   <div className="font-mono text-xs text-slate-600 dark:text-slate-400">
-                    {detail.endpoint.method} https://{detail.asset.host}{detail.endpoint.normalizedPath} · 规则 {detail.rule.code}
+                    {detail.endpoint.method} {detail.asset.host}{detail.endpoint.normalizedPath}
+                    {detail.endpoint.observedPort > 0 && ` · 观测端口 ${detail.endpoint.observedPort}`} · 规则 {detail.rule.code}
                   </div>
                 </div>
                 {onInspectInGraph && (

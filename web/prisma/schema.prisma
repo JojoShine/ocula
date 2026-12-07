@@ -16,6 +16,7 @@ model Asset {
   status      String            @default("shadow") // shadow|registered|ignored
   owner          String?
   tags           String[]          @default([])
+  inventoryExcluded Boolean        @default(false)
   scanAuthorized Boolean           @default(false)
   scanTargetUrl  String?
   lastScannedAt  DateTime?
@@ -37,6 +38,7 @@ model ApiEndpoint {
   assetId          String
   method           String
   normalizedPath   String
+  observedPort     Int               @default(0) // 0 when the authority has no explicit port
   authType         String            @default("none") // none|bearer|cookie|api_key|basic
   isShadow         Boolean           @default(true)
   hitCount         Int               @default(0)
@@ -52,7 +54,7 @@ model ApiEndpoint {
   riskFacts        RiskFact[]
   whitelists       IngestWhitelist[]
 
-  @@unique([assetId, method, normalizedPath])
+  @@unique([assetId, method, normalizedPath, observedPort])
   @@index([assetId, isShadow])
   @@index([authType])
   @@index([lastSeenAt])

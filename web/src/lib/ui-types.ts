@@ -93,6 +93,7 @@ export interface PriorityFactItem {
     id: string;
     method: string;
     normalizedPath: string;
+    observedPort: number;
     authType: string;
     isShadow: boolean;
   };
@@ -244,6 +245,7 @@ export interface AssetEndpointDTO {
   assetId: string;
   method: string;
   normalizedPath: string;
+  observedPort: number | null;
   authType: string;
   isShadow: boolean;
   hitCount: number;
@@ -260,6 +262,7 @@ export interface AssetEndpointDTO {
 export interface AssetItemDTO {
   id: string;
   host: string;
+  hostType: "domain" | "ip";
   serviceName: string | null;
   environment: AssetEnvironment | string;
   exposure: AssetExposure | string;
@@ -393,6 +396,7 @@ export interface FactListItemDTO {
     id: string;
     method: string;
     normalizedPath: string;
+    observedPort: number;
     authType: string;
     isShadow: boolean;
     hitCount: number;

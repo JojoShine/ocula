@@ -70,21 +70,23 @@ function createMockDb(): { db: PrismaClient; store: MockStore } {
       }: {
         where: {
           id?: string;
-          assetId_method_normalizedPath?: {
+          assetId_method_normalizedPath_observedPort?: {
             assetId: string;
             method: string;
             normalizedPath: string;
+            observedPort: number;
           };
         };
       }) => {
-        if (where.assetId_method_normalizedPath) {
-          const { assetId, method, normalizedPath } = where.assetId_method_normalizedPath;
+        if (where.assetId_method_normalizedPath_observedPort) {
+          const { assetId, method, normalizedPath, observedPort } = where.assetId_method_normalizedPath_observedPort;
           return (
             store.endpoints.find(
               (e) =>
                 e.assetId === assetId &&
                 e.method === method &&
-                e.normalizedPath === normalizedPath
+                e.normalizedPath === normalizedPath &&
+                e.observedPort === observedPort
             ) ?? null
           );
         }
@@ -327,6 +329,27 @@ describe("ingest.ts", () => {
     db = created.db;
     store = created.store;
     windowStore = new SlidingWindowStore();
+  });
+
+  it("uses domain or non-loopback IP as the asset and keeps explicit ports on interfaces", async () => {
+    const hosts = [
+      " Example.COM. ", "example.com:6002", "example.com:6002", "example.com:3001",
+      "api.example.com:6002", "192.0.2.10:6002", "[2001:db8::10]:8443",
+      "[::ffff:192.0.2.10]:6002",
+      "127.0.0.1:7001", "127.3.4.5:3001", "LOCALHOST.:31000", "svc.localhost",
+      "[::1]:6002", "[::ffff:127.0.0.1]:6002", "0.0.0.0:6002", "[::]:443",
+      "example.com:0", "example.com:65536", "http://example.com:6002",
+    ];
+    const result = await ingestEvents(hosts.map((host) => makeEvent({ host })), { db, windowStore });
+    expect(result.processedEvents).toBe(hosts.length);
+    expect(store.assets.map((asset) => asset.host)).toEqual([
+      "example.com", "api.example.com", "192.0.2.10", "[2001:db8::10]",
+    ]);
+    const main = store.endpoints.filter((ep) => ep.assetId === store.assets[0].id);
+    expect(main.map((ep) => [ep.observedPort, ep.hitCount])).toEqual([
+      [0, 1], [6002, 2], [3001, 1],
+    ]);
+    expect(store.endpoints.filter((ep) => ep.assetId === store.assets[2].id)).toHaveLength(1);
   });
 
   it("records one probe fact per asset and source until a quiet period", async () => {

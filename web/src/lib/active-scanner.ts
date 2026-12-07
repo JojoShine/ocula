@@ -106,6 +106,7 @@ async function upsertGraphEdge(
 async function persistProbeFinding(
   asset: { id: string; host: string; exposure: string },
   finding: ProbeFinding,
+  observedPort: number,
   ruleMap: Map<string, { id: string; code: string; severity: string; inTheWild: boolean; mode: string; remediation: string }>
 ): Promise<{ created: boolean; factId: string | null }> {
   const rule = ruleMap.get(finding.ruleCode);
@@ -119,16 +120,18 @@ async function persistProbeFinding(
   if (!endpointId) {
     const endpoint = await prisma.apiEndpoint.upsert({
       where: {
-        assetId_method_normalizedPath: {
+        assetId_method_normalizedPath_observedPort: {
           assetId: asset.id,
           method,
           normalizedPath,
+          observedPort,
         },
       },
       create: {
         assetId: asset.id,
         method,
         normalizedPath,
+        observedPort,
         authType: "none",
         isShadow: true,
         hitCount: 1,
@@ -280,7 +283,7 @@ export async function executeScanJob(jobId: string): Promise<void> {
     });
 
     const authorizedAssets = requestedAssets.filter((a) => {
-      if (!a.scanAuthorized) {
+      if (!a.scanAuthorized || a.inventoryExcluded) {
         log("warn", `资产未开启主动扫描授权 (scanAuthorized=false)，已严格跳过。`, {
           assetHost: a.host,
         });
@@ -304,6 +307,7 @@ export async function executeScanJob(jobId: string): Promise<void> {
     for (const asset of authorizedAssets) {
       if (controller.signal.aborted) break;
       const targetUrl = resolveAssetScanUrl(asset);
+      const observedPort = Number(new URL(targetUrl).port);
       log("info", `开始扫描目标 ${targetUrl}`, { assetHost: asset.host });
 
       for (const profile of profiles) {
@@ -318,7 +322,7 @@ export async function executeScanJob(jobId: string): Promise<void> {
           findings = await runTlsProbe(targetUrl, controller.signal, stats);
         } else if (profile === "api_reverify") {
           const endpoints = await prisma.apiEndpoint.findMany({
-            where: { assetId: asset.id, method: "GET" },
+            where: { assetId: asset.id, method: "GET", observedPort },
             orderBy: { hitCount: "desc" },
             take: 30,
             select: { id: true, method: true, normalizedPath: true },
@@ -344,7 +348,7 @@ export async function executeScanJob(jobId: string): Promise<void> {
         profileCounts[profile] = (profileCounts[profile] ?? 0) + findings.length;
         for (const f of findings) {
           severityCounts[f.severity] += 1;
-          const persisted = await persistProbeFinding(asset, f, ruleMap);
+          const persisted = await persistProbeFinding(asset, f, observedPort, ruleMap);
           if (persisted.created) newFactsCount += 1;
           const { rawSnapshot: _rawSnapshot, ...safeFinding } = f;
           void _rawSnapshot;
