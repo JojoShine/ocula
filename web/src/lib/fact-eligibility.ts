@@ -138,6 +138,27 @@ export function isBenignAuthJwtResponseSecretHit(
   return isBenignAuthJwtOnlyResponse(pathTemplate, responseSecretDataTypes);
 }
 
+export function isBenignAuthCredentialShadowFlow(
+  pathTemplate: string,
+  findings: Array<{ direction: string; dataType: string }>
+): boolean {
+  const cleanPath = pathTemplate.trim().split("?")[0]?.split("#")[0] ?? "";
+  if (!cleanPath || !AUTH_ISSUANCE_PATH_RE.test(cleanPath)) {
+    return false;
+  }
+  if (findings.length === 0) {
+    return false;
+  }
+  return findings.every((finding) => {
+    const direction = finding.direction.trim().toLowerCase();
+    const dataType = finding.dataType.trim().toLowerCase();
+    return (
+      (direction === "request_body" && dataType === "password") ||
+      (direction === "response_body" && dataType === "jwt")
+    );
+  });
+}
+
 export const LOOPBACK_CLEARTEXT_PASSWORD_TITLE_PREFIX =
   "登录密码经 HTTPS 后本机回环明文转发（建议前端加密加固）";
 

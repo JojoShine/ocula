@@ -32,6 +32,7 @@ import {
 } from "./governance";
 import {
   LOOPBACK_CLEARTEXT_PASSWORD_TITLE_PREFIX,
+  isBenignAuthCredentialShadowFlow,
   isBenignAuthJwtOnlyResponse,
   isBenignAuthJwtResponseSecretHit,
   isHttpsTerminatedLoopbackPlaintextPassword,
@@ -895,7 +896,12 @@ function evaluateBuiltinRules(
   }
 
   // 5. SHADOW_API_SENSITIVE_FLOW
-  if (!isReviewedPrototypeMock && endpoint.isShadow && highFindings.length > 0) {
+  if (
+    !isReviewedPrototypeMock &&
+    endpoint.isShadow &&
+    highFindings.length > 0 &&
+    !isBenignAuthCredentialShadowFlow(endpoint.normalizedPath, highFindings)
+  ) {
     hits.push({
       code: "SHADOW_API_SENSITIVE_FLOW",
       affectedRecords: Math.max(

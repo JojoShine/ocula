@@ -7,6 +7,7 @@ import {
   ELIGIBLE_FACT_WHERE,
   LOOPBACK_CLEARTEXT_PASSWORD_TITLE_PREFIX,
   buildFactListWhere,
+  isBenignAuthCredentialShadowFlow,
   isBenignAuthJwtOnlyResponse,
   isBenignAuthJwtResponseSecretHit,
   isFactEligible,
@@ -711,6 +712,171 @@ describe("fact-eligibility", () => {
       "non_loopback",
       'LEAST("priorityScore", 28)',
       "登录密码经 HTTPS 后本机回环明文转发（建议前端加密加固）",
+    ]) {
+      expect(sql).toContain(marker);
+    }
+  });
+
+  it("classifies benign auth credential shadow flows strictly by auth path and direction/dataType", () => {
+    expect(
+      isBenignAuthCredentialShadowFlow("/flowcraft/api/v1/auth/login", [
+        { direction: "request_body", dataType: "password" },
+        { direction: "response_body", dataType: "jwt" },
+      ])
+    ).toBe(true);
+    expect(
+      isBenignAuthCredentialShadowFlow("/flowcraft/api/v1/auth/login", [
+        { direction: "request_body", dataType: "password" },
+      ])
+    ).toBe(true);
+    expect(
+      isBenignAuthCredentialShadowFlow("/flowcraft/api/v1/auth/login", [
+        { direction: "response_body", dataType: "jwt" },
+      ])
+    ).toBe(true);
+    expect(isBenignAuthCredentialShadowFlow("/flowcraft/api/v1/auth/login", [])).toBe(false);
+
+    // Reject extra sensitive data types or unsafe directions
+    expect(
+      isBenignAuthCredentialShadowFlow("/flowcraft/api/v1/auth/login", [
+        { direction: "request_body", dataType: "password" },
+        { direction: "response_body", dataType: "jwt" },
+        { direction: "response_body", dataType: "cn_phone" },
+      ])
+    ).toBe(false);
+    expect(
+      isBenignAuthCredentialShadowFlow("/flowcraft/api/v1/auth/login", [
+        { direction: "query", dataType: "password" },
+      ])
+    ).toBe(false);
+    expect(
+      isBenignAuthCredentialShadowFlow("/flowcraft/api/v1/auth/login", [
+        { direction: "response_body", dataType: "password" },
+      ])
+    ).toBe(false);
+    expect(
+      isBenignAuthCredentialShadowFlow("/flowcraft/api/v1/auth/login", [
+        { direction: "response_body", dataType: "aliyun_ak" },
+      ])
+    ).toBe(false);
+
+    // Reject non-login endpoints
+    expect(
+      isBenignAuthCredentialShadowFlow("/api/v1/users", [
+        { direction: "request_body", dataType: "password" },
+        { direction: "response_body", dataType: "jwt" },
+      ])
+    ).toBe(false);
+  });
+
+  it("deduplicates SHADOW_API_SENSITIVE_FLOW for loopback plaintext login credential flow while still triggering on extra PII leak", async () => {
+    const passwordFinding = {
+      direction: "request_body",
+      jsonPath: "$.password",
+      dataType: "password",
+      level: "L4",
+      matchedCount: 1,
+      maskedSample: "[REDACTED_PASSWORD]",
+    } as const;
+    const jwtFinding = {
+      direction: "response_body",
+      jsonPath: "$.data.accessToken",
+      dataType: "jwt",
+      level: "L4",
+      matchedCount: 1,
+      maskedSample: "eyJ***",
+    } as const;
+    const phoneFinding = {
+      direction: "response_body",
+      jsonPath: "$.data.user.phone",
+      dataType: "cn_phone",
+      level: "L3",
+      matchedCount: 1,
+      maskedSample: "138****5678",
+    } as const;
+
+    // 1. Loopback plaintext POST /flowcraft/api/v1/auth/login with request_body:password + response_body:jwt
+    //    -> only 1 low CLEARTEXT_PASSWORD_TRANSPORT fact, no duplicate high SHADOW_API_SENSITIVE_FLOW
+    const dedupRun = createMockDb();
+    await ingestEvents(
+      [
+        makeEvent({
+          host: "tbtparent.me",
+          method: "POST",
+          rawPath: "/flowcraft/api/v1/auth/login",
+          normalizedPath: "/flowcraft/api/v1/auth/login",
+          authType: "none",
+          plaintextHttp: { scope: "loopback", destinationPort: 3218 },
+          findings: [passwordFinding, jwtFinding],
+          ephemeralRaw: {
+            requestHeaders: {
+              "X-Forwarded-Proto": "https",
+              Origin: "https://tbtparent.me",
+              Referer: "https://tbtparent.me/login",
+            },
+          },
+        }),
+      ],
+      { db: dedupRun.db, windowStore: new SlidingWindowStore(), sniffTraffic: true }
+    );
+    const dedupCodes = dedupRun.store.riskFacts.map(
+      (f) => dedupRun.store.riskRules.find((r) => r.id === f.ruleId)?.code
+    );
+    expect(dedupCodes).toEqual(["CLEARTEXT_PASSWORD_TRANSPORT"]);
+    expect(dedupRun.store.riskFacts).toHaveLength(1);
+    expect(dedupRun.store.riskFacts[0]?.severity).toBe("low");
+
+    // 2. Same login endpoint leaking extra cn_phone in response_body still triggers SHADOW_API_SENSITIVE_FLOW
+    const leakRun = createMockDb();
+    await ingestEvents(
+      [
+        makeEvent({
+          host: "tbtparent.me",
+          method: "POST",
+          rawPath: "/flowcraft/api/v1/auth/login",
+          normalizedPath: "/flowcraft/api/v1/auth/login",
+          authType: "none",
+          plaintextHttp: { scope: "loopback", destinationPort: 3218 },
+          findings: [passwordFinding, jwtFinding, phoneFinding],
+          ephemeralRaw: {
+            requestHeaders: {
+              "X-Forwarded-Proto": "https",
+              Origin: "https://tbtparent.me",
+              Referer: "https://tbtparent.me/login",
+            },
+          },
+        }),
+      ],
+      { db: leakRun.db, windowStore: new SlidingWindowStore(), sniffTraffic: true }
+    );
+    const leakCodes = new Set(
+      leakRun.store.riskFacts.map(
+        (f) => leakRun.store.riskRules.find((r) => r.id === f.ruleId)?.code
+      )
+    );
+    expect(leakCodes.has("CLEARTEXT_PASSWORD_TRANSPORT")).toBe(true);
+    expect(leakCodes.has("SHADOW_API_SENSITIVE_FLOW")).toBe(true);
+    expect(leakCodes.has("UNAUTH_SENSITIVE_PLAINTEXT")).toBe(true);
+  });
+
+  it("validates dedup_shadow_login_credential_flow migration SQL has zero DELETE/TRUNCATE and uses reversible superseded update", () => {
+    const sql = readFileSync(
+      path.resolve(
+        process.cwd(),
+        "prisma/migrations/20261208110500_dedup_shadow_login_credential_flow/migration.sql"
+      ),
+      "utf8"
+    );
+    expect(sql).not.toMatch(/\bDELETE\s+FROM\b/i);
+    expect(sql).not.toMatch(/\bTRUNCATE\b/i);
+    for (const marker of [
+      "SHADOW_API_SENSITIVE_FLOW",
+      "superseded_by_auth_transport_fact",
+      '"supersededByFactId"',
+      "ARRAY['password', 'jwt']::text[]",
+      "CLEARTEXT_PASSWORD_TRANSPORT",
+      "WEAK_PASSWORD_LOGIN",
+      "status IN ('open', 'reopened', 'observing')",
     ]) {
       expect(sql).toContain(marker);
     }
