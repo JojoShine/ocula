@@ -75,39 +75,61 @@ type IngestFinding struct {
 
 // MaskedRequest aligns 1:1 with web/src/lib/protocol.ts MaskedRequestSchema.
 type MaskedRequest struct {
-	QueryKeys   []string `json:"queryKeys"`
-	HeaderKeys  []string `json:"headerKeys"`
-	MaskedQuery string   `json:"maskedQuery"`
-	ContentType string   `json:"contentType"`
+	QueryKeys   []string            `json:"queryKeys"`
+	HeaderKeys  []string            `json:"headerKeys"`
+	MaskedQuery string              `json:"maskedQuery"`
+	ContentType string              `json:"contentType"`
+	BodyPreview *RequestBodyPreview `json:"bodyPreview,omitempty"`
 }
 
-// EphemeralRaw holds optional short-lived raw plaintext snippets for console-side
-// memory-only inspection when a request hits at least one sensitive finding.
+type RequestBodyPreview struct {
+	Kind  string `json:"kind"`
+	Shape string `json:"shape,omitempty"`
+}
+
+// EphemeralRaw holds raw HTTP request/response data for console-side
+// encrypted snapshot storage and full packet inspection when a request hits
+// at least one sensitive finding or security signal.
 type EphemeralRaw struct {
-	RequestSnippet  string `json:"requestSnippet,omitempty"`
-	ResponseSnippet string `json:"responseSnippet,omitempty"`
+	RequestLine     string            `json:"requestLine,omitempty"`
+	RequestHeaders  map[string]string `json:"requestHeaders,omitempty"`
+	QueryString     string            `json:"queryString,omitempty"`
+	RequestBody     string            `json:"requestBody,omitempty"`
+	ResponseStatus  int               `json:"responseStatus,omitempty"`
+	ResponseHeaders map[string]string `json:"responseHeaders,omitempty"`
+	ResponseBody    string            `json:"responseBody,omitempty"`
+	RequestSnippet  string            `json:"requestSnippet,omitempty"`
+	ResponseSnippet string            `json:"responseSnippet,omitempty"`
+	Truncated       bool              `json:"truncated,omitempty"`
+}
+
+// PlaintextHTTP identifies a hop reassembled from unencrypted HTTP packets.
+type PlaintextHTTP struct {
+	Scope           string `json:"scope"`
+	DestinationPort uint16 `json:"destinationPort"`
 }
 
 // IngestEvent aligns 1:1 with web/src/lib/protocol.ts IngestEventSchema.
 type IngestEvent struct {
-	OccurredAt            string          `json:"occurredAt"`
-	Host                  string          `json:"host"`
-	Method                string          `json:"method"`
-	RawPath               string          `json:"rawPath"`
-	NormalizedPath        string          `json:"normalizedPath"`
-	StatusCode            int             `json:"statusCode"`
-	AuthType              string          `json:"authType"`
-	SourceIP              string          `json:"sourceIp"`
-	ActorHash             string          `json:"actorHash"`
-	ResponseBytes         int             `json:"responseBytes"`
-	IDTokenSample         *string         `json:"idTokenSample,omitempty"`
+	OccurredAt            string           `json:"occurredAt"`
+	Host                  string           `json:"host"`
+	Method                string           `json:"method"`
+	RawPath               string           `json:"rawPath"`
+	NormalizedPath        string           `json:"normalizedPath"`
+	StatusCode            int              `json:"statusCode"`
+	AuthType              string           `json:"authType"`
+	SourceIP              string           `json:"sourceIp"`
+	ActorHash             string           `json:"actorHash"`
+	ResponseBytes         int              `json:"responseBytes"`
+	IDTokenSample         *string          `json:"idTokenSample,omitempty"`
 	Findings              []IngestFinding  `json:"findings"`
 	SecuritySignals       []SecuritySignal `json:"securitySignals,omitempty"`
 	MaskedRequest         MaskedRequest    `json:"maskedRequest"`
-	MaskedResponseSnippet string          `json:"maskedResponseSnippet"`
-	EphemeralRaw          *EphemeralRaw   `json:"ephemeralRaw,omitempty"`
-	RequestKeys           []string        `json:"requestKeys"`
-	ResponseKeys          []string        `json:"responseKeys"`
+	MaskedResponseSnippet string           `json:"maskedResponseSnippet"`
+	EphemeralRaw          *EphemeralRaw    `json:"ephemeralRaw,omitempty"`
+	PlaintextHTTP         *PlaintextHTTP   `json:"plaintextHttp,omitempty"`
+	RequestKeys           []string         `json:"requestKeys"`
+	ResponseKeys          []string         `json:"responseKeys"`
 }
 
 // IngestBatchRequest aligns 1:1 with web/src/lib/protocol.ts IngestBatchRequestSchema.

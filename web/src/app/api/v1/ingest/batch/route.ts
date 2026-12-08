@@ -73,6 +73,9 @@ export async function POST(req: Request) {
 
   const summary = await ingestEvents(parsed.data.events, {
     agentId: auth.agent.id,
+    ...(auth.agent.mode === "sniff" && (!parsed.data.mode || parsed.data.mode === "sniff")
+      ? { sniffTraffic: true }
+      : {}),
   });
 
   await prisma.agentNode.update({

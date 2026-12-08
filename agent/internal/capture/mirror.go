@@ -64,10 +64,16 @@ func NewMirrorHandler(cfg MirrorConfig, sink EventSink) http.Handler {
 
 func handleNginxMirror(w http.ResponseWriter, r *http.Request, maxBytes int, salt string, includeEphemeralRaw bool, sink EventSink) {
 	var bodyBytes []byte
+	var truncated bool
 	if r.Body != nil && r.Body != http.NoBody && IsInspectableContentType(r.Header.Get("Content-Type")) {
 		data, err := io.ReadAll(io.LimitReader(r.Body, int64(maxBytes)+1))
-		if err == nil && len(data) <= maxBytes {
-			bodyBytes = data
+		if err == nil {
+			if len(data) <= maxBytes {
+				bodyBytes = data
+			} else {
+				bodyBytes = data[:maxBytes]
+				truncated = true
+			}
 		}
 		_ = r.Body.Close()
 	}
@@ -104,7 +110,7 @@ func handleNginxMirror(w http.ResponseWriter, r *http.Request, maxBytes int, sal
 		return
 	}
 	go func() {
-		reqText := decodeBodyIfGzip(bodyBytes, headers.Get("Content-Encoding"))
+		reqText, gzipTrunc := decodeBodyIfGzipWithTrunc(bodyBytes, headers.Get("Content-Encoding"))
 		ev := detector.BuildEvent(detector.HTTPExchange{
 			OccurredAt:          now,
 			Host:                host,
@@ -117,6 +123,7 @@ func handleNginxMirror(w http.ResponseWriter, r *http.Request, maxBytes int, sal
 			SourceIP:            sourceIP,
 			Salt:                salt,
 			IncludeEphemeralRaw: includeEphemeralRaw,
+			Truncated:           truncated || gzipTrunc,
 		})
 		sink.Enqueue(ev)
 	}()
@@ -146,7 +153,7 @@ func handleHTTPPair(w http.ResponseWriter, r *http.Request, maxBytes int, salt s
 
 	accepted := 0
 	for _, p := range pairs {
-		ev := pairToEvent(p, r, salt, includeEphemeralRaw)
+		ev := pairToEventWithLimit(p, r, maxBytes, salt, includeEphemeralRaw)
 		if sink != nil {
 			sink.Enqueue(ev)
 		}
@@ -185,6 +192,10 @@ func decodeHTTPPairs(raw []byte) ([]HTTPPairPayload, error) {
 }
 
 func pairToEvent(p HTTPPairPayload, r *http.Request, salt string, includeEphemeralRaw bool) protocol.IngestEvent {
+	return pairToEventWithLimit(p, r, MaxInspectBytes, salt, includeEphemeralRaw)
+}
+
+func pairToEventWithLimit(p HTTPPairPayload, r *http.Request, maxBytes int, salt string, includeEphemeralRaw bool) protocol.IngestEvent {
 	occurred := time.Now().UTC()
 	ts := firstNonEmpty(p.OccurredAt, p.Timestamp)
 	if ts != "" {
@@ -244,6 +255,20 @@ func pairToEvent(p HTTPPairPayload, r *http.Request, salt string, includeEphemer
 		sourceIP = extractClientIP(r)
 	}
 
+	reqBody := firstNonEmpty(p.RequestBody, p.ReqBody)
+	resBody := firstNonEmpty(p.ResponseBody, p.ResBody)
+	truncated := false
+	if maxBytes > 0 {
+		if len(reqBody) > maxBytes {
+			reqBody = reqBody[:maxBytes]
+			truncated = true
+		}
+		if len(resBody) > maxBytes {
+			resBody = resBody[:maxBytes]
+			truncated = true
+		}
+	}
+
 	return detector.BuildEvent(detector.HTTPExchange{
 		OccurredAt:          occurred,
 		Host:                host,
@@ -251,14 +276,15 @@ func pairToEvent(p HTTPPairPayload, r *http.Request, salt string, includeEphemer
 		RawPath:             firstNonEmpty(rawPath, "/"),
 		RawQuery:            rawQuery,
 		RequestHeaders:      reqHeaders,
-		RequestBody:         firstNonEmpty(p.RequestBody, p.ReqBody),
+		RequestBody:         reqBody,
 		StatusCode:          statusCode,
 		ResponseHeaders:     resHeaders,
-		ResponseBody:        firstNonEmpty(p.ResponseBody, p.ResBody),
+		ResponseBody:        resBody,
 		ResponseBytes:       p.ResponseBytes,
 		SourceIP:            sourceIP,
 		Salt:                salt,
 		IncludeEphemeralRaw: includeEphemeralRaw,
+		Truncated:           truncated,
 	})
 }
 

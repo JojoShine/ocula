@@ -250,13 +250,109 @@ func TestAllSensitiveTypesDetectionAndZeroPlaintextRedline(t *testing.T) {
 	}
 }
 
+func TestCredentialEvidenceIncludesFullRawPacketWithoutRedaction(t *testing.T) {
+	const (
+		authHeader = "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhZG1pbiJ9.FullRawTokenSig1234"
+		cookieVal  = "sid=raw_session_xyz; theme=dark"
+		credential = "Fixture-Only!LongPassword"
+		setCookie  = "session_id=srv_token_9988; HttpOnly; Path=/"
+		reqBody    = `{"username":"admin","password":"` + credential + `"}`
+		respBody   = `{"code":0,"token":"raw_access_token_777","user":{"email":"admin@example.com"}}`
+	)
+	ev := BuildEvent(HTTPExchange{
+		Host:     "console.example.test",
+		Method:   "POST",
+		RawPath:  "/api/user/auth",
+		RawQuery: "redirect=%2Fdashboard",
+		RequestHeaders: http.Header{
+			"Host":          {"console.example.test"},
+			"Authorization": {authHeader},
+			"Cookie":        {cookieVal},
+			"Content-Type":  {"application/json"},
+			"X-Trace-Id":    {"trace-001"},
+		},
+		RequestBody: reqBody,
+		StatusCode:  200,
+		ResponseHeaders: http.Header{
+			"Content-Type": {"application/json"},
+			"Set-Cookie":   {setCookie},
+			"Server":       {"openresty"},
+		},
+		ResponseBody:        respBody,
+		IncludeEphemeralRaw: true,
+	})
+	if len(ev.Findings) == 0 || ev.Findings[0].DataType != protocol.DataTypePassword || strings.Contains(ev.Findings[0].MaskedSample, credential) {
+		t.Fatalf("expected password detection in masked metadata, got %+v", ev.Findings)
+	}
+	raw := ev.EphemeralRaw
+	if raw == nil {
+		t.Fatal("expected login/auth endpoint to preserve full EphemeralRaw without suppression")
+	}
+	if raw.RequestLine != "POST /api/user/auth?redirect=%2Fdashboard HTTP/1.1" {
+		t.Fatalf("unexpected RequestLine: %q", raw.RequestLine)
+	}
+	if raw.QueryString != "redirect=%2Fdashboard" {
+		t.Fatalf("unexpected QueryString: %q", raw.QueryString)
+	}
+	if raw.RequestHeaders["Authorization"] != authHeader || raw.RequestHeaders["Cookie"] != cookieVal || raw.RequestHeaders["X-Trace-Id"] != "trace-001" || raw.RequestHeaders["Host"] != "console.example.test" {
+		t.Fatalf("expected all request headers preserved verbatim, got %+v", raw.RequestHeaders)
+	}
+	if raw.RequestBody != reqBody {
+		t.Fatalf("expected verbatim RequestBody, got %q", raw.RequestBody)
+	}
+	if raw.ResponseStatus != 200 || raw.ResponseHeaders["Set-Cookie"] != setCookie || raw.ResponseHeaders["Server"] != "openresty" {
+		t.Fatalf("expected verbatim response status/headers, got status=%d headers=%+v", raw.ResponseStatus, raw.ResponseHeaders)
+	}
+	if raw.ResponseBody != respBody {
+		t.Fatalf("expected verbatim ResponseBody, got %q", raw.ResponseBody)
+	}
+	if !strings.Contains(raw.RequestSnippet, "POST /api/user/auth?redirect=%2Fdashboard HTTP/1.1\r\n") ||
+		!strings.Contains(raw.RequestSnippet, "Authorization: "+authHeader+"\r\n") ||
+		!strings.Contains(raw.RequestSnippet, "Cookie: "+cookieVal+"\r\n") ||
+		!strings.HasSuffix(raw.RequestSnippet, "\r\n\r\n"+reqBody) {
+		t.Fatalf("unexpected raw RequestSnippet:\n%s", raw.RequestSnippet)
+	}
+	if !strings.HasPrefix(raw.ResponseSnippet, "HTTP/1.1 200 OK\r\n") ||
+		!strings.Contains(raw.ResponseSnippet, "Set-Cookie: "+setCookie+"\r\n") ||
+		!strings.HasSuffix(raw.ResponseSnippet, "\r\n\r\n"+respBody) {
+		t.Fatalf("unexpected raw ResponseSnippet:\n%s", raw.ResponseSnippet)
+	}
+	if raw.Truncated {
+		t.Fatal("expected Truncated == false for normal-sized login packet")
+	}
+}
+
+func TestRequestPacketPreviewContainsOnlyStructure(t *testing.T) {
+	event := BuildEvent(HTTPExchange{
+		Host: "fixture.example", Method: "POST", RawPath: "/api/auth/login",
+		RequestHeaders: http.Header{"Content-Type": {"application/json"}, "Cookie": {"fixture-cookie"}},
+		RequestBody:    `{"username":"fixture-user","password":"fixture-password","fixture-key":[{"token":"fixture-token"}]}`,
+		StatusCode:     200, IncludeEphemeralRaw: true,
+	})
+	preview := event.MaskedRequest.BodyPreview
+	if preview == nil || preview.Kind != "json" || !strings.Contains(preview.Shape, `"password":"[已遮蔽]"`) {
+		t.Fatalf("expected readable and redacted request body, got %+v", preview)
+	}
+	if strings.Contains(preview.Shape, "fixture-") {
+		t.Fatal("credentials must not be present in the masked request preview")
+	}
+	if event.EphemeralRaw == nil || !strings.Contains(event.EphemeralRaw.RequestBody, "fixture-password") || event.EphemeralRaw.RequestHeaders["Cookie"] != "fixture-cookie" {
+		t.Fatalf("expected full unredacted EphemeralRaw alongside redacted BodyPreview, got %+v", event.EphemeralRaw)
+	}
+	form := buildRequestBodyPreview("username=fixture-user&password=fixture-password", "application/x-www-form-urlencoded")
+	if form.Kind != "form" || !strings.Contains(form.Shape, `"password":"[已遮蔽]"`) || strings.Contains(form.Shape, "fixture-") {
+		t.Fatal("expected only redacted form structure")
+	}
+	if raw := buildRequestBodyPreview("fixture-free-text", "text/plain"); raw.Kind != "omitted" || raw.Shape != "" {
+		t.Fatal("unstructured text must be omitted from the preview")
+	}
+}
+
 func TestEphemeralRawToggleAndTruncation(t *testing.T) {
 	phone := "13800138000"
 	idCard := "110105199001010010"
-	password := "SuperSecretPass!2026"
-
-	bigReqBody := `{"password":"` + password + `","pad":"` + strings.Repeat("A", 5000) + `"}`
-	bigRespBody := `{"mobile":"` + phone + `","idCard":"` + idCard + `","blob":"` + strings.Repeat("B", 10000) + `"}`
+	bigReqBody := `{"mobile":"` + phone + `","pad":"` + strings.Repeat("A", MaxEphemeralFieldBytes+2048) + `"}`
+	bigRespBody := `{"mobile":"` + phone + `","idCard":"` + idCard + `","blob":"` + strings.Repeat("B", MaxEphemeralFieldBytes+4096) + `"}`
 
 	baseExchange := HTTPExchange{
 		OccurredAt: time.Date(2026, 12, 6, 8, 0, 0, 0, time.UTC),
@@ -265,10 +361,14 @@ func TestEphemeralRawToggleAndTruncation(t *testing.T) {
 		RawPath:    "/api/v1/customers/export",
 		RawQuery:   "mobile=" + phone,
 		RequestHeaders: http.Header{
+			"Content-Type":  {"application/json"},
+			"Authorization": {"Bearer raw-token-abc"},
+		},
+		RequestBody: bigReqBody,
+		StatusCode:  200,
+		ResponseHeaders: http.Header{
 			"Content-Type": {"application/json"},
 		},
-		RequestBody:  bigReqBody,
-		StatusCode:   200,
 		ResponseBody: bigRespBody,
 		SourceIP:     "10.0.0.8",
 	}
@@ -300,7 +400,7 @@ func TestEphemeralRawToggleAndTruncation(t *testing.T) {
 		t.Fatalf("expected EphemeralRaw == nil when findings is empty, got %+v", cleanEv.EphemeralRaw)
 	}
 
-	// 3. IncludeEphemeralRaw == true with findings -> populated & truncated, while Masked* stays zero-plaintext.
+	// 3. IncludeEphemeralRaw == true with >128KB bodies -> retains first 128KB and sets Truncated == true.
 	onExchange := baseExchange
 	onExchange.IncludeEphemeralRaw = true
 	onEv := BuildEvent(onExchange)
@@ -311,31 +411,32 @@ func TestEphemeralRawToggleAndTruncation(t *testing.T) {
 	if onEv.EphemeralRaw == nil {
 		t.Fatal("expected EphemeralRaw to be populated when IncludeEphemeralRaw is true and findings exist")
 	}
-	if got := utf8.RuneCountInString(onEv.EphemeralRaw.RequestSnippet); got == 0 || got > MaxEphemeralRequestSnippet {
-		t.Fatalf("RequestSnippet length out of range: got %d, want 1..%d", got, MaxEphemeralRequestSnippet)
+	if !onEv.EphemeralRaw.Truncated {
+		t.Fatal("expected Truncated == true for >128KB request/response bodies")
 	}
-	if got := utf8.RuneCountInString(onEv.EphemeralRaw.ResponseSnippet); got == 0 || got > MaxEphemeralResponseSnippet {
-		t.Fatalf("ResponseSnippet length out of range: got %d, want 1..%d", got, MaxEphemeralResponseSnippet)
+	if len(onEv.EphemeralRaw.RequestBody) != MaxEphemeralFieldBytes {
+		t.Fatalf("RequestBody len = %d, want %d", len(onEv.EphemeralRaw.RequestBody), MaxEphemeralFieldBytes)
 	}
-
-	var parsedReq struct {
-		Method      string `json:"method"`
-		RawPath     string `json:"rawPath"`
-		Query       string `json:"query"`
-		ContentType string `json:"contentType"`
-		Body        string `json:"body"`
+	if len(onEv.EphemeralRaw.ResponseBody) != MaxEphemeralFieldBytes {
+		t.Fatalf("ResponseBody len = %d, want %d", len(onEv.EphemeralRaw.ResponseBody), MaxEphemeralFieldBytes)
 	}
-	if err := json.Unmarshal([]byte(onEv.EphemeralRaw.RequestSnippet), &parsedReq); err != nil {
-		t.Fatalf("expected RequestSnippet to be valid structured JSON: %v\nraw: %s", err, onEv.EphemeralRaw.RequestSnippet)
+	if got := len(onEv.EphemeralRaw.RequestSnippet); got == 0 || got > MaxEphemeralRequestSnippet || !utf8.ValidString(onEv.EphemeralRaw.RequestSnippet) {
+		t.Fatalf("RequestSnippet invalid or out of range: len=%d", got)
 	}
-	if parsedReq.Method != "POST" || parsedReq.RawPath != "/api/v1/customers/export" || parsedReq.Query != "mobile="+phone || parsedReq.ContentType != "application/json" {
-		t.Fatalf("unexpected structured RequestSnippet fields: %+v", parsedReq)
+	if got := len(onEv.EphemeralRaw.ResponseSnippet); got == 0 || got > MaxEphemeralResponseSnippet || !utf8.ValidString(onEv.EphemeralRaw.ResponseSnippet) {
+		t.Fatalf("ResponseSnippet invalid or out of range: len=%d", got)
 	}
-	if !strings.Contains(parsedReq.Body, password) {
-		t.Errorf("expected RequestSnippet.body to contain raw request snippet, got %q", parsedReq.Body)
+	if !strings.HasPrefix(onEv.EphemeralRaw.RequestSnippet, "POST /api/v1/customers/export?mobile="+phone+" HTTP/1.1\r\n") {
+		t.Errorf("unexpected RequestSnippet prefix: %q", onEv.EphemeralRaw.RequestSnippet[:80])
 	}
-	if !strings.Contains(onEv.EphemeralRaw.ResponseSnippet, phone) || !strings.Contains(onEv.EphemeralRaw.ResponseSnippet, idCard) {
-		t.Errorf("expected ResponseSnippet to contain raw response snippet, got %q", onEv.EphemeralRaw.ResponseSnippet)
+	if !strings.Contains(onEv.EphemeralRaw.RequestBody, phone) {
+		t.Errorf("expected RequestBody prefix to contain raw phone")
+	}
+	if !strings.Contains(onEv.EphemeralRaw.ResponseBody, phone) || !strings.Contains(onEv.EphemeralRaw.ResponseBody, idCard) {
+		t.Errorf("expected ResponseBody prefix to contain raw phone and idCard")
+	}
+	if !strings.HasPrefix(onEv.EphemeralRaw.ResponseSnippet, "HTTP/1.1 200 OK\r\n") {
+		t.Errorf("unexpected ResponseSnippet prefix: %q", onEv.EphemeralRaw.ResponseSnippet[:40])
 	}
 
 	// Assert MaskedRequest, MaskedResponseSnippet, and Findings[].MaskedSample remain 100% zero-plaintext.
@@ -354,7 +455,7 @@ func TestEphemeralRawToggleAndTruncation(t *testing.T) {
 		t.Fatal(err)
 	}
 	maskedAuditStr := string(maskedAuditPayload)
-	for _, secret := range []string{phone, idCard, password} {
+	for _, secret := range []string{phone, idCard} {
 		if strings.Contains(maskedAuditStr, secret) {
 			t.Errorf("CRITICAL REDLINE VIOLATION: Masked* fields leaked plaintext %q\nJSON: %s", secret, maskedAuditStr)
 		}

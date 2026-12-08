@@ -304,13 +304,14 @@ describe("Ocula V1.1 Web Security Rules & Signals", () => {
     windowStore = new SlidingWindowStore();
   });
 
-  it("exposes 26 built-in risk rules (8 original + 11 websec + 7 active scan) and valid protocol schemas", () => {
-    expect(BUILTIN_RISK_RULES).toHaveLength(26);
+  it("exposes 27 built-in risk rules and valid protocol schemas", () => {
+    expect(BUILTIN_RISK_RULES).toHaveLength(27);
     expect(WEAK_PASSWORD_SET.size).toBeGreaterThanOrEqual(100);
 
     const expectedNewCodes = [
       "WEAK_PASSWORD_LOGIN",
       "CLEARTEXT_BASIC_AUTH",
+      "CLEARTEXT_PASSWORD_TRANSPORT",
       "LOGIN_BRUTE_FORCE_BURST",
       "XSS_ATTACK_DETECTED",
       "XSS_REFLECTED_CONFIRMED",

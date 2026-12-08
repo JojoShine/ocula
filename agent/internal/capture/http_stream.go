@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,7 +21,7 @@ import (
 )
 
 const (
-	DefaultMaxStreamBufBytes = 256 * 1024 // 256KB per direction
+	DefaultMaxStreamBufBytes = 512 * 1024 // 512KB per direction
 	DefaultMaxTrackedFlows   = 512
 	DefaultFlowIdleTimeout   = 15 * time.Second
 	DefaultCleanupInterval   = 15 * time.Second
@@ -94,6 +95,7 @@ type parsedHTTPReq struct {
 	rawQuery   string
 	headers    http.Header
 	body       string
+	truncated  bool
 	sourceIP   string
 }
 
@@ -272,11 +274,14 @@ func (r *HTTPStreamReassembler) ProcessPacket(raw []byte) {
 		ds.seen[seg] = struct{}{}
 
 		if len(ds.buf)+len(payload) > r.cfg.MaxBufBytes {
+			remain := r.cfg.MaxBufBytes - len(ds.buf)
+			if remain > 0 {
+				ds.buf = append(ds.buf, payload[:remain]...)
+			}
 			ds.overflow = true
-			ds.buf = nil
-			return
+		} else {
+			ds.buf = append(ds.buf, payload...)
 		}
-		ds.buf = append(ds.buf, payload...)
 	}
 
 	if flags&0x01 != 0 { // FIN
@@ -331,9 +336,9 @@ func (r *HTTPStreamReassembler) tryParseFlowLocked(flow *tcpFlow, now time.Time)
 		clientEP, serverEP = flow.key.b, flow.key.a
 	}
 
-	// Parse all complete HTTP requests from client->server stream.
+	// Parse all complete HTTP requests from client->server stream (or prefix on overflow).
 	for len(flow.dirs[cDir].buf) > 0 {
-		req, consumed, complete := tryParseHTTPRequest(flow.dirs[cDir].buf, clientEP, serverEP, now)
+		req, consumed, complete := tryParseHTTPRequest(flow.dirs[cDir].buf, clientEP, serverEP, now, flow.dirs[cDir].overflow)
 		if !complete {
 			break
 		}
@@ -343,11 +348,11 @@ func (r *HTTPStreamReassembler) tryParseFlowLocked(flow *tcpFlow, now time.Time)
 		}
 	}
 
-	// Parse all complete HTTP responses from server->client stream and pair FIFO.
+	// Parse all complete HTTP responses from server->client stream (or prefix on overflow) and pair FIFO.
 	for len(flow.dirs[sDir].buf) > 0 && len(flow.pendingReqs) > 0 {
 		headReq := flow.pendingReqs[0]
-		statusCode, resHeaders, resBody, resBytes, consumed, complete := tryParseHTTPResponse(
-			flow.dirs[sDir].buf, headReq.method, flow.dirs[sDir].fin,
+		statusCode, resHeaders, resBody, resBytes, consumed, resTruncated, complete := tryParseHTTPResponse(
+			flow.dirs[sDir].buf, headReq.method, flow.dirs[sDir].fin, flow.dirs[sDir].overflow,
 		)
 		if !complete {
 			break
@@ -359,9 +364,9 @@ func (r *HTTPStreamReassembler) tryParseFlowLocked(flow *tcpFlow, now time.Time)
 			continue
 		}
 
-		// Match the request authority as well as the attributed host.
-		// A forwarded host on its own must not enable raw evidence.
-		includeRaw := r.cfg.IncludeEphemeralRaw && (r.cfg.RawEvidenceHost == "" ||
+		// When RawEvidenceHost is empty, report full EphemeralRaw for all domains.
+		// Otherwise match both request authority and attributed host.
+		includeRaw := r.cfg.IncludeEphemeralRaw && (strings.TrimSpace(r.cfg.RawEvidenceHost) == "" ||
 			(matchesRawEvidenceHost(headReq.authority, r.cfg.RawEvidenceHost) &&
 				matchesRawEvidenceHost(headReq.host, r.cfg.RawEvidenceHost)))
 		ev := detector.BuildEvent(detector.HTTPExchange{
@@ -379,7 +384,17 @@ func (r *HTTPStreamReassembler) tryParseFlowLocked(flow *tcpFlow, now time.Time)
 			SourceIP:            headReq.sourceIP,
 			Salt:                r.cfg.Salt,
 			IncludeEphemeralRaw: includeRaw,
+			Truncated:           headReq.truncated || resTruncated,
 		})
+		if slices.ContainsFunc(ev.Findings, func(f protocol.IngestFinding) bool {
+			return f.Direction == protocol.DirectionRequestBody && f.DataType == protocol.DataTypePassword
+		}) {
+			scope := "non_loopback"
+			if clientEP.ip[0] == 127 && serverEP.ip[0] == 127 {
+				scope = "loopback"
+			}
+			ev.PlaintextHTTP = &protocol.PlaintextHTTP{Scope: scope, DestinationPort: serverEP.port}
+		}
 		if r.cfg.OnEvent != nil {
 			r.cfg.OnEvent(ev)
 		}
@@ -418,7 +433,7 @@ func matchesRawEvidenceHost(value, allowed string) bool {
 	return host != "" && strings.EqualFold(strings.TrimSuffix(host, "."), strings.TrimSuffix(strings.TrimSpace(allowed), "."))
 }
 
-func tryParseHTTPRequest(buf []byte, clientEP, serverEP tcpEndpoint, now time.Time) (*parsedHTTPReq, int, bool) {
+func tryParseHTTPRequest(buf []byte, clientEP, serverEP tcpEndpoint, now time.Time, overflow bool) (*parsedHTTPReq, int, bool) {
 	if !startsWithHTTPMethod(buf) {
 		return nil, 0, false
 	}
@@ -433,13 +448,23 @@ func tryParseHTTPRequest(buf []byte, clientEP, serverEP tcpEndpoint, now time.Ti
 	}
 	rawBody, err := io.ReadAll(req.Body)
 	_ = req.Body.Close()
+	truncated := false
 	if err != nil {
-		return nil, 0, false
+		if !overflow {
+			return nil, 0, false
+		}
+		truncated = true
 	}
 	if req.ContentLength > 0 && int64(len(rawBody)) < req.ContentLength {
-		return nil, 0, false
+		if !overflow {
+			return nil, 0, false
+		}
+		truncated = true
 	}
 	consumed := len(buf) - reader.Len() - br.Buffered()
+	if truncated {
+		consumed = len(buf)
+	}
 	if consumed <= 0 {
 		return nil, 0, false
 	}
@@ -463,7 +488,9 @@ func tryParseHTTPRequest(buf []byte, clientEP, serverEP tcpEndpoint, now time.Ti
 
 	var bodyText string
 	if IsInspectableContentType(req.Header.Get("Content-Type")) {
-		bodyText = decodeBodyIfGzip(rawBody, req.Header.Get("Content-Encoding"))
+		var gzipTrunc bool
+		bodyText, gzipTrunc = decodeBodyIfGzipWithTrunc(rawBody, req.Header.Get("Content-Encoding"))
+		truncated = truncated || gzipTrunc
 	}
 
 	return &parsedHTTPReq{
@@ -475,48 +502,68 @@ func tryParseHTTPRequest(buf []byte, clientEP, serverEP tcpEndpoint, now time.Ti
 		rawQuery:   req.URL.RawQuery,
 		headers:    req.Header,
 		body:       bodyText,
+		truncated:  truncated,
 		sourceIP:   sourceIP,
 	}, consumed, true
 }
 
-func tryParseHTTPResponse(buf []byte, reqMethod string, eof bool) (int, http.Header, string, int, int, bool) {
+func tryParseHTTPResponse(buf []byte, reqMethod string, eof bool, overflow bool) (int, http.Header, string, int, int, bool, bool) {
 	if !bytes.HasPrefix(buf, []byte("HTTP/1.")) {
-		return 0, nil, "", 0, 0, false
+		return 0, nil, "", 0, 0, false, false
 	}
 	if !bytes.Contains(buf, []byte("\r\n\r\n")) {
-		return 0, nil, "", 0, 0, false
+		return 0, nil, "", 0, 0, false, false
 	}
 	reader := bytes.NewReader(buf)
 	br := bufio.NewReader(reader)
 	resp, err := http.ReadResponse(br, &http.Request{Method: reqMethod})
 	if err != nil {
-		return 0, nil, "", 0, 0, false
+		return 0, nil, "", 0, 0, false, false
 	}
-	// Close-delimited response (no Content-Length and not chunked) requires TCP FIN.
+	// Close-delimited response (no Content-Length and not chunked) requires TCP FIN unless buffer overflowed.
 	noBody := reqMethod == http.MethodHead || (resp.StatusCode >= 100 && resp.StatusCode < 200) ||
 		resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotModified
+	truncated := false
 	if !noBody && resp.ContentLength < 0 && len(resp.TransferEncoding) == 0 && !eof {
-		_ = resp.Body.Close()
-		return 0, nil, "", 0, 0, false
+		if !overflow {
+			_ = resp.Body.Close()
+			return 0, nil, "", 0, 0, false, false
+		}
+		truncated = true
 	}
 	rawBody, err := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	if err != nil {
-		return 0, nil, "", 0, 0, false
+		if !overflow {
+			return 0, nil, "", 0, 0, false, false
+		}
+		truncated = true
 	}
 	if !noBody && resp.ContentLength > 0 && int64(len(rawBody)) < resp.ContentLength {
-		return 0, nil, "", 0, 0, false
+		if !overflow {
+			return 0, nil, "", 0, 0, false, false
+		}
+		truncated = true
 	}
 	consumed := len(buf) - reader.Len() - br.Buffered()
+	if truncated {
+		consumed = len(buf)
+	}
 	if consumed <= 0 {
-		return 0, nil, "", 0, 0, false
+		return 0, nil, "", 0, 0, false, false
 	}
 
 	var bodyText string
 	if IsInspectableContentType(resp.Header.Get("Content-Type")) {
-		bodyText = decodeBodyIfGzip(rawBody, resp.Header.Get("Content-Encoding"))
+		var gzipTrunc bool
+		bodyText, gzipTrunc = decodeBodyIfGzipWithTrunc(rawBody, resp.Header.Get("Content-Encoding"))
+		truncated = truncated || gzipTrunc
 	}
-	return resp.StatusCode, resp.Header, bodyText, len(rawBody), consumed, true
+	resBytes := len(rawBody)
+	if truncated && resp.ContentLength > int64(resBytes) {
+		resBytes = int(resp.ContentLength)
+	}
+	return resp.StatusCode, resp.Header, bodyText, resBytes, consumed, truncated, true
 }
 
 // parseL2IPv4TCP decodes Ethernet II (14B + optional 802.1Q VLAN) or Linux Cooked

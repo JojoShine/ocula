@@ -55,17 +55,31 @@ export const SecuritySignalSchema = z.object({
 });
 export type SecuritySignal = z.infer<typeof SecuritySignalSchema>;
 
+export const RequestBodyPreviewSchema = z.object({
+  kind: z.enum(["json", "form", "empty", "omitted"]),
+  shape: z.string().max(4096).optional(),
+});
+
 export const MaskedRequestSchema = z.object({
   queryKeys: z.array(z.string().max(128)).max(200).default([]),
   headerKeys: z.array(z.string().max(128)).max(200).default([]),
   maskedQuery: z.string().max(2048).default(""),
   contentType: z.string().max(256).default(""),
+  bodyPreview: RequestBodyPreviewSchema.optional(),
 });
 export type MaskedRequest = z.infer<typeof MaskedRequestSchema>;
 
 export const EphemeralRawSchema = z.object({
-  requestSnippet: z.string().max(12000).optional(),
-  responseSnippet: z.string().max(12000).optional(),
+  requestLine: z.string().max(8192).optional(),
+  requestHeaders: z.record(z.string().max(256), z.string().max(16384)).optional(),
+  queryString: z.string().max(16384).optional(),
+  requestBody: z.string().max(262144).optional(),
+  responseStatus: z.number().int().min(0).max(999).optional(),
+  responseHeaders: z.record(z.string().max(256), z.string().max(16384)).optional(),
+  responseBody: z.string().max(262144).optional(),
+  requestSnippet: z.string().max(262144).optional(),
+  responseSnippet: z.string().max(262144).optional(),
+  truncated: z.boolean().optional(),
 });
 export type EphemeralRaw = z.infer<typeof EphemeralRawSchema>;
 
@@ -108,6 +122,10 @@ export const IngestEventSchema = z.object({
   requestKeys: z.array(z.string().max(256)).max(500).default([]),
   responseKeys: z.array(z.string().max(256)).max(500).default([]),
   ephemeralRaw: EphemeralRawSchema.optional(),
+  plaintextHttp: z.object({
+    scope: z.enum(["loopback", "non_loopback"]),
+    destinationPort: z.number().int().min(1).max(65535),
+  }).optional(),
 });
 export type IngestEvent = z.infer<typeof IngestEventSchema>;
 

@@ -1,5 +1,6 @@
 import { PrismaClient, type Prisma } from "@prisma/client";
 import { BUILTIN_RULE_VERSION, parseLocalOverride } from "../src/lib/governance";
+import { CLEARTEXT_PASSWORD_RULE } from "../src/lib/credential-evidence";
 
 export { BUILTIN_RULE_VERSION };
 
@@ -219,6 +220,7 @@ export const BUILTIN_RISK_RULES: BuiltinRiskRuleSeed[] = [
     remediation:
       "弃用 HTTP Basic Auth，迁移至短生命周期 OAuth2 / JWT Bearer Token 或双向 TLS 认证，并强制全站 HTTPS 与 HSTS。",
   },
+  { ...CLEARTEXT_PASSWORD_RULE, cveId: null, enabled: true, isBuiltin: true, ruleConfigJson: {} },
   {
     code: "LOGIN_BRUTE_FORCE_BURST",
     name: "登录/认证接口高频爆破试探",

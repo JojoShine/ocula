@@ -8,8 +8,10 @@ const { mockPrisma, mockIngestEvents } = vi.hoisted(() => ({
       findUnique: vi.fn(),
       update: vi.fn(),
     },
-    riskFact: { count: vi.fn(), findMany: vi.fn() },
+    riskFact: { count: vi.fn(), findMany: vi.fn(), findUnique: vi.fn() },
     apiEndpoint: { findMany: vi.fn() },
+    factEvidence: { findFirst: vi.fn() },
+    evidenceVault: { findUnique: vi.fn(), findMany: vi.fn(), deleteMany: vi.fn() },
     sensitiveField: { findMany: vi.fn() },
     auditLog: {
       create: vi.fn(),
@@ -38,6 +40,12 @@ import { GET as overviewGet } from "../overview/route";
 import { GET as graphGet } from "../graph/route";
 import { GET as assetsGet } from "../assets/route";
 import { GET as factsGet } from "../facts/route";
+import { GET as factDetailGet } from "../facts/[id]/route";
+import {
+  POST as revealPost,
+  DELETE as revealDelete,
+} from "../facts/[id]/evidences/[evidenceId]/reveal/route";
+import { encryptRawPayload } from "@/lib/ephemeral-vault";
 import { GET as agentsGet } from "../agents/route";
 import { GET as installScriptGet } from "../agents/install.sh/route";
 import { GET as agentPackagesGet } from "../agents/packages/route";
@@ -55,6 +63,157 @@ describe("Ocula /api/v1 Route Handlers", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
+  });
+
+  it("reveals full login credential packets without 403 and supports shredding", async () => {
+    const session = createSessionToken(getAdminCredentials().username);
+    const rawPacket = {
+      requestLine: "POST /surveys/api/auth/login HTTP/1.1",
+      requestHeaders: {
+        Authorization: "Basic YWRtaW46U3VwZXJTZWNyZXQ=",
+        Cookie: "session=raw_cookie_123",
+      },
+      requestBody: JSON.stringify({ username: "admin", password: "PlainLoginPass!1" }),
+      responseStatus: 200,
+      responseHeaders: {
+        "Set-Cookie": "auth_sid=raw_resp_cookie; HttpOnly",
+      },
+      responseBody: JSON.stringify({ ok: true, token: "raw-jwt-token" }),
+    };
+    const blob = encryptRawPayload(rawPacket);
+
+    mockPrisma.factEvidence.findFirst.mockResolvedValue({
+      id: "e1",
+      factId: "f1",
+    });
+    mockPrisma.evidenceVault.findUnique.mockResolvedValue({
+      evidenceId: "e1",
+      iv: blob.iv,
+      authTag: blob.authTag,
+      ciphertext: blob.ciphertext,
+      expiresAt: null,
+    });
+    mockPrisma.evidenceVault.deleteMany.mockResolvedValue({ count: 1 });
+
+    const req = new Request("https://console.example.test/api/v1/facts/f1/evidences/e1/reveal", {
+      method: "POST",
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${session}` },
+    });
+    const result = await revealPost(req, { params: Promise.resolve({ id: "f1", evidenceId: "e1" }) });
+    expect(result.status).toBe(200);
+    expect(result.headers.get("cache-control")).toBe("no-store");
+    const json = await result.json();
+    expect(json.available).toBe(true);
+    expect(json.raw).toEqual(rawPacket);
+    expect(json.requestSnippet).toContain("POST /surveys/api/auth/login HTTP/1.1");
+    expect(json.requestSnippet).toContain("Authorization: Basic YWRtaW46U3VwZXJTZWNyZXQ=");
+    expect(json.requestSnippet).toContain("PlainLoginPass!1");
+    expect(json.responseSnippet).toContain("HTTP/1.1 200");
+    expect(json.responseSnippet).toContain("Set-Cookie: auth_sid=raw_resp_cookie; HttpOnly");
+
+    const delReq = new Request("https://console.example.test/api/v1/facts/f1/evidences/e1/reveal", {
+      method: "DELETE",
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${session}` },
+    });
+    const delRes = await revealDelete(delReq, { params: Promise.resolve({ id: "f1", evidenceId: "e1" }) });
+    expect(delRes.status).toBe(200);
+    await expect(delRes.json()).resolves.toEqual({ shredded: true, removed: true });
+  });
+
+  it("returns decrypted full rawPacket directly from GET /api/v1/facts/[id] with no-store and batch audit log", async () => {
+    const session = createSessionToken(getAdminCredentials().username);
+    const largeResponse = JSON.stringify({ data: "Z".repeat(20_000) });
+    const rawPacket = {
+      requestLine: "POST /api/auth/login HTTP/1.1",
+      requestHeaders: {
+        Authorization: "Bearer SecretBearerToken",
+        Cookie: "sid=cookie_value_raw",
+      },
+      requestBody: JSON.stringify({ password: "PlaintextPassword999" }),
+      responseStatus: 200,
+      responseHeaders: {
+        "Set-Cookie": "refresh=refresh_raw_token; HttpOnly",
+      },
+      responseBody: largeResponse,
+      truncated: false,
+    };
+    const blob = encryptRawPayload(rawPacket);
+
+    mockPrisma.riskFact.findUnique.mockResolvedValue({
+      id: "fact_raw_1",
+      status: "open",
+      excludedAt: null,
+      asset: { id: "asset_1", host: "www.counttech.cloud", inventoryExcluded: false },
+      endpoint: {
+        id: "ep_1",
+        method: "POST",
+        normalizedPath: "/api/auth/login",
+        sensitiveFields: [],
+      },
+      rule: { id: "rule_1", code: "UNAUTH_SENSITIVE_PLAINTEXT", name: "Test Rule" },
+      evidences: [
+        {
+          id: "ev_raw_1",
+          factId: "fact_raw_1",
+          occurredAt: new Date("2026-12-08T00:00:00.000Z"),
+          httpStatus: 200,
+          authType: "bearer",
+          matchedDataTypes: ["password"],
+          matchedPaths: ["$.password"],
+          matchedCount: 1,
+          maskedRequestJson: {},
+          maskedResponseSnippet: '{"data":"***"}',
+          agent: null,
+        },
+        {
+          id: "ev_no_raw",
+          factId: "fact_raw_1",
+          occurredAt: new Date("2026-12-07T00:00:00.000Z"),
+          httpStatus: 200,
+          authType: "bearer",
+          matchedDataTypes: ["password"],
+          matchedPaths: ["$.password"],
+          matchedCount: 1,
+          maskedRequestJson: {},
+          maskedResponseSnippet: null,
+          agent: null,
+        },
+      ],
+      _count: { evidences: 2 },
+    });
+    mockPrisma.evidenceVault.findMany.mockResolvedValue([
+      {
+        evidenceId: "ev_raw_1",
+        iv: blob.iv,
+        authTag: blob.authTag,
+        ciphertext: blob.ciphertext,
+        expiresAt: null,
+      },
+    ]);
+
+    const res = await factDetailGet(
+      new Request("https://console.example.test/api/v1/facts/fact_raw_1", {
+        headers: { cookie: `${SESSION_COOKIE_NAME}=${session}` },
+      }),
+      { params: Promise.resolve({ id: "fact_raw_1" }) }
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const body = await res.json();
+    expect(body.fact.evidences).toHaveLength(2);
+    expect(body.fact.evidences[0].hasEphemeralPlaintext).toBe(true);
+    expect(body.fact.evidences[0].rawStorageMode).toBe("database_encrypted");
+    expect(body.fact.evidences[0].rawPacket).toEqual(rawPacket);
+    expect(body.fact.evidences[0].rawPacket.responseBody.length).toBeGreaterThan(16_384);
+    expect(body.fact.evidences[1].hasEphemeralPlaintext).toBe(false);
+    expect(body.fact.evidences[1].rawPacket).toBeNull();
+
+    expect(mockPrisma.auditLog.create).toHaveBeenCalledTimes(1);
+    const auditCall = mockPrisma.auditLog.create.mock.calls[0][0];
+    expect(auditCall.data.action).toBe("evidence.view_raw_batch");
+    expect(JSON.stringify(auditCall)).not.toContain("PlaintextPassword999");
+    expect(JSON.stringify(auditCall)).not.toContain("SecretBearerToken");
   });
 
   it("filters the action queue while preserving historical and unfiltered queries", async () => {

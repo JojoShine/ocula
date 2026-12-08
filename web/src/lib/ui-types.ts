@@ -313,6 +313,19 @@ export interface FactLatestEvidenceDTO {
   maskedResponseSnippet: string | null;
 }
 
+export interface RawHttpPacketDTO {
+  requestLine?: string;
+  requestHeaders?: Record<string, string>;
+  queryString?: string;
+  requestBody?: string;
+  responseStatus?: number;
+  responseHeaders?: Record<string, string>;
+  responseBody?: string;
+  requestSnippet?: string;
+  responseSnippet?: string;
+  truncated?: boolean;
+}
+
 export interface FactEvidenceDTO {
   id: string;
   occurredAt: string;
@@ -329,6 +342,7 @@ export interface FactEvidenceDTO {
   ephemeralAvailable?: boolean;
   ephemeralExpiresAt?: string | null;
   rawStorageMode?: "database_encrypted" | "memory" | "none";
+  rawPacket?: RawHttpPacketDTO | null;
   agent?: {
     id: string;
     name: string;
@@ -337,15 +351,7 @@ export interface FactEvidenceDTO {
   } | null;
 }
 
-export interface RevealEvidenceRawPayload {
-  requestSnippet?: string;
-  responseSnippet?: string;
-  requestHeaders?: Record<string, string>;
-  queryString?: string;
-  requestBody?: string;
-  responseHeaders?: Record<string, string>;
-  responseBody?: string;
-}
+export type RevealEvidenceRawPayload = RawHttpPacketDTO;
 
 export type RevealEvidenceResponse =
   | {
@@ -500,6 +506,7 @@ export interface ScansListResponse {
   pagination?: PaginationMeta;
   nucleiAvailable: boolean;
   nucleiPath: string | null;
+  scannerRuntime?: { platform: string; arch: string };
   authorizedAssetsCount: number;
   authorizedAssets: ScanAuthorizedAssetDTO[];
 }

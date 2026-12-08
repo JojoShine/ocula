@@ -289,6 +289,40 @@ export function FactsTab({
     }
   }, []);
 
+  const handleEvidenceShredded = useCallback((evidenceId: string) => {
+    setDetail((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        evidences: prev.evidences.map((ev) =>
+          ev.id === evidenceId
+            ? {
+                ...ev,
+                hasEphemeralPlaintext: false,
+                ephemeralAvailable: false,
+                ephemeralExpiresAt: null,
+                rawStorageMode: "none",
+                rawPacket: null,
+              }
+            : ev
+        ),
+      };
+    });
+    const currentFactId = validDetailIdRef.current;
+    if (!currentFactId) return;
+    void apiFetch<{ fact: FactDetailDTO }>(
+      `/api/v1/facts/${encodeURIComponent(currentFactId)}`
+    )
+      .then((res) => {
+        if (validDetailIdRef.current === currentFactId) {
+          setDetail(res.fact);
+        }
+      })
+      .catch(() => {
+        // Optimistic update already reflected locally
+      });
+  }, []);
+
   useEffect(() => {
     const t = window.setTimeout(() => void loadFacts(), 180);
     return () => window.clearTimeout(t);
@@ -800,7 +834,7 @@ export function FactsTab({
                     <TermTooltip termKey="masked_evidence" />
                   </span>
                   <span className="inline-flex items-center text-slate-500 dark:text-slate-400">
-                    默认全量强脱敏 · 临时明文仅内存暂存不落库
+                    点击任一证据直接查看完整 HTTP 请求与响应报文（加密持久化，重启不丢失）
                     <TermTooltip termKey="ephemeral_plaintext" />
                   </span>
                 </div>
@@ -812,6 +846,9 @@ export function FactsTab({
                   <div className="divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-950/60">
                     {pagedEvidences.map((ev) => {
                       const isSelected = selectedEvidenceId === ev.id;
+                      const hop = (ev.maskedRequestJson as {
+                        plaintextHttp?: { scope: "loopback" | "non_loopback"; destinationPort: number; basis?: "verified_configuration" };
+                      } | null)?.plaintextHttp;
                       return (
                         <div
                           key={ev.id}
@@ -841,6 +878,11 @@ export function FactsTab({
                             <span className="shrink-0 text-slate-600 dark:text-slate-300">
                               {AUTH_TYPE_LABEL[ev.authType] ?? ev.authType}
                             </span>
+                            {hop && (
+                              <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+                                {hop.scope === "loopback" ? "本机回环" : "非回环"}明文 HTTP · 端口 {hop.destinationPort}{hop.basis === "verified_configuration" ? " · 历史命中与配置核验" : ""}
+                              </span>
+                            )}
                             {ev.sourceIp && (
                               <span className="shrink-0 font-mono text-[11px] text-slate-500 dark:text-slate-400">
                                 {ev.sourceIp}
@@ -864,10 +906,12 @@ export function FactsTab({
                                 命中 {ev.matchedCount} 条
                               </span>
                             </div>
-                            {ev.hasEphemeralPlaintext && (
-                              <span className="inline-flex shrink-0 items-center gap-1 rounded border border-amber-300/80 bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:border-amber-800/80 dark:bg-amber-950/50 dark:text-amber-300">
+                            {(Boolean(ev.rawPacket) ||
+                              ev.hasEphemeralPlaintext ||
+                              ev.ephemeralAvailable) && (
+                              <span className="inline-flex shrink-0 items-center gap-1 rounded border border-cyan-300 bg-cyan-50 px-1.5 py-0.5 text-[11px] font-medium text-cyan-800 dark:border-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300">
                                 <Eye className="h-3 w-3" />
-                                可查临时明文
+                                完整报文
                               </span>
                             )}
                           </div>
@@ -913,10 +957,13 @@ export function FactsTab({
       {detail && (
         <EvidenceDetailDrawer
           factId={detail.id}
+          requestMethod={detail.endpoint.method}
+          requestPath={detail.endpoint.normalizedPath}
           evidences={detail.evidences}
           selectedEvidenceId={selectedEvidenceId}
           onSelectEvidence={setSelectedEvidenceId}
           onClose={() => setSelectedEvidenceId(null)}
+          onEvidenceShredded={handleEvidenceShredded}
         />
       )}
     </div>

@@ -22,7 +22,7 @@ export interface AgentPackagesCardProps {
   token?: string;
 }
 
-type GuideMode = "sniff" | "proxy";
+type GuideMode = "sniff" | "proxy" | "mac_proxy";
 
 const PLACEHOLDER_TOKEN = "<你的采集器_TOKEN>";
 
@@ -182,10 +182,16 @@ export function AgentPackagesCard({ serverUrl, token }: AgentPackagesCardProps =
     "chmod +x ocula-agent-linux-amd64 && sudo mv ocula-agent-linux-amd64 /usr/local/bin/ocula-agent",
   ].join("\n");
 
-  const step1ProxyCmd = [
+  const step1MacProxyCmd = [
     "# 可选：校验文件完整性（Apple Silicon 示例，Intel 请替换为 darwin-amd64）",
     "shasum -a 256 ocula-agent-darwin-arm64",
-    "chmod +x ocula-agent-darwin-arm64 && sudo mv ocula-agent-darwin-arm64 /usr/local/bin/ocula-agent",
+    "chmod +x ocula-agent-darwin-arm64",
+  ].join("\n");
+
+  const step1ProxyCmd = [
+    "# ARM64 请将文件名中的 amd64 替换为 arm64",
+    "sha256sum ocula-agent-linux-amd64",
+    "sudo install -m 0755 ocula-agent-linux-amd64 /usr/local/bin/ocula-agent-proxy",
   ].join("\n");
 
   const step2SniffForegroundCmd = `sudo /usr/local/bin/ocula-agent --mode sniff --server '${safeServer}' --token '${safeToken}'`;
@@ -210,7 +216,8 @@ export function AgentPackagesCard({ serverUrl, token }: AgentPackagesCardProps =
     "sudo systemctl daemon-reload && sudo systemctl enable --now ocula-agent",
   ].join("\n");
 
-  const step2ProxyCmd = `/usr/local/bin/ocula-agent --mode proxy --listen 127.0.0.1:18080 --target http://127.0.0.1:8080 --server '${safeServer}' --token '${safeToken}'`;
+  const proxyBinary = guideMode === "mac_proxy" ? "./ocula-agent-darwin-arm64" : "/usr/local/bin/ocula-agent-proxy";
+  const step2ProxyCmd = `${proxyBinary} --mode proxy --listen 127.0.0.1:18080 --target http://127.0.0.1:8080 --server '${safeServer}' --token '${safeToken}'`;
 
   const step3StatusCmd = [
     "sudo systemctl status ocula-agent",
@@ -220,7 +227,7 @@ export function AgentPackagesCard({ serverUrl, token }: AgentPackagesCardProps =
   const step3UninstallCmd =
     "sudo systemctl disable --now ocula-agent && sudo rm -f /etc/systemd/system/ocula-agent.service /usr/local/bin/ocula-agent";
 
-  const step3ProxyUninstallCmd = "sudo rm -f /usr/local/bin/ocula-agent";
+  const step3ProxyUninstallCmd = guideMode === "mac_proxy" ? "rm -i ./ocula-agent-darwin-arm64" : "sudo rm -f /usr/local/bin/ocula-agent-proxy";
 
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
@@ -370,12 +377,21 @@ export function AgentPackagesCard({ serverUrl, token }: AgentPackagesCardProps =
                       : "text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
                   }`}
                 >
-                  跨平台代理模式 (macOS/测试)
+                  Linux 反向代理
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={guideMode === "mac_proxy"}
+                  onClick={() => setGuideMode("mac_proxy")}
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${guideMode === "mac_proxy" ? "bg-cyan-600 text-white shadow-sm hover:bg-cyan-500 dark:bg-cyan-600 dark:text-white" : "text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"}`}
+                >
+                  macOS 本地反向代理
                 </button>
               </div>
               <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
                 <Terminal className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
-                <span>{guideMode === "sniff" ? "无需改动业务或 Nginx 配置" : "无需 root 权限，适合本地联调"}</span>
+                <span>{guideMode === "sniff" ? "无需改动业务或 Nginx 配置" : guideMode === "proxy" ? "可和 Linux 旁路服务同机运行" : "前台启动，无需 root 权限"}</span>
               </span>
             </div>
 
@@ -387,21 +403,21 @@ export function AgentPackagesCard({ serverUrl, token }: AgentPackagesCardProps =
                     1
                   </span>
                   <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                    步骤 1：上传、校验并安装到系统路径
+                    {guideMode === "mac_proxy" ? "步骤 1：校验下载并添加执行权限" : "步骤 1：上传、校验并安装到系统路径"}
                   </h4>
                 </div>
                 <CommandBlock
                   label={
-                    guideMode === "sniff"
-                      ? "上传到 Linux 目标机后校验 SHA-256（可选）并安装到 /usr/local/bin"
-                      : "上传/下载到目标机器后校验 SHA-256（可选）并安装到 /usr/local/bin"
+                    guideMode === "mac_proxy"
+                      ? "校验 macOS 安装包并授权执行"
+                      : "校验 Linux 安装包并安装到 /usr/local/bin"
                   }
                   hint={
-                    guideMode === "sniff"
-                      ? "如目标服务器为 ARM64 架构，将命令中的 ocula-agent-linux-amd64 替换为 ocula-agent-linux-arm64。"
-                      : "如无 sudo / root 权限，也可保留在当前目录直接通过 ./ocula-agent-darwin-arm64 运行。"
+                    guideMode === "mac_proxy"
+                      ? "Apple Silicon 用 darwin-arm64。Intel Mac 请将各步骤中的 darwin-arm64 替换为 darwin-amd64。"
+                      : "ARM64 目标机请使用 ocula-agent-linux-arm64。"
                   }
-                  command={guideMode === "sniff" ? step1SniffCmd : step1ProxyCmd}
+                  command={guideMode === "sniff" ? step1SniffCmd : guideMode === "mac_proxy" ? step1MacProxyCmd : step1ProxyCmd}
                   copyKey={`guide-step1-${guideMode}`}
                   copiedKey={copiedKey}
                   onCopy={(k, t) => void handleCopy(k, t)}
@@ -417,7 +433,7 @@ export function AgentPackagesCard({ serverUrl, token }: AgentPackagesCardProps =
                   <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                     {guideMode === "sniff"
                       ? "步骤 2：前台试跑或注册为 systemd 后台常驻服务"
-                      : "步骤 2：以跨平台代理模式启动并转发流量"}
+                      : "步骤 2：启动反向代理并接入流量"}
                   </h4>
                 </div>
 
@@ -442,8 +458,8 @@ export function AgentPackagesCard({ serverUrl, token }: AgentPackagesCardProps =
                   </div>
                 ) : (
                   <CommandBlock
-                    label="跨平台代理模式启动命令（macOS / 无 root 权限 / 测试环境）"
-                    hint="将 --target 替换为实际后端地址，把测试或业务请求发往 http://127.0.0.1:18080 即可透明转发并上报流量。"
+                    label={guideMode === "mac_proxy" ? "macOS 前台启动" : "Linux 前台启动"}
+                    hint={guideMode === "proxy" ? "将 --target 改为实际后端地址，并将选定请求接入代理监听地址。需要常驻或同机安装两个服务时，可通过上方 SSH 部署。" : "将 --target 改为本地后端地址，并将待验证的请求接入代理监听地址。"}
                     command={step2ProxyCmd}
                     copyKey="guide-step2-proxy"
                     copiedKey={copiedKey}

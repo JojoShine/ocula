@@ -399,7 +399,13 @@ export function buildAgentConfigObject(params: ParsedInstallScriptParams): Recor
   return cfg;
 }
 
-export function renderSystemdUnit(mode: AgentMode): string {
+export function getSshAgentService(mode: AgentMode) {
+  const suffix = mode === "proxy" || mode === "mirror" ? `-${mode}` : "";
+  const name = `ocula-agent${suffix}`;
+  return { name, binary: `/usr/local/bin/${name}`, config: `/etc/ocula/agent${suffix}.json` };
+}
+
+export function renderSystemdUnit(mode: AgentMode, service = getSshAgentService(mode)): string {
   const capLines =
     mode === "sniff" || mode === "mirror"
       ? [
@@ -416,7 +422,7 @@ export function renderSystemdUnit(mode: AgentMode): string {
     "",
     "[Service]",
     "Type=simple",
-    "ExecStart=/usr/local/bin/ocula-agent --config /etc/ocula/agent.json",
+    `ExecStart=${service.binary} --config ${service.config}`,
     "Restart=always",
     "RestartSec=3",
     ...capLines,
@@ -430,6 +436,8 @@ export function renderSystemdUnit(mode: AgentMode): string {
 
 export function renderInstallScript(input: InstallScriptParams): string {
   const parsed = InstallScriptParamsSchema.parse(input);
+  const service = getSshAgentService(parsed.mode);
+  const unitFile = `/etc/systemd/system/${service.name}.service`;
   const configJson = JSON.stringify(buildAgentConfigObject(parsed), null, 2);
   const unitContent = renderSystemdUnit(parsed.mode);
 
@@ -458,6 +466,11 @@ case "$RAW_OS" in
     ;;
 esac
 
+if [ "$OS" = "darwin" ] && [ '${parsed.mode}' = 'sniff' ]; then
+  echo "[Ocula] 旁路抓包仅支持 Linux。macOS 请使用反向代理。" >&2
+  exit 1
+fi
+
 case "$RAW_ARCH" in
   x86_64|amd64)  ARCH="amd64" ;;
   aarch64|arm64) ARCH="arm64" ;;
@@ -473,29 +486,28 @@ trap 'rm -f "$TMP_BIN"' EXIT
 
 echo "[Ocula] 检测到平台: $OS/$ARCH，正在下载二进制..."
 curl -fsSL "$DOWNLOAD_URL" -o "$TMP_BIN"
-install -m 0755 "$TMP_BIN" /usr/local/bin/ocula-agent
+install -m 0755 "$TMP_BIN" ${service.binary}
 
 mkdir -p /etc/ocula
 chmod 0700 /etc/ocula
 umask 077
-cat <<'OCULA_CONFIG_EOF' > /etc/ocula/agent.json
+cat <<'OCULA_CONFIG_EOF' > ${service.config}
 ${configJson}
 OCULA_CONFIG_EOF
-chmod 0600 /etc/ocula/agent.json
+chmod 0600 ${service.config}
 
 if [ "$OS" = "linux" ] && command -v systemctl >/dev/null 2>&1; then
-  cat <<'OCULA_SERVICE_EOF' > /etc/systemd/system/ocula-agent.service
+  cat <<'OCULA_SERVICE_EOF' > ${unitFile}
 ${unitContent}OCULA_SERVICE_EOF
-  chmod 0644 /etc/systemd/system/ocula-agent.service
+  chmod 0644 ${unitFile}
   systemctl daemon-reload
-  systemctl enable --now ocula-agent
-  systemctl restart ocula-agent
-  STATUS="$(systemctl is-active ocula-agent || true)"
+  systemctl enable --now ${service.name}
+  systemctl restart ${service.name}
+  STATUS="$(systemctl is-active ${service.name} || true)"
   echo "[Ocula] systemd 服务状态: $STATUS"
   ${sniffNotice}
 else
-  echo "[Ocula] 二进制与配置已就绪，请运行: /usr/local/bin/ocula-agent --config /etc/ocula/agent.json"
-  ${sniffNotice}
+  echo "[Ocula] 二进制与配置已就绪，请运行: ${service.binary} --config ${service.config}"
 fi
 `;
 }
@@ -549,11 +561,18 @@ export const SshDeployParamsSchema = SshConnectionBaseSchema.extend({
   listen: SafeListenSchema.optional(),
   target: SafeHttpUrlSchema.optional(),
   distDir: z.string().optional(),
-}).superRefine(validateAuthCredentials);
+}).superRefine((data, ctx) => {
+  validateAuthCredentials(data, ctx);
+  if (data.mode === "proxy" && !data.target) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["target"], message: "反向代理需要指定上游目标地址" });
+  }
+});
 
 export type SshDeployParams = z.input<typeof SshDeployParamsSchema>;
 
-export const SshUninstallParamsSchema = SshConnectionBaseSchema.superRefine(
+export const SshUninstallParamsSchema = SshConnectionBaseSchema.extend({
+  mode: AgentModeSchema.default("sniff"),
+}).superRefine(
   validateAuthCredentials
 );
 
@@ -810,6 +829,9 @@ export async function sshDeployAgent(
   const secrets = [parsed.password, parsed.privateKey, parsed.passphrase, parsed.token];
   const steps: SshDeployStep[] = [];
   let conn: Client | null = null;
+  let uploadDir: string | undefined;
+  const service = getSshAgentService(parsed.mode);
+  const unitFile = `/etc/systemd/system/${service.name}.service`;
 
   const fail = (step: string, err: unknown): SshDeployResult => {
     const rawMsg = err instanceof Error ? err.message : String(err);
@@ -833,6 +855,9 @@ export async function sshDeployAgent(
       }
       const [unameS = "", unameM = "", uidStr = ""] = probe.stdout.split("|");
       platform = normalizeRemotePlatform(unameS, unameM);
+      if (platform.os === "darwin" && parsed.mode === "sniff") {
+        throw new Error("旁路抓包仅支持 Linux。macOS 可部署反向代理或流量镜像。");
+      }
       privilegePrefix = uidStr.trim() === "0" ? "" : "sudo -n ";
       steps.push({
         step: "SSH 连接与环境探测",
@@ -848,7 +873,13 @@ export async function sshDeployAgent(
     try {
       const binary = await readAgentBinary(platform.os, platform.arch, parsed.distDir);
       sftp = await openSftp(conn);
-      await sftpWriteBuffer(sftp, "/tmp/ocula-agent.upload", binary.buffer, 0o755);
+      const staging = await execRemote(conn, "umask 077 && mktemp -d /tmp/ocula-agent.XXXXXXXXXX");
+      const dir = staging.stdout.trim();
+      if (staging.code !== 0 || !/^\/tmp\/ocula-agent\.[a-z0-9]{10}$/i.test(dir)) {
+        throw new Error("无法创建 SSH 部署临时目录");
+      }
+      uploadDir = dir;
+      await sftpWriteBuffer(sftp, `${uploadDir}/agent`, binary.buffer, 0o755);
       steps.push({
         step: "SFTP 上传 Agent 二进制",
         ok: true,
@@ -875,17 +906,15 @@ export async function sshDeployAgent(
       );
       await sftpWriteBuffer(
         sftp,
-        "/tmp/ocula-agent.json.upload",
+        `${uploadDir}/config.json`,
         Buffer.from(configJson + "\n", "utf8"),
         0o600
       );
       const installCmd = [
-        `${privilegePrefix}install -m 0755 /tmp/ocula-agent.upload /usr/local/bin/ocula-agent`,
-        `rm -f /tmp/ocula-agent.upload`,
+        `${privilegePrefix}install -m 0755 ${uploadDir}/agent ${service.binary}`,
         `${privilegePrefix}mkdir -p /etc/ocula`,
         `${privilegePrefix}chmod 0700 /etc/ocula`,
-        `${privilegePrefix}install -m 0600 /tmp/ocula-agent.json.upload /etc/ocula/agent.json`,
-        `rm -f /tmp/ocula-agent.json.upload`,
+        `${privilegePrefix}install -m 0600 ${uploadDir}/config.json ${service.config}`,
       ].join(" && ");
       const res = await execRemote(conn, installCmd);
       if (res.code !== 0) {
@@ -897,7 +926,7 @@ export async function sshDeployAgent(
       steps.push({
         step: "安装二进制与 0600 配置",
         ok: true,
-        message: "已安装至 /usr/local/bin/ocula-agent 并写入 0600 权限 /etc/ocula/agent.json",
+        message: `已安装至 ${service.binary} 并写入 0600 权限 ${service.config}`,
       });
     } catch (err) {
       return fail("安装二进制与 0600 配置", err);
@@ -909,22 +938,21 @@ export async function sshDeployAgent(
         steps.push({
           step: "注册 systemd 服务",
           ok: true,
-          message: "目标主机为 macOS（非 systemd），请手动执行 /usr/local/bin/ocula-agent --config /etc/ocula/agent.json",
+          message: `macOS 文件已安装，请在目标机运行 sudo ${service.binary} --config ${service.config}`,
         });
       } else {
-        const unitContent = renderSystemdUnit(parsed.mode);
+        const unitContent = renderSystemdUnit(parsed.mode, service);
         await sftpWriteBuffer(
           sftp,
-          "/tmp/ocula-agent.service.upload",
+          `${uploadDir}/agent.service`,
           Buffer.from(unitContent, "utf8"),
           0o644
         );
         const systemdCmd = [
-          `${privilegePrefix}install -m 0644 /tmp/ocula-agent.service.upload /etc/systemd/system/ocula-agent.service`,
-          `rm -f /tmp/ocula-agent.service.upload`,
+          `${privilegePrefix}install -m 0644 ${uploadDir}/agent.service ${unitFile}`,
           `${privilegePrefix}systemctl daemon-reload`,
-          `${privilegePrefix}systemctl enable --now ocula-agent`,
-          `${privilegePrefix}systemctl restart ocula-agent`,
+          `${privilegePrefix}systemctl enable --now ${service.name}`,
+          `${privilegePrefix}systemctl restart ${service.name}`,
         ].join(" && ");
         const res = await execRemote(conn, systemdCmd);
         if (res.code !== 0) {
@@ -936,7 +964,7 @@ export async function sshDeployAgent(
           message:
             parsed.mode === "sniff"
               ? "已注册 ocula-agent.service（含 CAP_NET_RAW/CAP_NET_ADMIN），无需修改任何 Nginx 配置"
-              : "已注册并启动 ocula-agent.service",
+              : `已注册并启动 ${service.name}.service`,
         });
       }
     } catch (err) {
@@ -954,16 +982,16 @@ export async function sshDeployAgent(
       } else {
         const checkRes = await execRemote(
           conn,
-          `${privilegePrefix}systemctl is-active ocula-agent || (sleep 1 && ${privilegePrefix}systemctl is-active ocula-agent)`
+          `${privilegePrefix}systemctl is-active ${service.name} || (sleep 1 && ${privilegePrefix}systemctl is-active ${service.name})`
         );
         const status = checkRes.stdout.split("\n").pop()?.trim() || "unknown";
         if (checkRes.code !== 0 || status !== "active") {
-          throw new Error(`ocula-agent 服务未处于 active 状态（当前: ${status}）`);
+          throw new Error(`${service.name} 服务未处于 active 状态（当前: ${status}）`);
         }
         steps.push({
           step: "校验服务存活状态",
           ok: true,
-          message: `systemctl is-active ocula-agent => active（采集探针已正常运行）`,
+          message: `systemctl is-active ${service.name} => active（采集探针已正常运行）`,
         });
       }
     } catch (err) {
@@ -973,6 +1001,9 @@ export async function sshDeployAgent(
     return { ok: true, steps };
   } finally {
     if (conn) {
+      if (uploadDir) {
+        await execRemote(conn, `rm -rf ${uploadDir}`).catch(() => undefined);
+      }
       conn.end();
     }
   }
@@ -982,6 +1013,8 @@ export async function sshUninstallAgent(
   input: SshUninstallParams
 ): Promise<SshDeployResult> {
   const parsed = SshUninstallParamsSchema.parse(input);
+  const service = getSshAgentService(parsed.mode);
+  const unitFile = `/etc/systemd/system/${service.name}.service`;
   const secrets = [parsed.password, parsed.privateKey, parsed.passphrase];
   const steps: SshDeployStep[] = [];
   let conn: Client | null = null;
@@ -1010,8 +1043,8 @@ export async function sshUninstallAgent(
 
     try {
       const stopCmd = [
-        `if command -v systemctl >/dev/null 2>&1; then ${privilegePrefix}systemctl disable --now ocula-agent >/dev/null 2>&1 || true; fi`,
-        `${privilegePrefix}rm -f /etc/systemd/system/ocula-agent.service`,
+        `if command -v systemctl >/dev/null 2>&1 && test -f ${unitFile}; then ${privilegePrefix}systemctl disable --now ${service.name}; fi`,
+        `${privilegePrefix}rm -f ${unitFile}`,
         `if command -v systemctl >/dev/null 2>&1; then ${privilegePrefix}systemctl daemon-reload >/dev/null 2>&1 || true; fi`,
       ].join(" && ");
       const res = await execRemote(conn, stopCmd);
@@ -1021,7 +1054,7 @@ export async function sshUninstallAgent(
       steps.push({
         step: "停用并删除 systemd 服务",
         ok: true,
-        message: "已停用并清理 /etc/systemd/system/ocula-agent.service",
+        message: `已停用并清理 ${service.name}.service`,
       });
     } catch (err) {
       return fail("停用并删除 systemd 服务", err);
@@ -1029,7 +1062,7 @@ export async function sshUninstallAgent(
 
     try {
       const cleanCmd = [
-        `${privilegePrefix}rm -f /etc/ocula/agent.json /usr/local/bin/ocula-agent /tmp/ocula-agent.upload /tmp/ocula-agent.json.upload /tmp/ocula-agent.service.upload`,
+        `${privilegePrefix}rm -f ${service.config} ${service.binary}`,
         `${privilegePrefix}rmdir /etc/ocula 2>/dev/null || true`,
       ].join(" && ");
       const res = await execRemote(conn, cleanCmd);
@@ -1039,7 +1072,7 @@ export async function sshUninstallAgent(
       steps.push({
         step: "清理配置与二进制文件",
         ok: true,
-        message: "已删除 /etc/ocula/agent.json 与 /usr/local/bin/ocula-agent",
+        message: `已删除 ${service.config} 与 ${service.binary}`,
       });
     } catch (err) {
       return fail("清理配置与二进制文件", err);

@@ -333,6 +333,36 @@ describe("ingest.ts", () => {
   let store: MockStore;
   let windowStore: SlidingWindowStore;
 
+  it("records a password on a verified plaintext packet hop with sanitized transport evidence", async () => {
+    const login = makeEvent({
+      host: "tbtparent.me", method: "POST", rawPath: "/surveys/api/auth/login",
+      normalizedPath: "/surveys/api/auth/login", authType: "cookie",
+      plaintextHttp: { scope: "loopback", destinationPort: 3218 },
+      findings: [{ direction: "request_body", jsonPath: "$.password", dataType: "password", level: "L4", matchedCount: 1, maskedSample: "[REDACTED_PASSWORD]" }],
+      maskedRequest: {
+        queryKeys: [], headerKeys: ["content-type", "cookie"], maskedQuery: "", contentType: "application/json",
+        bodyPreview: { kind: "json", shape: '{"password":"fixture-value"}' },
+      },
+    });
+    await ingestEvents([login], { db, windowStore });
+    await ingestEvents([{ ...login, plaintextHttp: undefined }], { db, windowStore, sniffTraffic: true });
+    await ingestEvents([{ ...login, findings: [{ ...login.findings[0], direction: "response_body" }] }], { db, windowStore, sniffTraffic: true });
+    await ingestEvents([{ ...login, findings: [{ ...login.findings[0], jsonPath: "$.password_policy" }] }], { db, windowStore, sniffTraffic: true });
+    const rule = store.riskRules.find((item) => item.code === "CLEARTEXT_PASSWORD_TRANSPORT");
+    expect(store.riskFacts.some((fact) => fact.ruleId === rule?.id)).toBe(false);
+
+    await ingestEvents([login], { db, windowStore, sniffTraffic: true });
+    const fact = store.riskFacts.find((item) => item.ruleId === rule?.id);
+    expect(fact).toMatchObject({ status: "open", occurrenceCount: 1 });
+    expect(store.factEvidences.find((item) => item.factId === fact?.id)).toMatchObject({
+      matchedDataTypes: ["password"], matchedPaths: ["$.password"],
+      maskedRequestJson: {
+        plaintextHttp: { scope: "loopback", destinationPort: 3218 },
+        bodyPreview: { kind: "json", shape: '{"password":"[已遮蔽]"}' },
+      },
+    });
+  });
+
   beforeEach(() => {
     const created = createMockDb();
     db = created.db;

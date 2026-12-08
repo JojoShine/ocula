@@ -3,6 +3,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import { z } from "zod";
 import prisma from "./prisma";
 import ephemeralVault, {
+  hasRawPayloadContent,
   storePersistentRawEvidence,
   type EphemeralRawPayload,
 } from "./ephemeral-vault";
@@ -22,6 +23,8 @@ import {
   sanitizeText,
 } from "./detector";
 import { BASIC_AUTH_MASK, WEAK_PASSWORD_MASK } from "./websec";
+import { CLEARTEXT_PASSWORD_RULE, isCredentialSubmission } from "./credential-evidence";
+import { sanitizeRequestBodyPreview } from "./request-packet";
 import {
   BUILTIN_RULE_VERSION,
   detectWhitelistDrift,
@@ -45,6 +48,7 @@ export type BuiltinRuleCode =
   | "AUTOMATED_REDTEAM_BURST"
   | "WEAK_PASSWORD_LOGIN"
   | "CLEARTEXT_BASIC_AUTH"
+  | "CLEARTEXT_PASSWORD_TRANSPORT"
   | "LOGIN_BRUTE_FORCE_BURST"
   | "XSS_ATTACK_DETECTED"
   | "XSS_REFLECTED_CONFIRMED"
@@ -70,6 +74,7 @@ const SIGNAL_TO_RULE_CODE: Record<SecuritySignalType, BuiltinRuleCode> = {
 
 const LOGIN_AUTH_PATH_REGEX = /(login|signin|sign-in|auth|oauth|token)/i;
 const LOGIN_PASSWORD_KEY_REGEX = /(?:pass(?:word|wd)?|pwd)/i;
+const PASSWORD_FIELD_PATH = /(?:^|\.)(?:pass(?:word|wd)?|pwd|(?:login|user|old|new|confirm)[_-]?pass(?:word|wd)?)(?:\[\*\])?$/i;
 const LOGIN_BRUTE_FORCE_THRESHOLD = 15;
 
 const LEVEL_RANK: Record<string, number> = {
@@ -205,6 +210,7 @@ const BUILTIN_RULE_DEFAULTS: BuiltinRuleDefault[] = [
     inTheWild: false,
     remediation: "弃用 Basic Auth，升级至短生命周期 OAuth2 / JWT Bearer Token 并强制 HTTPS。",
   },
+  CLEARTEXT_PASSWORD_RULE,
   {
     code: "LOGIN_BRUTE_FORCE_BURST",
     name: "登录/认证接口高频爆破试探",
@@ -502,10 +508,11 @@ function sanitizeEventEvidencePayload(
   sanitizedFindings: IngestFinding[],
   sanitizedSignals: SecuritySignal[]
 ): {
-  maskedRequestJson: Prisma.InputJsonValue;
+  maskedRequestJson: Prisma.InputJsonObject;
   maskedResponseSnippet: string | null;
 } {
   const sanitizedRequest = sanitizeJsonValue(event.maskedRequest ?? {}) as Record<string, unknown>;
+  const bodyPreview = sanitizeRequestBodyPreview(event.maskedRequest?.bodyPreview);
   const sanitizedSamples = sanitizedFindings
     .map((f) => f.maskedSample)
     .filter((s) => s.length > 0)
@@ -524,6 +531,7 @@ function sanitizeEventEvidencePayload(
         : "",
     ...(sanitizedSamples.length > 0 ? { maskedSamples: sanitizedSamples } : {}),
     ...(sanitizedSignals.length > 0 ? { securitySignals: sanitizedSignals } : {}),
+    ...(bodyPreview ? { bodyPreview } : {}),
   };
 
   const snippet = event.maskedResponseSnippet
@@ -531,7 +539,7 @@ function sanitizeEventEvidencePayload(
     : null;
 
   return {
-    maskedRequestJson: requestPayload as Prisma.InputJsonValue,
+    maskedRequestJson: requestPayload as Prisma.InputJsonObject,
     maskedResponseSnippet: snippet,
   };
 }
@@ -768,6 +776,18 @@ function evaluateBuiltinRules(
   windowStore: SlidingWindowStore
 ): RuleHit[] {
   const hits: RuleHit[] = [];
+
+  if (event.plaintextHttp && isCredentialSubmission(event.method, endpoint.normalizedPath)) {
+    const passwords = findings.filter((finding) => finding.direction === "request_body" &&
+      finding.dataType === "password" && PASSWORD_FIELD_PATH.test(finding.jsonPath));
+    if (passwords.length > 0) {
+      hits.push({
+        code: CLEARTEXT_PASSWORD_RULE.code,
+        affectedRecords: passwords.reduce((total, finding) => total + finding.matchedCount, 0),
+        matchedFindings: passwords,
+      });
+    }
+  }
 
   const responseFindings = findings.filter((f) => f.direction === "response_body");
   const highFindings = findings.filter((f) => isHighSensitivity(f.level));
@@ -1226,6 +1246,7 @@ export class PrismaIngestStore implements IngestStore {
 
 export interface IngestOptions {
   agentId?: string | null;
+  sniffTraffic?: boolean;
   db?: PrismaClientLike;
   store?: IngestStore;
   windowStore?: SlidingWindowStore;
@@ -1271,12 +1292,6 @@ export async function ingestEvents(
     return result;
   }
 
-  const retentionHost = process.env.OCULA_INGEST_RAW_HOST?.trim().toLowerCase().replace(/\.$/, "");
-  const retentionDaysSetting = process.env.OCULA_INGEST_RAW_TTL_DAYS;
-  const scopedRetention = retentionHost !== undefined || retentionDaysSetting !== undefined;
-  const retentionDays = Number(retentionDaysSetting);
-  const hasRetentionPolicy = Boolean(retentionHost) && Number.isSafeInteger(retentionDays) && retentionDays > 0;
-
   // Load existing rules and ensure any missing built-in rules exist (respecting disabled rules)
   const existingRules = await db.riskRule.findMany();
   const ruleMap = new Map(existingRules.map((r) => [r.code, r]));
@@ -1321,10 +1336,6 @@ export async function ingestEvents(
     const authority = parseAssetAuthority(event.host);
     if (!authority) continue;
     const { host, port: observedPort } = authority;
-    const matchesRetentionHost = host === retentionHost;
-    const rawEvidence = !scopedRetention || (hasRetentionPolicy && matchesRetentionHost)
-      ? event.ephemeralRaw
-      : undefined;
     const method = event.method.trim().toUpperCase();
     const normalizedPath = event.normalizedPath?.trim()
       ? event.normalizedPath.trim()
@@ -1522,9 +1533,10 @@ export async function ingestEvents(
       result.edgesUpserted += 1;
     }
 
-    // 4. Evaluate 19 built-in rules
+    // 4. Evaluate built-in rules
+    const plaintextHttp = options.sniffTraffic ? event.plaintextHttp : undefined;
     const ruleHits = evaluateBuiltinRules(
-      { ...event, authType: eventAuthType },
+      { ...event, authType: eventAuthType, plaintextHttp },
       sanitizedFindings,
       sanitizedSignals,
       {
@@ -1633,17 +1645,15 @@ export async function ingestEvents(
           matchedDataTypes,
           matchedPaths,
           matchedCount: hit.affectedRecords,
-          maskedRequestJson: evidencePayload.maskedRequestJson,
+          maskedRequestJson: hit.code === CLEARTEXT_PASSWORD_RULE.code && plaintextHttp
+            ? { ...evidencePayload.maskedRequestJson, plaintextHttp }
+            : evidencePayload.maskedRequestJson,
           maskedResponseSnippet: evidencePayload.maskedResponseSnippet,
         },
       });
-      if (rawEvidence && (rawEvidence.requestSnippet || rawEvidence.responseSnippet)) {
-        if (!scopedRetention) {
-          ephemeralVault.put(createdEvidence.id, rawEvidence);
-        }
-        await store.saveEncryptedRawEvidence?.(
-          createdEvidence.id, rawEvidence, scopedRetention ? retentionDays : undefined
-        );
+      if (event.ephemeralRaw && hasRawPayloadContent(event.ephemeralRaw)) {
+        ephemeralVault.put(createdEvidence.id, event.ephemeralRaw);
+        await store.saveEncryptedRawEvidence?.(createdEvidence.id, event.ephemeralRaw);
       }
       result.evidencesCreated += 1;
 

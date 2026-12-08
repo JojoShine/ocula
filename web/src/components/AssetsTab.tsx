@@ -877,14 +877,14 @@ export function AssetsTab({
                                 {ep.sensitiveFields.map((sf) => (
                                   <span
                                     key={sf.id}
-                                    title={`${getDirectionLabel(sf.direction)} (${sf.direction}) · ${sf.jsonPath} · 单次最大 ${sf.maxBatchCount} 条 · 命中 ${sf.hitCount} 次`}
+                                    title={`${getDirectionLabel(sf.direction)} (${sf.direction}) · ${sf.jsonPath} · 单次最大 ${sf.maxBatchCount} 条 · 命中 ${sf.hitCount} 次${sf.dataType === "password" && sf.direction === "request_body" ? " · 采集点观察到密码字段，链路加密状态需单独核实" : ""}`}
                                     className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium ${
                                       LEVEL_BADGE_CLASS[sf.level] ??
                                       LEVEL_BADGE_CLASS.L1
                                     }`}
                                   >
                                     <span className="font-bold">{sf.level}</span>
-                                    <span>{getDataTypeLabel(sf.dataType)}</span>
+                                    <span>{sf.dataType === "password" && sf.direction === "request_body" ? "密码字段" : getDataTypeLabel(sf.dataType)}</span>
                                     <span className="font-mono text-[10px] opacity-80">
                                       ({getDirectionLabel(sf.direction)})
                                     </span>

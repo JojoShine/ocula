@@ -2,9 +2,7 @@ import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
-import ephemeralVault, {
-  getBatchPersistentRawEvidenceStatus,
-} from "@/lib/ephemeral-vault";
+import { revealBatchPersistentRawEvidence } from "@/lib/ephemeral-vault";
 import {
   jsonError,
   parseJsonBody,
@@ -88,32 +86,21 @@ export async function GET(
   const { _count: _factCount, ...factData } = fact;
   void _factCount;
 
-  const persistentStatusMap = await getBatchPersistentRawEvidenceStatus(
-    factData.evidences.map((ev) => ev.id)
-  );
+  const evidenceIds = factData.evidences.map((ev) => ev.id);
+  const revealedMap = await revealBatchPersistentRawEvidence(evidenceIds);
 
   const factWithEphemeralFlags = {
     ...factData,
     evidences: factData.evidences.map((ev) => {
-      const dbStatus = persistentStatusMap.get(ev.id);
-      if (dbStatus?.available) {
+      const revealed = revealedMap.get(ev.id);
+      if (revealed) {
         return {
           ...ev,
           hasEphemeralPlaintext: true,
           ephemeralAvailable: true,
-          ephemeralExpiresAt: dbStatus.expiresAt,
-          rawStorageMode: "database_encrypted" as const,
-        };
-      }
-
-      const memExpiresAt = ephemeralVault.getExpiresAt(ev.id);
-      if (memExpiresAt !== null) {
-        return {
-          ...ev,
-          hasEphemeralPlaintext: true,
-          ephemeralAvailable: true,
-          ephemeralExpiresAt: memExpiresAt,
-          rawStorageMode: "memory" as const,
+          ephemeralExpiresAt: revealed.expiresAt,
+          rawStorageMode: revealed.storage,
+          rawPacket: revealed.raw,
         };
       }
 
@@ -123,14 +110,39 @@ export async function GET(
         ephemeralAvailable: false,
         ephemeralExpiresAt: null,
         rawStorageMode: "none" as const,
+        rawPacket: null,
       };
     }),
   };
 
-  return NextResponse.json({
-    fact: factWithEphemeralFlags,
-    sensitiveFields: fact.endpoint.sensitiveFields,
-  });
+  const hasAnyRawPacket = revealedMap.size > 0;
+  if (hasAnyRawPacket) {
+    await writeAuditLog({
+      actor: auth.username,
+      action: "evidence.view_raw_batch",
+      targetType: "risk_fact",
+      targetId: id,
+      detailJson: {
+        factId: id,
+        revealedCount: revealedMap.size,
+        evidenceIds: Array.from(revealedMap.keys()),
+      },
+    });
+  }
+
+  return NextResponse.json(
+    {
+      fact: factWithEphemeralFlags,
+      sensitiveFields: fact.endpoint.sensitiveFields,
+    },
+    hasAnyRawPacket
+      ? {
+          headers: {
+            "Cache-Control": "no-store",
+          },
+        }
+      : undefined
+  );
 }
 
 export async function PATCH(

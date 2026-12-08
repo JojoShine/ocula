@@ -17,7 +17,7 @@ import (
 	"ocula/agent/internal/protocol"
 )
 
-const MaxInspectBytes = 256 * 1024 // 256 KB
+const MaxInspectBytes = 512 * 1024 // 512 KB
 
 // EventSink is implemented by reporter.Reporter and test fakes.
 type EventSink interface {
@@ -42,6 +42,7 @@ type capturedReqMeta struct {
 	rawQuery   string
 	headers    http.Header
 	body       []byte
+	truncated  bool
 	sourceIP   string
 }
 
@@ -104,21 +105,32 @@ func extractClientIP(r *http.Request) string {
 }
 
 func decodeBodyIfGzip(raw []byte, contentEncoding string) string {
+	text, _ := decodeBodyIfGzipWithTrunc(raw, contentEncoding)
+	return text
+}
+
+func decodeBodyIfGzipWithTrunc(raw []byte, contentEncoding string) (string, bool) {
 	if len(raw) == 0 {
-		return ""
+		return "", false
 	}
 	if strings.Contains(strings.ToLower(contentEncoding), "gzip") {
 		gr, err := gzip.NewReader(bytes.NewReader(raw))
 		if err == nil {
 			defer gr.Close()
-			decoded, err := io.ReadAll(io.LimitReader(gr, MaxInspectBytes+1))
-			if err == nil && len(decoded) <= MaxInspectBytes {
-				return string(decoded)
+			decoded, readErr := io.ReadAll(io.LimitReader(gr, MaxInspectBytes+1))
+			if len(decoded) > MaxInspectBytes {
+				return string(decoded[:MaxInspectBytes]), true
 			}
-			return ""
+			if readErr == nil {
+				return string(decoded), false
+			}
+			if len(decoded) > 0 && readErr == io.ErrUnexpectedEOF {
+				return string(decoded), true
+			}
+			return "", false
 		}
 	}
-	return string(raw)
+	return string(raw), false
 }
 
 type multiReadCloser struct {
@@ -134,7 +146,7 @@ type teeCaptureCloser struct {
 	overflowed bool
 	totalBytes int
 	once       sync.Once
-	onClose    func(captured []byte, totalBytes int)
+	onClose    func(captured []byte, totalBytes int, truncated bool)
 }
 
 func (t *teeCaptureCloser) Read(p []byte) (int, error) {
@@ -145,8 +157,11 @@ func (t *teeCaptureCloser) Read(p []byte) (int, error) {
 			if t.buf.Len()+n <= t.maxBytes {
 				_, _ = t.buf.Write(p[:n])
 			} else {
+				remain := t.maxBytes - t.buf.Len()
+				if remain > 0 {
+					_, _ = t.buf.Write(p[:remain])
+				}
 				t.overflowed = true
-				t.buf.Reset()
 			}
 		}
 	}
@@ -168,10 +183,10 @@ func (t *teeCaptureCloser) finish() {
 			return
 		}
 		var data []byte
-		if t.inspect && !t.overflowed && t.buf.Len() > 0 {
+		if t.inspect && t.buf.Len() > 0 {
 			data = append([]byte(nil), t.buf.Bytes()...)
 		}
-		t.onClose(data, t.totalBytes)
+		t.onClose(data, t.totalBytes, t.overflowed)
 	})
 }
 
@@ -208,13 +223,12 @@ func NewProxyHandler(cfg ProxyConfig, sink EventSink) (http.Handler, error) {
 
 		resHeaders := resp.Header.Clone()
 		statusCode := resp.StatusCode
-		inspectResp := IsInspectableContentType(resp.Header.Get("Content-Type")) &&
-			(resp.ContentLength < 0 || resp.ContentLength <= int64(maxBytes))
+		inspectResp := IsInspectableContentType(resp.Header.Get("Content-Type"))
 
-		dispatch := func(respBody []byte, totalBytes int) {
+		dispatch := func(respBody []byte, totalBytes int, respTruncated bool) {
 			go func() {
-				reqText := decodeBodyIfGzip(meta.body, meta.headers.Get("Content-Encoding"))
-				resText := decodeBodyIfGzip(respBody, resHeaders.Get("Content-Encoding"))
+				reqText, reqGzipTrunc := decodeBodyIfGzipWithTrunc(meta.body, meta.headers.Get("Content-Encoding"))
+				resText, resGzipTrunc := decodeBodyIfGzipWithTrunc(respBody, resHeaders.Get("Content-Encoding"))
 
 				ev := detector.BuildEvent(detector.HTTPExchange{
 					OccurredAt:          meta.occurredAt,
@@ -231,13 +245,14 @@ func NewProxyHandler(cfg ProxyConfig, sink EventSink) (http.Handler, error) {
 					SourceIP:            meta.sourceIP,
 					Salt:                cfg.Salt,
 					IncludeEphemeralRaw: cfg.IncludeEphemeralRaw,
+					Truncated:           meta.truncated || respTruncated || reqGzipTrunc || resGzipTrunc,
 				})
 				sink.Enqueue(ev)
 			}()
 		}
 
 		if resp.Body == nil || resp.Body == http.NoBody {
-			dispatch(nil, 0)
+			dispatch(nil, 0, false)
 			return nil
 		}
 
@@ -274,7 +289,9 @@ func NewProxyHandler(cfg ProxyConfig, sink EventSink) (http.Handler, error) {
 					meta.body = limited
 					r.Body = io.NopCloser(bytes.NewReader(limited))
 				} else {
-					// Oversized body: stream completely to upstream, skip body inspection.
+					// Oversized body: stream completely to upstream, retain first maxBytes prefix for inspection.
+					meta.body = append([]byte(nil), limited[:maxBytes]...)
+					meta.truncated = true
 					r.Body = multiReadCloser{
 						Reader: io.MultiReader(bytes.NewReader(limited), origBody),
 						Closer: origBody,
