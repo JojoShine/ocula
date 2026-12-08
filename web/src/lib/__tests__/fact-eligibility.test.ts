@@ -5,9 +5,12 @@ import type { PrismaClient } from "@prisma/client";
 import type { IngestEvent } from "../protocol";
 import {
   ELIGIBLE_FACT_WHERE,
+  LOOPBACK_CLEARTEXT_PASSWORD_TITLE_PREFIX,
   buildFactListWhere,
+  isBenignAuthJwtOnlyResponse,
   isBenignAuthJwtResponseSecretHit,
   isFactEligible,
+  isHttpsTerminatedLoopbackPlaintextPassword,
   isReviewedPrototypeMockPreviewHit,
 } from "../fact-eligibility";
 import { SlidingWindowStore, ingestEvents } from "../ingest";
@@ -422,6 +425,292 @@ describe("fact-eligibility", () => {
       "legacy_signed_preview_mock_asset", "a.host = 'tbtparent.me'",
       "r.code = 'SHADOW_API_SENSITIVE_FLOW'", "f.status = 'observing'",
       "已核对生产预览签名校验", "原型演示", "Mock 数据层", "虚构数据",
+    ]) {
+      expect(sql).toContain(marker);
+    }
+  });
+
+  it("classifies benign auth JWT-only responses and skips UNAUTH_SENSITIVE_PLAINTEXT only when JWT is the sole high-sensitivity response hit", async () => {
+    expect(isBenignAuthJwtOnlyResponse("/flowcraft/api/v1/auth/login", ["jwt"])).toBe(true);
+    expect(isBenignAuthJwtOnlyResponse("/flowcraft/api/v1/auth/login", ["jwt", "cn_phone"])).toBe(false);
+    expect(isBenignAuthJwtOnlyResponse("/flowcraft/api/v1/auth/login", ["jwt", "china_id_card"])).toBe(false);
+    expect(isBenignAuthJwtOnlyResponse("/flowcraft/api/v1/auth/login", ["jwt", "bank_card"])).toBe(false);
+    expect(isBenignAuthJwtOnlyResponse("/flowcraft/api/v1/auth/login", ["jwt", "aliyun_ak"])).toBe(false);
+    expect(isBenignAuthJwtOnlyResponse("/flowcraft/api/v1/auth/login", ["jwt", "private_key"])).toBe(false);
+    expect(isBenignAuthJwtOnlyResponse("/flowcraft/api/v1/auth/login", ["jwt", "password"])).toBe(false);
+    expect(isBenignAuthJwtOnlyResponse("/api/v1/orders", ["jwt"])).toBe(false);
+
+    const jwtFinding = {
+      direction: "response_body",
+      jsonPath: "$.data.accessToken",
+      dataType: "jwt",
+      level: "L4",
+      matchedCount: 1,
+      maskedSample: "eyJ***",
+    } as const;
+
+    // 1. POST /flowcraft/api/v1/auth/login with authType=none returning only JWT does NOT trigger UNAUTH_SENSITIVE_PLAINTEXT
+    const jwtOnlyRun = createMockDb();
+    await ingestEvents(
+      [
+        makeEvent({
+          host: "flowcraft.example.com",
+          method: "POST",
+          rawPath: "/flowcraft/api/v1/auth/login",
+          normalizedPath: "/flowcraft/api/v1/auth/login",
+          authType: "none",
+          findings: [jwtFinding],
+        }),
+      ],
+      { db: jwtOnlyRun.db, windowStore: new SlidingWindowStore() }
+    );
+    const jwtOnlyCodes = new Set(
+      jwtOnlyRun.store.riskFacts.map(
+        (f) => jwtOnlyRun.store.riskRules.find((r) => r.id === f.ruleId)?.code
+      )
+    );
+    expect(jwtOnlyCodes.has("UNAUTH_SENSITIVE_PLAINTEXT")).toBe(false);
+    expect(jwtOnlyCodes.has("SECRET_KEY_RESPONSE_LEAK")).toBe(false);
+
+    // 2. Same login path returning JWT + cn_phone / china_id_card still triggers UNAUTH_SENSITIVE_PLAINTEXT as critical
+    const piiLeakRun = createMockDb();
+    await ingestEvents(
+      [
+        makeEvent({
+          host: "flowcraft.example.com",
+          method: "POST",
+          rawPath: "/flowcraft/api/v1/auth/login",
+          normalizedPath: "/flowcraft/api/v1/auth/login",
+          authType: "none",
+          findings: [
+            jwtFinding,
+            {
+              direction: "response_body",
+              jsonPath: "$.data.user.phone",
+              dataType: "cn_phone",
+              level: "L3",
+              matchedCount: 1,
+              maskedSample: "138****5678",
+            },
+            {
+              direction: "response_body",
+              jsonPath: "$.data.user.idCard",
+              dataType: "china_id_card",
+              level: "L4",
+              matchedCount: 1,
+              maskedSample: "320***********1234",
+            },
+          ],
+        }),
+      ],
+      { db: piiLeakRun.db, windowStore: new SlidingWindowStore() }
+    );
+    const unauthRule = piiLeakRun.store.riskRules.find(
+      (r) => r.code === "UNAUTH_SENSITIVE_PLAINTEXT"
+    );
+    const unauthFact = piiLeakRun.store.riskFacts.find((f) => f.ruleId === unauthRule?.id);
+    expect(unauthFact).toBeDefined();
+    expect(unauthFact?.severity).toBe("critical");
+  });
+
+  it("grades CLEARTEXT_PASSWORD_TRANSPORT as low for HTTPS-terminated loopback hops and high for public/non-loopback HTTP", async () => {
+    expect(
+      isHttpsTerminatedLoopbackPlaintextPassword({
+        plaintextHttp: { scope: "loopback", destinationPort: 3218 },
+        requestHeaders: {
+          "X-Forwarded-Proto": "https",
+          Origin: "https://tbtparent.me",
+          Referer: "https://tbtparent.me/login",
+        },
+      })
+    ).toBe(true);
+    expect(
+      isHttpsTerminatedLoopbackPlaintextPassword({
+        transport: "loopback_http",
+        requestHeaders: {
+          Origin: "https://tbtparent.me",
+        },
+      })
+    ).toBe(true);
+    expect(
+      isHttpsTerminatedLoopbackPlaintextPassword({
+        plaintextHttp: { scope: "loopback", destinationPort: 3218 },
+        requestHeaders: { "X-Forwarded-Proto": "http" },
+      })
+    ).toBe(false);
+    expect(
+      isHttpsTerminatedLoopbackPlaintextPassword({
+        plaintextHttp: { scope: "loopback", destinationPort: 3218 },
+        requestHeaders: { Origin: "http://tbtparent.me" },
+      })
+    ).toBe(false);
+    expect(
+      isHttpsTerminatedLoopbackPlaintextPassword({
+        plaintextHttp: { scope: "loopback", destinationPort: 3218 },
+        requestHeaders: { Referer: "http://121.196.245.95/login" },
+      })
+    ).toBe(false);
+    expect(
+      isHttpsTerminatedLoopbackPlaintextPassword({
+        plaintextHttp: { scope: "non_loopback", destinationPort: 80 },
+        requestHeaders: { "X-Forwarded-Proto": "https" },
+      })
+    ).toBe(false);
+
+    const passwordFinding = {
+      direction: "request_body",
+      jsonPath: "$.password",
+      dataType: "password",
+      level: "L4",
+      matchedCount: 1,
+      maskedSample: "[REDACTED_PASSWORD]",
+    } as const;
+
+    // Case 1: HTTPS-terminated loopback plaintext forwarding -> low severity & lower priorityScore
+    const loopbackRun = createMockDb();
+    const loopbackEvent = makeEvent({
+      host: "tbtparent.me",
+      method: "POST",
+      rawPath: "/flowcraft/api/v1/auth/login",
+      normalizedPath: "/flowcraft/api/v1/auth/login",
+      authType: "none",
+      plaintextHttp: { scope: "loopback", destinationPort: 3218 },
+      findings: [passwordFinding],
+      ephemeralRaw: {
+        requestHeaders: {
+          "X-Forwarded-Proto": "https",
+          Origin: "https://tbtparent.me",
+          Referer: "https://tbtparent.me/login",
+        },
+      },
+    });
+    await ingestEvents([loopbackEvent, loopbackEvent], {
+      db: loopbackRun.db,
+      windowStore: new SlidingWindowStore(),
+      sniffTraffic: true,
+    });
+    const loopbackRule = loopbackRun.store.riskRules.find(
+      (r) => r.code === "CLEARTEXT_PASSWORD_TRANSPORT"
+    )!;
+    const loopbackFact = loopbackRun.store.riskFacts.find(
+      (f) => f.ruleId === loopbackRule.id
+    )!;
+    expect(loopbackFact).toMatchObject({
+      severity: "low",
+      status: "open",
+      occurrenceCount: 2,
+      title: `${LOOPBACK_CLEARTEXT_PASSWORD_TITLE_PREFIX} (POST /flowcraft/api/v1/auth/login)`,
+    });
+
+    // Case 2: Cross-host / non-loopback plaintext HTTP -> high severity & higher priorityScore
+    const publicRun = createMockDb();
+    await ingestEvents(
+      [
+        makeEvent({
+          host: "tbtparent.me",
+          method: "POST",
+          rawPath: "/flowcraft/api/v1/auth/login",
+          normalizedPath: "/flowcraft/api/v1/auth/login",
+          authType: "none",
+          plaintextHttp: { scope: "non_loopback", destinationPort: 80 },
+          findings: [passwordFinding],
+        }),
+      ],
+      { db: publicRun.db, windowStore: new SlidingWindowStore(), sniffTraffic: true }
+    );
+    const publicRule = publicRun.store.riskRules.find(
+      (r) => r.code === "CLEARTEXT_PASSWORD_TRANSPORT"
+    )!;
+    const publicFact = publicRun.store.riskFacts.find((f) => f.ruleId === publicRule.id)!;
+    expect(publicFact).toMatchObject({
+      severity: "high",
+      status: "open",
+      title: "登录凭据经过明文 HTTP 链路 (POST /flowcraft/api/v1/auth/login)",
+    });
+    expect(Number(loopbackFact.priorityScore)).toBeLessThan(Number(publicFact.priorityScore) - 20);
+
+    // Case 3: Loopback hop with explicit external http:// Origin / X-Forwarded-Proto: http stays high
+    const externalHttpRun = createMockDb();
+    await ingestEvents(
+      [
+        makeEvent({
+          host: "tbtparent.me",
+          method: "POST",
+          rawPath: "/flowcraft/api/v1/auth/login",
+          normalizedPath: "/flowcraft/api/v1/auth/login",
+          authType: "none",
+          plaintextHttp: { scope: "loopback", destinationPort: 3218 },
+          findings: [passwordFinding],
+          ephemeralRaw: {
+            requestHeaders: {
+              "X-Forwarded-Proto": "http",
+              Origin: "http://tbtparent.me",
+            },
+          },
+        }),
+      ],
+      { db: externalHttpRun.db, windowStore: new SlidingWindowStore(), sniffTraffic: true }
+    );
+    const externalRule = externalHttpRun.store.riskRules.find(
+      (r) => r.code === "CLEARTEXT_PASSWORD_TRANSPORT"
+    )!;
+    const externalFact = externalHttpRun.store.riskFacts.find(
+      (f) => f.ruleId === externalRule.id
+    )!;
+    expect(externalFact).toMatchObject({
+      severity: "high",
+      title: "登录凭据经过明文 HTTP 链路 (POST /flowcraft/api/v1/auth/login)",
+    });
+
+    // Case 4: Upgrading low loopback fact to high when non-loopback plaintext hit arrives later,
+    // and preserving high when a loopback hit follows
+    await ingestEvents(
+      [
+        makeEvent({
+          host: "tbtparent.me",
+          method: "POST",
+          rawPath: "/flowcraft/api/v1/auth/login",
+          normalizedPath: "/flowcraft/api/v1/auth/login",
+          authType: "none",
+          plaintextHttp: { scope: "non_loopback", destinationPort: 80 },
+          findings: [passwordFinding],
+        }),
+      ],
+      { db: loopbackRun.db, windowStore: new SlidingWindowStore(), sniffTraffic: true }
+    );
+    expect(loopbackFact.severity).toBe("high");
+    expect(loopbackFact.title).toBe(
+      "登录凭据经过明文 HTTP 链路 (POST /flowcraft/api/v1/auth/login)"
+    );
+    await ingestEvents([loopbackEvent], {
+      db: loopbackRun.db,
+      windowStore: new SlidingWindowStore(),
+      sniffTraffic: true,
+    });
+    expect(loopbackFact.severity).toBe("high");
+  });
+
+  it("validates refine_auth_jwt_and_loopback_password_severity migration SQL is idempotent, reversible, and has zero DELETE/TRUNCATE", () => {
+    const sql = readFileSync(
+      path.resolve(
+        process.cwd(),
+        "prisma/migrations/20261208105000_refine_auth_jwt_and_loopback_password_severity/migration.sql"
+      ),
+      "utf8"
+    );
+    expect(sql).not.toMatch(/\bDELETE\s+FROM\b/i);
+    expect(sql).not.toMatch(/\bTRUNCATE\b/i);
+    for (const marker of [
+      "UNAUTH_SENSITIVE_PLAINTEXT",
+      "benign_auth_jwt_issuance",
+      "ARRAY['jwt']::text[]",
+      "NOT LIKE '%校验缺失%'",
+      "NOT LIKE '%已部署%'",
+      "CLEARTEXT_PASSWORD_TRANSPORT",
+      "loopback_http",
+      "non_loopback",
+      'LEAST("priorityScore", 28)',
+      "登录密码经 HTTPS 后本机回环明文转发（建议前端加密加固）",
     ]) {
       expect(sql).toContain(marker);
     }

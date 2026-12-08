@@ -511,13 +511,13 @@ describe("ingest.ts", () => {
       level: "L4", matchedCount: 1, maskedSample: "[REDACTED]",
     } as const;
     const event = makeEvent({
-      host: "verified.example", method: "POST", rawPath: "/login", normalizedPath: "/login",
+      host: "verified.example", method: "POST", rawPath: "/api/public/receipt", normalizedPath: "/api/public/receipt",
       authType: "none", findings: [], maskedResponseSnippet: '{"success":true}',
     });
     await ingestEvents([event], { db, windowStore });
     const rule = store.riskRules.find((item) => item.code === "UNAUTH_SENSITIVE_PLAINTEXT")!;
     rule.ruleConfigJson = { reviewedSuccessResponses: [{
-      host: "verified.example", method: "POST", path: "/login", marker: "success_true",
+      host: "verified.example", method: "POST", path: "/api/public/receipt", marker: "success_true",
       fields: [{ path: "$.data.token", type: "jwt" }],
     }] };
     await ingestEvents([{ ...event, findings: [token] }], { db, windowStore });

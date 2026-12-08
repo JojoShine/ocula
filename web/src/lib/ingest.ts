@@ -31,7 +31,10 @@ import {
   toTimestampMs,
 } from "./governance";
 import {
+  LOOPBACK_CLEARTEXT_PASSWORD_TITLE_PREFIX,
+  isBenignAuthJwtOnlyResponse,
   isBenignAuthJwtResponseSecretHit,
+  isHttpsTerminatedLoopbackPlaintextPassword,
   isReviewedPrototypeMockPreviewHit,
 } from "./fact-eligibility";
 
@@ -82,6 +85,13 @@ const LEVEL_RANK: Record<string, number> = {
   L2: 2,
   L3: 3,
   L4: 4,
+};
+
+const SEVERITY_RANK: Record<string, number> = {
+  low: 1,
+  medium: 2,
+  high: 3,
+  critical: 4,
 };
 
 const SECRET_DATA_TYPES = new Set([
@@ -724,6 +734,8 @@ interface RuleHit {
   affectedRecords: number;
   matchedFindings: IngestFinding[];
   matchedSignals?: SecuritySignal[];
+  severityOverride?: string;
+  titleOverride?: string;
 }
 
 const ReviewedSuccessResponses = z.object({
@@ -781,10 +793,25 @@ function evaluateBuiltinRules(
     const passwords = findings.filter((finding) => finding.direction === "request_body" &&
       finding.dataType === "password" && PASSWORD_FIELD_PATH.test(finding.jsonPath));
     if (passwords.length > 0) {
+      const normalizedMethod = event.method.trim().toUpperCase();
+      const maskedRequestRecord = event.maskedRequest as
+        | (IngestEvent["maskedRequest"] & { transport?: string })
+        | undefined;
+      const isLoopbackAfterHttps = isHttpsTerminatedLoopbackPlaintextPassword({
+        plaintextHttp: event.plaintextHttp,
+        transport: maskedRequestRecord?.transport,
+        requestHeaders: event.ephemeralRaw?.requestHeaders,
+      });
       hits.push({
         code: CLEARTEXT_PASSWORD_RULE.code,
         affectedRecords: passwords.reduce((total, finding) => total + finding.matchedCount, 0),
         matchedFindings: passwords,
+        ...(isLoopbackAfterHttps
+          ? {
+              severityOverride: "low",
+              titleOverride: `${LOOPBACK_CLEARTEXT_PASSWORD_TITLE_PREFIX} (${normalizedMethod} ${endpoint.normalizedPath})`,
+            }
+          : {}),
       });
     }
   }
@@ -805,9 +832,18 @@ function evaluateBuiltinRules(
     responseSnippet: event.ephemeralRaw?.responseSnippet || event.maskedResponseSnippet,
     responseDataTypes: responseFindings.map((f) => f.dataType),
   });
+  const isBenignAuthJwtOnly = isBenignAuthJwtOnlyResponse(
+    endpoint.normalizedPath,
+    responseHighFindings.map((f) => f.dataType)
+  );
 
   // 1. UNAUTH_SENSITIVE_PLAINTEXT
-  if (!isReviewedPrototypeMock && event.authType === "none" && responseHighFindings.length > 0) {
+  if (
+    !isReviewedPrototypeMock &&
+    !isBenignAuthJwtOnly &&
+    event.authType === "none" &&
+    responseHighFindings.length > 0
+  ) {
     const total = responseHighFindings.reduce((sum, f) => sum + f.matchedCount, 0);
     hits.push({
       code: "UNAUTH_SENSITIVE_PLAINTEXT",
@@ -1102,10 +1138,12 @@ export interface UpsertRiskFactInput {
   eventAuthType: string;
   affectedRecords: number;
   occurredAt: Date;
+  severityOverride?: string;
+  titleOverride?: string;
 }
 
 export interface UpsertRiskFactResult {
-  fact: { id: string; status: string; excludedAt?: Date | null } | null;
+  fact: { id: string; status: string; severity?: string; excludedAt?: Date | null } | null;
   created: boolean;
   reopened: boolean;
   skipped: boolean;
@@ -1133,6 +1171,9 @@ export class PrismaIngestStore implements IngestStore {
   async upsertRiskFact(input: UpsertRiskFactInput): Promise<UpsertRiskFactResult> {
     const { asset, endpoint, rule, method, eventAuthType, affectedRecords, occurredAt } = input;
     const isObserveMode = rule.mode === "observe";
+    const defaultTitle = `${rule.name} (${method} ${endpoint.normalizedPath})`;
+    const incomingSeverity = input.severityOverride ?? rule.severity;
+    const incomingTitle = input.titleOverride ?? defaultTitle;
 
     const existingFact = await this.db.riskFact.findUnique({
       where: {
@@ -1181,8 +1222,14 @@ export class PrismaIngestStore implements IngestStore {
         }
       }
 
+      const preserveHigherExisting =
+        input.severityOverride !== undefined &&
+        (SEVERITY_RANK[existingFact.severity] ?? 0) > (SEVERITY_RANK[incomingSeverity] ?? 0);
+      const effectiveSeverity = preserveHigherExisting ? existingFact.severity : incomingSeverity;
+      const effectiveTitle = preserveHigherExisting ? existingFact.title : incomingTitle;
+
       const priorityScore = computePriorityScore({
-        severity: rule.severity,
+        severity: effectiveSeverity,
         exposure: asset.exposure,
         environment: asset.environment,
         authType: eventAuthType,
@@ -1196,7 +1243,8 @@ export class PrismaIngestStore implements IngestStore {
       const fact = await this.db.riskFact.update({
         where: { id: existingFact.id },
         data: {
-          severity: rule.severity,
+          ...(effectiveTitle !== existingFact.title ? { title: effectiveTitle } : {}),
+          severity: effectiveSeverity,
           priorityScore,
           status: nextStatus,
           occurrenceCount: nextOccurrenceCount,
@@ -1213,7 +1261,7 @@ export class PrismaIngestStore implements IngestStore {
     }
 
     const priorityScore = computePriorityScore({
-      severity: rule.severity,
+      severity: incomingSeverity,
       exposure: asset.exposure,
       environment: asset.environment,
       authType: eventAuthType,
@@ -1229,8 +1277,8 @@ export class PrismaIngestStore implements IngestStore {
         assetId: asset.id,
         endpointId: endpoint.id,
         ruleId: rule.id,
-        title: `${rule.name} (${method} ${endpoint.normalizedPath})`,
-        severity: rule.severity,
+        title: incomingTitle,
+        severity: incomingSeverity,
         priorityScore,
         status: isObserveMode ? "observing" : "open",
         occurrenceCount: 1,
@@ -1604,6 +1652,8 @@ export async function ingestEvents(
         eventAuthType,
         affectedRecords: hit.affectedRecords,
         occurredAt: safeOccurredAt,
+        severityOverride: hit.severityOverride,
+        titleOverride: hit.titleOverride,
       });
 
       if (upserted.skipped || !upserted.fact) {
@@ -1662,7 +1712,7 @@ export async function ingestEvents(
       // 6. Graph edges: endpoint -> HAS_FACT -> fact -> REFERENCES -> rule
       await upsertGraphEdge(db, "endpoint", endpoint.id, "HAS_FACT", "fact", fact.id, safeOccurredAt, {
         ruleCode: rule.code,
-        severity: rule.severity,
+        severity: fact.severity ?? hit.severityOverride ?? rule.severity,
       });
       await upsertGraphEdge(db, "fact", fact.id, "REFERENCES", "rule", rule.id, safeOccurredAt, {
         ruleCode: rule.code,

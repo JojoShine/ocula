@@ -114,20 +114,109 @@ export function isFactEligible(fact: {
 export const AUTH_ISSUANCE_PATH_RE =
   /(?:^|\/)(?:auth|login|signin|sign-in|token|oauth|session)(?:\/|$)/i;
 
-export function isBenignAuthJwtResponseSecretHit(
+export function isBenignAuthJwtOnlyResponse(
   pathTemplate: string,
-  responseSecretDataTypes: string[]
+  responseDataTypes: string[]
 ): boolean {
-  if (!pathTemplate || !AUTH_ISSUANCE_PATH_RE.test(pathTemplate)) {
+  const cleanPath = pathTemplate.trim().split("?")[0]?.split("#")[0] ?? "";
+  if (!cleanPath || !AUTH_ISSUANCE_PATH_RE.test(cleanPath)) {
     return false;
   }
-  const normalized = responseSecretDataTypes
+  const normalized = responseDataTypes
     .map((item) => item.trim().toLowerCase())
     .filter((item) => item.length > 0);
   if (normalized.length === 0) {
     return false;
   }
   return normalized.every((item) => item === "jwt");
+}
+
+export function isBenignAuthJwtResponseSecretHit(
+  pathTemplate: string,
+  responseSecretDataTypes: string[]
+): boolean {
+  return isBenignAuthJwtOnlyResponse(pathTemplate, responseSecretDataTypes);
+}
+
+export const LOOPBACK_CLEARTEXT_PASSWORD_TITLE_PREFIX =
+  "登录密码经 HTTPS 后本机回环明文转发（建议前端加密加固）";
+
+const LOOPBACK_URL_HOST_RE =
+  /^(?:localhost|::1|\[::1\]|127(?:\.\d{1,3}){3}|0\.0\.0\.0)$/i;
+
+function readHeaderCaseInsensitive(
+  headers: Record<string, string> | null | undefined,
+  targetName: string
+): string | undefined {
+  if (!headers) return undefined;
+  const lowerTarget = targetName.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.trim().toLowerCase() === lowerTarget && typeof value === "string") {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+function isExternalPlaintextHttpUrl(rawValue: string | undefined): boolean {
+  if (!rawValue) return false;
+  const trimmed = rawValue.trim();
+  if (!/^http:\/\//i.test(trimmed)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:") return false;
+    const hostname = parsed.hostname.toLowerCase().replace(/\.$/, "");
+    if (!hostname) return false;
+    return !LOOPBACK_URL_HOST_RE.test(hostname);
+  } catch {
+    return true;
+  }
+}
+
+export interface LoopbackPlaintextPasswordParams {
+  plaintextHttp?: { scope?: string; destinationPort?: number } | null;
+  transport?: string | null;
+  requestHeaders?: Record<string, string> | null;
+}
+
+export function isHttpsTerminatedLoopbackPlaintextPassword(
+  params: LoopbackPlaintextPasswordParams
+): boolean {
+  const scope = params.plaintextHttp?.scope?.trim().toLowerCase();
+  const transport = params.transport?.trim().toLowerCase();
+
+  if (scope === "non_loopback") {
+    return false;
+  }
+  const isLoopbackHop = scope === "loopback" || transport === "loopback_http";
+  if (!isLoopbackHop) {
+    return false;
+  }
+
+  const forwardedProto = readHeaderCaseInsensitive(
+    params.requestHeaders,
+    "x-forwarded-proto"
+  );
+  if (forwardedProto) {
+    const clientProto = forwardedProto.split(",")[0]?.trim().toLowerCase();
+    if (clientProto === "http") {
+      return false;
+    }
+  }
+
+  const origin = readHeaderCaseInsensitive(params.requestHeaders, "origin");
+  if (isExternalPlaintextHttpUrl(origin)) {
+    return false;
+  }
+
+  const referer = readHeaderCaseInsensitive(params.requestHeaders, "referer");
+  if (isExternalPlaintextHttpUrl(referer)) {
+    return false;
+  }
+
+  return true;
 }
 
 const REVIEWED_PROTOTYPE_MOCK_PATH_RE =
