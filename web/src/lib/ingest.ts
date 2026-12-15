@@ -1,6 +1,14 @@
+import { BEHAVIOR_RULES, type BehaviorRuleCode } from "./behavior-rules";
+import { classify, responseKind } from "./endpoint-kind";
+import { recordVisit } from "./behavior";
+import { parseAssetAuthority } from "./asset-host";
 import type { Prisma, PrismaClient } from "@prisma/client";
+import { z } from "zod";
 import prisma from "./prisma";
+import { TRAVERSAL_RULE } from "./attack-outcome";
+import { recordTraversalObservation } from "./attack-observations";
 import ephemeralVault, {
+  hasRawPayloadContent,
   storePersistentRawEvidence,
   type EphemeralRawPayload,
 } from "./ephemeral-vault";
@@ -14,21 +22,38 @@ import type {
 } from "./protocol";
 import {
   extractPathIdTokenSample,
+  inspectBodyText,
+  isMirroredCacheBuster,
+  isPasswordPolicyFinding,
+  isReviewedPasswordPolicyResponse,
+  isTraceIdentifier,
   maskValue,
   normalizePath,
   sanitizeJsonValue,
   sanitizeText,
 } from "./detector";
 import { BASIC_AUTH_MASK, WEAK_PASSWORD_MASK } from "./websec";
+import { CLEARTEXT_PASSWORD_RULE, isCredentialSubmission } from "./credential-evidence";
+import { sanitizeRequestBodyPreview } from "./request-packet";
 import {
   BUILTIN_RULE_VERSION,
   detectWhitelistDrift,
+  parseLocalOverride,
   toTimestampMs,
 } from "./governance";
+import {
+  LOOPBACK_CLEARTEXT_PASSWORD_TITLE_PREFIX,
+  isBenignAuthCredentialShadowFlow,
+  isBenignAuthJwtOnlyResponse,
+  isBenignAuthJwtResponseSecretHit,
+  isHttpsTerminatedLoopbackPlaintextPassword,
+  isReviewedPrototypeMockPreviewHit,
+} from "./fact-eligibility";
 
-export type PrismaClientLike = PrismaClient;
+export type PrismaClientLike = Prisma.TransactionClient;
 
 export type BuiltinRuleCode =
+  | BehaviorRuleCode
   | "UNAUTH_SENSITIVE_PLAINTEXT"
   | "BULK_SENSITIVE_EXPORT"
   | "QUERY_SENSITIVE_LEAK"
@@ -39,6 +64,7 @@ export type BuiltinRuleCode =
   | "AUTOMATED_REDTEAM_BURST"
   | "WEAK_PASSWORD_LOGIN"
   | "CLEARTEXT_BASIC_AUTH"
+  | "CLEARTEXT_PASSWORD_TRANSPORT"
   | "LOGIN_BRUTE_FORCE_BURST"
   | "XSS_ATTACK_DETECTED"
   | "XSS_REFLECTED_CONFIRMED"
@@ -64,6 +90,7 @@ const SIGNAL_TO_RULE_CODE: Record<SecuritySignalType, BuiltinRuleCode> = {
 
 const LOGIN_AUTH_PATH_REGEX = /(login|signin|sign-in|auth|oauth|token)/i;
 const LOGIN_PASSWORD_KEY_REGEX = /(?:pass(?:word|wd)?|pwd)/i;
+const PASSWORD_FIELD_PATH = /(?:^|\.)(?:pass(?:word|wd)?|pwd|(?:login|user|old|new|confirm)[_-]?pass(?:word|wd)?)(?:\[\*\])?$/i;
 const LOGIN_BRUTE_FORCE_THRESHOLD = 15;
 
 const LEVEL_RANK: Record<string, number> = {
@@ -71,6 +98,13 @@ const LEVEL_RANK: Record<string, number> = {
   L2: 2,
   L3: 3,
   L4: 4,
+};
+
+const SEVERITY_RANK: Record<string, number> = {
+  low: 1,
+  medium: 2,
+  high: 3,
+  critical: 4,
 };
 
 const SECRET_DATA_TYPES = new Set([
@@ -82,7 +116,7 @@ const SECRET_DATA_TYPES = new Set([
   "jwt",
 ]);
 
-const REDTEAM_PROBE_STATUSES = new Set([401, 403, 404]);
+const REDTEAM_PROBE_STATUSES = new Set([401, 403]);
 const WINDOW_MS = 60_000;
 const RECENT_EVIDENCE_KEEP_COUNT = 20;
 const ALREADY_MASKED_PATTERN = /(\*{3,}|\[REDACTED[^\]]*\])/;
@@ -99,6 +133,7 @@ interface BuiltinRuleDefault {
 }
 
 const BUILTIN_RULE_DEFAULTS: BuiltinRuleDefault[] = [
+  ...BEHAVIOR_RULES,
   {
     code: "UNAUTH_SENSITIVE_PLAINTEXT",
     name: "未鉴权接口返回高敏明文数据",
@@ -112,7 +147,7 @@ const BUILTIN_RULE_DEFAULTS: BuiltinRuleDefault[] = [
   {
     code: "BULK_SENSITIVE_EXPORT",
     name: "单次响应大批量明文导出敏感数据",
-    description: "单次响应返回 20 条及以上 L3/L4 级敏感数据命中。",
+    description: "单次响应的 L3/L4 级敏感数据达到 20 条，手机号按不同号码计数。",
     category: "data_exposure",
     severity: "high",
     owaspApiTag: "API3:2023",
@@ -142,7 +177,7 @@ const BUILTIN_RULE_DEFAULTS: BuiltinRuleDefault[] = [
   {
     code: "SHADOW_API_SENSITIVE_FLOW",
     name: "影子接口携带高敏数据流转",
-    description: "未纳管影子接口存在 L3/L4 级高敏数据流转。",
+    description: "未纳管接口存在 L3/L4 数据流转。携带明确凭据的成功 GET 请求仅返回 1–4 条手机号且无其他安全信号时，默认按中危处理。",
     category: "inventory",
     severity: "high",
     owaspApiTag: "API9:2023",
@@ -171,8 +206,8 @@ const BUILTIN_RULE_DEFAULTS: BuiltinRuleDefault[] = [
   },
   {
     code: "AUTOMATED_REDTEAM_BURST",
-    name: "短时高频探测与集中凭证试探（含 ARTEX 类自动化红队行为）",
-    description: "60 秒内同一来源 IP 触发 25 次及以上 401/403/404 探测行为。",
+    name: "短时高频鉴权失败",
+    description: "60 秒内同一资产上的同一来源触发 25 次及以上 HTTP 401 或 403。",
     category: "threat_detection",
     severity: "medium",
     owaspApiTag: "API4:2023",
@@ -199,6 +234,7 @@ const BUILTIN_RULE_DEFAULTS: BuiltinRuleDefault[] = [
     inTheWild: false,
     remediation: "弃用 Basic Auth，升级至短生命周期 OAuth2 / JWT Bearer Token 并强制 HTTPS。",
   },
+  CLEARTEXT_PASSWORD_RULE,
   {
     code: "LOGIN_BRUTE_FORCE_BURST",
     name: "登录/认证接口高频爆破试探",
@@ -296,9 +332,15 @@ interface IdorEntry {
   idToken: string;
 }
 
+interface ProbeBucket {
+  timestamps: number[];
+  lastSeenAt: number;
+  reported: boolean;
+}
+
 export class SlidingWindowStore {
   private idorBuckets = new Map<string, IdorEntry[]>();
-  private probeBuckets = new Map<string, number[]>();
+  private probeBuckets = new Map<string, ProbeBucket>();
   private loginBruteBuckets = new Map<string, number[]>();
 
   recordIdorHit(key: string, idToken: string, nowMs: number, windowMs = WINDOW_MS): number {
@@ -311,12 +353,21 @@ export class SlidingWindowStore {
   }
 
   recordProbeHit(key: string, nowMs: number, windowMs = WINDOW_MS): number {
-    const cutoff = nowMs - windowMs;
-    const prev = this.probeBuckets.get(key) ?? [];
-    const next = prev.filter((ts) => ts >= cutoff);
-    next.push(nowMs);
-    this.probeBuckets.set(key, next);
-    return next.length;
+    const previous = this.probeBuckets.get(key);
+    const lastSeenAt = Math.max(nowMs, previous?.lastSeenAt ?? nowMs);
+    const cutoff = lastSeenAt - windowMs;
+    if (nowMs < cutoff) return 0;
+
+    if (previous?.reported && previous.lastSeenAt >= cutoff) {
+      previous.lastSeenAt = lastSeenAt;
+      return 0;
+    }
+
+    const timestamps = (previous?.timestamps ?? []).filter((ts) => ts >= cutoff);
+    timestamps.push(nowMs);
+    const reported = timestamps.length >= 25;
+    this.probeBuckets.set(key, { timestamps: reported ? [] : timestamps, lastSeenAt, reported });
+    return reported ? timestamps.length : 0;
   }
 
   recordLoginBruteHit(key: string, nowMs: number, windowMs = WINDOW_MS): number {
@@ -481,10 +532,11 @@ function sanitizeEventEvidencePayload(
   sanitizedFindings: IngestFinding[],
   sanitizedSignals: SecuritySignal[]
 ): {
-  maskedRequestJson: Prisma.InputJsonValue;
+  maskedRequestJson: Prisma.InputJsonObject;
   maskedResponseSnippet: string | null;
 } {
   const sanitizedRequest = sanitizeJsonValue(event.maskedRequest ?? {}) as Record<string, unknown>;
+  const bodyPreview = sanitizeRequestBodyPreview(event.maskedRequest?.bodyPreview);
   const sanitizedSamples = sanitizedFindings
     .map((f) => f.maskedSample)
     .filter((s) => s.length > 0)
@@ -503,6 +555,7 @@ function sanitizeEventEvidencePayload(
         : "",
     ...(sanitizedSamples.length > 0 ? { maskedSamples: sanitizedSamples } : {}),
     ...(sanitizedSignals.length > 0 ? { securitySignals: sanitizedSignals } : {}),
+    ...(bodyPreview ? { bodyPreview } : {}),
   };
 
   const snippet = event.maskedResponseSnippet
@@ -510,7 +563,7 @@ function sanitizeEventEvidencePayload(
     : null;
 
   return {
-    maskedRequestJson: requestPayload as Prisma.InputJsonValue,
+    maskedRequestJson: requestPayload as Prisma.InputJsonObject,
     maskedResponseSnippet: snippet,
   };
 }
@@ -531,7 +584,7 @@ interface WhitelistRecord {
 }
 
 async function evaluateWhitelistExemption(
-  db: PrismaClient,
+  db: PrismaClientLike,
   whitelists: WhitelistRecord[],
   assetId: string,
   endpointId: string,
@@ -628,40 +681,211 @@ async function evaluateWhitelistExemption(
   return false;
 }
 
+const MANAGEMENT_MONITOR_PATH = "/custom-app/api/v1/internal/management/service-monitor";
+const MANAGEMENT_SCHEDULER_PATH =
+  "/custom-app/api/v1/internal/management/operations/content/scheduled";
+const MANAGEMENT_SIGNING_HEADERS = [
+  "x-management-key",
+  "x-management-time",
+  "x-management-nonce",
+  "x-management-actor",
+  "x-management-signature",
+];
+
+const REVIEWED_SERVICE_ROUTES = new Set([
+  "tbtparent.me GET /projects/{id}",
+  "www.counttech.cloud GET /api/admins",
+  "tbtparent.me POST /api/auth",
+  "tbtparent.me GET /api/system/system-config",
+  "tbtparent.me POST /surveys/api/auth/login",
+  "tbtparent.me POST /task-sprite/admin/login",
+  "www.counttech.cloud POST /api/auth/login",
+  "www.counttech.cloud POST /api/user/auth",
+  "www.counttech.cloud GET /api/user/info",
+  "www.counttech.cloud POST /api/visitor/apply",
+  "www.counttech.cloud GET /api/visitor/latest-record",
+  "www.counttech.cloud GET /api/visitor/list",
+]);
+const PREVIEW_BUNDLE_PATH = /^\/task-sprite\/library\/preview-sandbox\/[\w-]+\.[\w-]+\/bundle\/.+$/;
+
+type ObservedAuthType = AuthType | "management_signature" | "signed_link";
+
+function filterSignedManagementFindings(event: IngestEvent, findings: IngestFinding[]): IngestFinding[] {
+  let hasNumericDuration = false;
+  if (event.rawPath === MANAGEMENT_MONITOR_PATH && event.maskedResponseSnippet &&
+      findings.some((finding) => finding.jsonPath === "$.requests.durationSum")) {
+    try {
+      const body = JSON.parse(event.maskedResponseSnippet);
+      hasNumericDuration = Number.isFinite(body?.requests?.durationSum);
+    } catch {
+      // Keep the finding when the sampled response does not establish a numeric metric.
+    }
+  }
+
+  return findings.filter((finding) => {
+    if (finding.direction === "header" &&
+        (finding.jsonPath === "$.header.x-management-signature" ||
+         finding.jsonPath === "$.header.x-management-nonce") &&
+        (finding.dataType === "cn_phone" || finding.dataType === "bank_card")) {
+      return false;
+    }
+    return !(hasNumericDuration && finding.direction === "response_body" &&
+      finding.jsonPath === "$.requests.durationSum" && finding.dataType === "cn_phone");
+  });
+}
+
 interface RuleHit {
+  behavior?: Prisma.InputJsonObject;
   code: BuiltinRuleCode;
   affectedRecords: number;
   matchedFindings: IngestFinding[];
   matchedSignals?: SecuritySignal[];
+  severityOverride?: string;
+  titleOverride?: string;
+}
+
+const ReviewedSuccessResponses = z.object({
+  reviewedSuccessResponses: z.array(z.object({
+    host: z.string().min(1),
+    method: z.enum(["GET", "POST"]),
+    path: z.string().startsWith("/"),
+    marker: z.enum(["success_true", "code_success"]),
+    fields: z.array(z.object({ path: z.string().startsWith("$."), type: z.string().min(1) })).min(1),
+  })).max(30),
+});
+
+function isReviewedSuccessResponse(config: unknown, event: IngestEvent, hit: RuleHit): boolean {
+  if (
+    event.statusCode !== 200 || !event.maskedResponseSnippet ||
+    !hit.matchedFindings.length || hit.matchedSignals?.length ||
+    hit.matchedFindings.some((finding) => finding.direction !== "response_body" || finding.matchedCount !== 1)
+  ) {
+    return false;
+  }
+  const parsed = ReviewedSuccessResponses.safeParse(config);
+  if (!parsed.success) return false;
+  const cases = parsed.data.reviewedSuccessResponses.filter((item) =>
+    item.host === event.host.trim().toLowerCase() &&
+    item.method === event.method.trim().toUpperCase() &&
+    item.path === event.rawPath && item.path === event.normalizedPath
+  );
+  if (!cases.length) return false;
+
+  let body: { success?: unknown; code?: unknown } | null;
+  try {
+    body = JSON.parse(event.maskedResponseSnippet);
+  } catch {
+    return false;
+  }
+  return cases.some((item) =>
+    (item.marker === "success_true" ? body?.success === true : body?.code === "SUCCESS") &&
+    hit.matchedFindings.every((finding) => item.fields.some((field) =>
+      field.path === finding.jsonPath && field.type === finding.dataType
+    ))
+  );
+}
+
+function countBulkResponseFindings(
+  event: Pick<IngestEvent, "responseDistinctPhoneCount" | "responseBytes" | "ephemeralRaw">,
+  responseFindings: IngestFinding[],
+): number {
+  let phoneOccurrences = 0;
+  let others = 0;
+  for (const finding of responseFindings) {
+    if (finding.dataType === "cn_phone") phoneOccurrences += finding.matchedCount;
+    else others += finding.matchedCount;
+  }
+  if (phoneOccurrences === 0) return others;
+  if (event.responseDistinctPhoneCount !== undefined) {
+    return others + Math.min(phoneOccurrences, event.responseDistinctPhoneCount);
+  }
+
+  // Older Agents may provide complete evidence instead of the count. Masked samples
+  // and clipped snapshots cannot establish how many different phones were present.
+  const raw = event.ephemeralRaw;
+  const body = raw?.responseBody || raw?.responseSnippet;
+  if (!body || raw?.truncated || (event.responseBytes > 0 && Buffer.byteLength(body) < event.responseBytes)) return others;
+  const inspected = inspectBodyText(body, "response_body", 0);
+  const inspectedOccurrences = inspected.findings.reduce((total, finding) =>
+    total + (finding.dataType === "cn_phone" ? finding.matchedCount : 0), 0);
+  return others + (inspectedOccurrences === phoneOccurrences ? inspected.distinctPhoneCount : 0);
 }
 
 function evaluateBuiltinRules(
-  event: IngestEvent,
+  event: Omit<IngestEvent, "authType"> & { authType: ObservedAuthType },
   findings: IngestFinding[],
   signals: SecuritySignal[],
-  endpoint: { id: string; normalizedPath: string; isShadow: boolean },
+  endpoint: { id: string; assetId: string; normalizedPath: string; isShadow: boolean },
   occurredAtMs: number,
   windowStore: SlidingWindowStore
 ): RuleHit[] {
   const hits: RuleHit[] = [];
 
+  if (event.plaintextHttp && isCredentialSubmission(event.method, endpoint.normalizedPath)) {
+    const passwords = findings.filter((finding) => finding.direction === "request_body" &&
+      finding.dataType === "password" && PASSWORD_FIELD_PATH.test(finding.jsonPath));
+    if (passwords.length > 0) {
+      const normalizedMethod = event.method.trim().toUpperCase();
+      const maskedRequestRecord = event.maskedRequest as
+        | (IngestEvent["maskedRequest"] & { transport?: string })
+        | undefined;
+      const isLoopbackAfterHttps = isHttpsTerminatedLoopbackPlaintextPassword({
+        plaintextHttp: event.plaintextHttp,
+        transport: maskedRequestRecord?.transport,
+        requestHeaders: event.ephemeralRaw?.requestHeaders,
+      });
+      hits.push({
+        code: CLEARTEXT_PASSWORD_RULE.code,
+        affectedRecords: passwords.reduce((total, finding) => total + finding.matchedCount, 0),
+        matchedFindings: passwords,
+        ...(isLoopbackAfterHttps
+          ? {
+              severityOverride: "low",
+              titleOverride: `${LOOPBACK_CLEARTEXT_PASSWORD_TITLE_PREFIX} (${normalizedMethod} ${endpoint.normalizedPath})`,
+            }
+          : {}),
+      });
+    }
+  }
+
   const responseFindings = findings.filter((f) => f.direction === "response_body");
   const highFindings = findings.filter((f) => isHighSensitivity(f.level));
   const responseHighFindings = responseFindings.filter((f) => isHighSensitivity(f.level));
+  const parsedAuthority = parseAssetAuthority(event.host);
+  const canonicalHost = parsedAuthority
+    ? parsedAuthority.port === 0
+      ? parsedAuthority.host
+      : `${parsedAuthority.host}:${parsedAuthority.port}`
+    : event.host;
+  const isReviewedPrototypeMock = isReviewedPrototypeMockPreviewHit({
+    host: canonicalHost,
+    method: event.method,
+    pathTemplate: endpoint.normalizedPath,
+    responseSnippet: event.ephemeralRaw?.responseSnippet || event.maskedResponseSnippet,
+    responseDataTypes: responseFindings.map((f) => f.dataType),
+  });
+  const isBenignAuthJwtOnly = isBenignAuthJwtOnlyResponse(
+    endpoint.normalizedPath,
+    responseHighFindings.map((f) => f.dataType)
+  );
 
   // 1. UNAUTH_SENSITIVE_PLAINTEXT
-  if (event.authType === "none" && highFindings.length > 0) {
-    const relevant = responseHighFindings.length > 0 ? responseHighFindings : highFindings;
-    const total = relevant.reduce((sum, f) => sum + f.matchedCount, 0);
+  if (
+    !isReviewedPrototypeMock &&
+    !isBenignAuthJwtOnly &&
+    event.authType === "none" &&
+    responseHighFindings.length > 0
+  ) {
+    const total = responseHighFindings.reduce((sum, f) => sum + f.matchedCount, 0);
     hits.push({
       code: "UNAUTH_SENSITIVE_PLAINTEXT",
       affectedRecords: Math.max(1, total),
-      matchedFindings: relevant,
+      matchedFindings: responseHighFindings,
     });
   }
 
   // 2. BULK_SENSITIVE_EXPORT
-  const responseHighTotal = responseHighFindings.reduce((sum, f) => sum + f.matchedCount, 0);
+  const responseHighTotal = countBulkResponseFindings(event, responseHighFindings);
   if (responseHighTotal >= 20) {
     hits.push({
       code: "BULK_SENSITIVE_EXPORT",
@@ -685,7 +909,13 @@ function evaluateBuiltinRules(
 
   // 4. SECRET_KEY_RESPONSE_LEAK
   const secretFindings = responseFindings.filter((f) => SECRET_DATA_TYPES.has(f.dataType));
-  if (secretFindings.length > 0) {
+  if (
+    secretFindings.length > 0 &&
+    !isBenignAuthJwtResponseSecretHit(
+      endpoint.normalizedPath,
+      secretFindings.map((f) => f.dataType)
+    )
+  ) {
     hits.push({
       code: "SECRET_KEY_RESPONSE_LEAK",
       affectedRecords: Math.max(
@@ -697,7 +927,12 @@ function evaluateBuiltinRules(
   }
 
   // 5. SHADOW_API_SENSITIVE_FLOW
-  if (endpoint.isShadow && highFindings.length > 0) {
+  if (
+    !isReviewedPrototypeMock &&
+    endpoint.isShadow &&
+    highFindings.length > 0 &&
+    !isBenignAuthCredentialShadowFlow(endpoint.normalizedPath, highFindings)
+  ) {
     hits.push({
       code: "SHADOW_API_SENSITIVE_FLOW",
       affectedRecords: Math.max(
@@ -765,8 +1000,8 @@ function evaluateBuiltinRules(
           ? `actor:${event.actorHash.trim()}`
           : "";
     if (probeKey) {
-      const probeCount = windowStore.recordProbeHit(probeKey, occurredAtMs);
-      if (probeCount >= 25) {
+      const probeCount = windowStore.recordProbeHit(`${endpoint.assetId}:${probeKey}`, occurredAtMs);
+      if (probeCount > 0) {
         hits.push({
           code: "AUTOMATED_REDTEAM_BURST",
           affectedRecords: probeCount,
@@ -842,7 +1077,7 @@ function evaluateBuiltinRules(
 }
 
 async function upsertGraphEdge(
-  db: PrismaClient,
+  db: PrismaClientLike,
   fromType: string,
   fromId: string,
   relation: "EXPOSES" | "FLOWS_DATA" | "HAS_FACT" | "REFERENCES" | "CALLED",
@@ -880,9 +1115,9 @@ async function upsertGraphEdge(
   });
 }
 
-async function pruneFactEvidences(db: PrismaClient, factId: string): Promise<void> {
+async function pruneFactEvidences(db: PrismaClientLike, factId: string, confirmedTraversal = false): Promise<void> {
   const evidences = await db.factEvidence.findMany({
-    where: { factId },
+    where: { factId, excludedAt: null, ...(confirmedTraversal ? { attackImpact: { not: null } } : {}) },
     orderBy: { occurredAt: "desc" },
     select: { id: true, matchedCount: true },
   });
@@ -916,8 +1151,44 @@ async function pruneFactEvidences(db: PrismaClient, factId: string): Promise<voi
   }
 }
 
+export interface UpsertRiskFactInput {
+  asset: {
+    id: string;
+    exposure: string;
+    environment: string;
+    inventoryExcluded?: boolean;
+  };
+  endpoint: {
+    id: string;
+    normalizedPath: string;
+    isShadow: boolean;
+  };
+  rule: {
+    id: string;
+    code: string;
+    name: string;
+    severity: string;
+    inTheWild: boolean;
+    mode: string;
+  };
+  method: string;
+  eventAuthType: string;
+  affectedRecords: number;
+  occurredAt: Date;
+  severityOverride?: string;
+  titleOverride?: string;
+}
+
+export interface UpsertRiskFactResult {
+  fact: { id: string; status: string; severity?: string; excludedAt?: Date | null } | null;
+  created: boolean;
+  reopened: boolean;
+  skipped: boolean;
+}
+
 export interface IngestStore {
-  saveEncryptedRawEvidence?(evidenceId: string, raw: EphemeralRawPayload): Promise<void>;
+  saveEncryptedRawEvidence?(evidenceId: string, raw: EphemeralRawPayload, ttlDays?: number): Promise<void>;
+  upsertRiskFact?(input: UpsertRiskFactInput): Promise<UpsertRiskFactResult>;
 }
 
 export class PrismaIngestStore implements IngestStore {
@@ -927,16 +1198,144 @@ export class PrismaIngestStore implements IngestStore {
     this.db = db;
   }
 
-  async saveEncryptedRawEvidence(evidenceId: string, raw: EphemeralRawPayload): Promise<void> {
+  async saveEncryptedRawEvidence(evidenceId: string, raw: EphemeralRawPayload, ttlDays?: number): Promise<void> {
     if (typeof (this.db as Partial<PrismaClient>).evidenceVault?.upsert !== "function") {
       return;
     }
-    await storePersistentRawEvidence(evidenceId, raw, this.db);
+    await storePersistentRawEvidence(evidenceId, raw, this.db, ttlDays);
+  }
+
+  async upsertRiskFact(input: UpsertRiskFactInput): Promise<UpsertRiskFactResult> {
+    const { asset, endpoint, rule, method, eventAuthType, affectedRecords, occurredAt } = input;
+    const isObserveMode = rule.mode === "observe";
+    const defaultTitle = `${rule.name} (${method} ${endpoint.normalizedPath})`;
+    const incomingSeverity = input.severityOverride ?? rule.severity;
+    const incomingTitle = input.titleOverride ?? defaultTitle;
+
+    const existingFact = await this.db.riskFact.findUnique({
+      where: {
+        assetId_endpointId_ruleId: {
+          assetId: asset.id,
+          endpointId: endpoint.id,
+          ruleId: rule.id,
+        },
+      },
+    });
+
+    if (existingFact) {
+      if (existingFact.excludedAt != null || existingFact.status === "false_positive") {
+        return { fact: null, created: false, reopened: false, skipped: true };
+      }
+
+      if (asset.inventoryExcluded) {
+        await this.db.riskFact.update({
+          where: { id: existingFact.id },
+          data: {
+            excludedAt: occurredAt,
+            excludedReason: "asset_inventory_excluded",
+          },
+        });
+        return { fact: null, created: false, reopened: false, skipped: true };
+      }
+
+      const nextOccurrenceCount = existingFact.occurrenceCount + 1;
+      const nextMaxAffectedRecords = Math.max(
+        existingFact.maxAffectedRecords,
+        affectedRecords
+      );
+
+      let nextStatus = existingFact.status;
+      let nextReopenCount = existingFact.reopenCount;
+      let reopened = false;
+      if (existingFact.status === "observing") {
+        nextStatus = isObserveMode ? "observing" : "open";
+      } else if (existingFact.status === "fixed") {
+        if (isObserveMode) {
+          nextStatus = "observing";
+        } else {
+          nextStatus = "reopened";
+          nextReopenCount = existingFact.reopenCount + 1;
+          reopened = true;
+        }
+      }
+
+      const preserveHigherExisting =
+        input.severityOverride !== undefined &&
+        (SEVERITY_RANK[existingFact.severity] ?? 0) > (SEVERITY_RANK[incomingSeverity] ?? 0);
+      const effectiveSeverity = preserveHigherExisting ? existingFact.severity : incomingSeverity;
+      const effectiveTitle = preserveHigherExisting ? existingFact.title : incomingTitle;
+
+      const priorityScore = computePriorityScore({
+        severity: effectiveSeverity,
+        exposure: asset.exposure,
+        environment: asset.environment,
+        authType: eventAuthType,
+        isShadow: endpoint.isShadow,
+        inTheWild: rule.inTheWild,
+        maxAffectedRecords: nextMaxAffectedRecords,
+        occurrenceCount: nextOccurrenceCount,
+        reopenCount: nextReopenCount,
+      });
+
+      const fact = await this.db.riskFact.update({
+        where: { id: existingFact.id },
+        data: {
+          ...(effectiveTitle !== existingFact.title ? { title: effectiveTitle } : {}),
+          severity: effectiveSeverity,
+          priorityScore,
+          status: nextStatus,
+          occurrenceCount: nextOccurrenceCount,
+          maxAffectedRecords: nextMaxAffectedRecords,
+          reopenCount: nextReopenCount,
+          ...(existingFact.occurrenceCount === 0 ? { firstSeenAt: occurredAt } : {}),
+          lastSeenAt: existingFact.occurrenceCount === 0 ? occurredAt : maxDate(existingFact.lastSeenAt, occurredAt),
+        },
+      });
+      return { fact, created: false, reopened, skipped: false };
+    }
+
+    if (asset.inventoryExcluded) {
+      return { fact: null, created: false, reopened: false, skipped: true };
+    }
+
+    const priorityScore = computePriorityScore({
+      severity: incomingSeverity,
+      exposure: asset.exposure,
+      environment: asset.environment,
+      authType: eventAuthType,
+      isShadow: endpoint.isShadow,
+      inTheWild: rule.inTheWild,
+      maxAffectedRecords: affectedRecords,
+      occurrenceCount: 1,
+      reopenCount: 0,
+    });
+
+    const fact = await this.db.riskFact.create({
+      data: {
+        assetId: asset.id,
+        endpointId: endpoint.id,
+        ruleId: rule.id,
+        title: incomingTitle,
+        severity: incomingSeverity,
+        priorityScore,
+        status: isObserveMode ? "observing" : "open",
+        occurrenceCount: 1,
+        maxAffectedRecords: affectedRecords,
+        reopenCount: 0,
+        firstSeenAt: occurredAt,
+        lastSeenAt: occurredAt,
+      },
+    });
+    return { fact, created: true, reopened: false, skipped: false };
   }
 }
 
 export interface IngestOptions {
+  liveTraffic?: boolean;
   agentId?: string | null;
+  sniffTraffic?: boolean;
+  metadataOnly?: boolean;
+  attackAuditTrusted?: boolean;
   db?: PrismaClientLike;
   store?: IngestStore;
   windowStore?: SlidingWindowStore;
@@ -983,36 +1382,39 @@ export async function ingestEvents(
   }
 
   // Load existing rules and ensure any missing built-in rules exist (respecting disabled rules)
-  const existingRules = await db.riskRule.findMany();
-  const ruleMap = new Map(existingRules.map((r) => [r.code, r]));
+  const ruleMap = new Map<string, Awaited<ReturnType<typeof db.riskRule.findMany>>[number]>();
+  if (!options.metadataOnly) {
+    const existingRules = await db.riskRule.findMany();
+    for (const rule of existingRules) ruleMap.set(rule.code, rule);
 
-  for (const def of BUILTIN_RULE_DEFAULTS) {
-    if (!ruleMap.has(def.code)) {
-      const created = await db.riskRule.upsert({
-        where: { code: def.code },
-        update: {},
-        create: {
-          code: def.code,
-          name: def.name,
-          description: def.description,
-          category: def.category,
-          severity: def.severity,
-          owaspApiTag: def.owaspApiTag,
-          cveId: null,
-          inTheWild: def.inTheWild,
-          enabled: true,
-          isBuiltin: true,
-          ruleVersion: BUILTIN_RULE_VERSION,
-          mode: "enforce",
-          ruleConfigJson: {},
-          remediation: def.remediation,
-        },
-      });
-      ruleMap.set(created.code, created);
+    for (const def of BUILTIN_RULE_DEFAULTS) {
+      if (!ruleMap.has(def.code)) {
+        const created = await db.riskRule.upsert({
+          where: { code: def.code },
+          update: {},
+          create: {
+            code: def.code,
+            name: def.name,
+            description: def.description,
+            category: def.category,
+            severity: def.severity,
+            owaspApiTag: def.owaspApiTag,
+            cveId: null,
+            inTheWild: def.inTheWild,
+            enabled: true,
+            isBuiltin: true,
+            ruleVersion: BUILTIN_RULE_VERSION,
+            mode: "enforce",
+            ruleConfigJson: {},
+            remediation: def.remediation,
+          },
+        });
+        ruleMap.set(created.code, created);
+      }
     }
   }
 
-  const whitelists = (await db.ingestWhitelist.findMany({
+  const whitelists = options.metadataOnly ? [] : (await db.ingestWhitelist.findMany({
     where: { status: "active" },
   })) as WhitelistRecord[];
   const nowMs = options.nowMs ?? Date.now();
@@ -1022,13 +1424,58 @@ export async function ingestEvents(
     const occurredAtMs = Number.isNaN(occurredAt.getTime()) ? Date.now() : occurredAt.getTime();
     const safeOccurredAt = Number.isNaN(occurredAt.getTime()) ? new Date(occurredAtMs) : occurredAt;
 
-    const host = event.host.trim().toLowerCase();
+    result.processedEvents += 1;
+    const authority = parseAssetAuthority(event.host);
+    if (!authority) continue;
+    const { host, port: observedPort } = authority;
     const method = event.method.trim().toUpperCase();
     const normalizedPath = event.normalizedPath?.trim()
       ? event.normalizedPath.trim()
       : normalizePath(event.rawPath);
-    const eventAuthType: AuthType = event.authType || "none";
-    const sanitizedFindings = sanitizeFindings(event.findings ?? []);
+    // These two routes are protected by the application's management signature guard.
+    const reviewedManagementRoute = host === "tbtparent.me" && observedPort === 0 &&
+      method === "GET" && event.rawPath === normalizedPath &&
+      (normalizedPath === MANAGEMENT_MONITOR_PATH || normalizedPath === MANAGEMENT_SCHEDULER_PATH);
+    const signedManagement = reviewedManagementRoute && event.statusCode === 200 &&
+      MANAGEMENT_SIGNING_HEADERS.every((header) =>
+        event.maskedRequest?.headerKeys.some((key) => key.toLowerCase() === header)
+      );
+    const reviewedRoute = observedPort === 0 && (event.rawPath === normalizedPath ||
+      (normalizedPath === "/projects/{id}" && normalizePath(event.rawPath) === normalizedPath))
+      ? `${host} ${method} ${normalizedPath}`
+      : "";
+    // The preview bundle handler validates the signed URL before serving any resource.
+    const signedPreview = host === "tbtparent.me" && observedPort === 0 && method === "GET" &&
+      event.statusCode === 200 && PREVIEW_BUNDLE_PATH.test(event.rawPath);
+    let eventAuthType: ObservedAuthType = event.authType || "none";
+    if (signedManagement) eventAuthType = "management_signature";
+    else if (signedPreview) eventAuthType = "signed_link";
+
+    let findings = event.findings ?? [];
+    const raw = event.ephemeralRaw;
+    // Older agents can report digits from a trace ID. Require the original, complete header.
+    if (raw?.requestHeaders && !raw.truncated && findings.some(f => f.direction === "header" && f.dataType === "cn_phone")) {
+      const headers = Object.entries(raw.requestHeaders);
+      findings = findings.filter(f => {
+        if (f.direction !== "header" || f.dataType !== "cn_phone" || f.matchedCount !== 1) return true;
+        const matching = headers.filter(([key]) => f.jsonPath === "$.header." + key.toLowerCase());
+        return matching.length !== 1 || !isTraceIdentifier(matching[0][0].toLowerCase(), matching[0][1]);
+      });
+    }
+    if (raw?.queryString && raw.requestHeaders && isMirroredCacheBuster(event.host,
+      new URLSearchParams(raw.queryString).getAll("_cb"),
+      Object.entries(raw.requestHeaders).filter(([key]) => key.toLowerCase() === "origin").map(([, value]) => value))) {
+      findings = findings.filter(f => f.dataType !== "bank_card" || f.matchedCount !== 1 ||
+        !((f.direction === "query" && f.jsonPath === "$.query._cb") ||
+          (f.direction === "header" && f.jsonPath === "$.header.origin")));
+    }
+    if (signedManagement) findings = filterSignedManagementFindings(event, findings);
+    if (observedPort === 0 && event.rawPath === normalizedPath && isReviewedPasswordPolicyResponse(
+      host, method, normalizedPath, event.statusCode, raw?.responseBody || raw?.responseSnippet || event.maskedResponseSnippet,
+    )) {
+      findings = findings.filter((finding) => !isPasswordPolicyFinding(finding));
+    }
+    const sanitizedFindings = sanitizeFindings(findings);
     const sanitizedSignals = sanitizeSecuritySignals(event.securitySignals);
 
     // 1. Upsert Asset
@@ -1053,15 +1500,24 @@ export async function ingestEvents(
     // 2. Upsert ApiEndpoint
     const existingEndpoint = await db.apiEndpoint.findUnique({
       where: {
-        assetId_method_normalizedPath: {
+        assetId_method_normalizedPath_observedPort: {
           assetId: asset.id,
           method,
           normalizedPath,
+          observedPort,
         },
       },
     });
 
     const responseBytes = Math.max(0, Math.round(event.responseBytes ?? 0));
+    const statusCodesJson = mergeStatusCodes(existingEndpoint?.statusCodesJson, event.statusCode);
+    const signal = responseKind(event);
+    const known = existingEndpoint?.responseKind;
+    const response = known === "api" ? known : signal ?? known;
+    const resourceKind = classify({
+      method, normalizedPath, statusCodesJson, responseKind: response, businessId: existingEndpoint?.businessId,
+      responseKeysJson: existingEndpoint?.responseKeysJson ?? event.responseKeys,
+    });
     const endpoint = existingEndpoint
       ? await db.apiEndpoint.update({
           where: { id: existingEndpoint.id },
@@ -1071,10 +1527,7 @@ export async function ingestEvents(
               (existingEndpoint.avgResponseBytes * existingEndpoint.hitCount + responseBytes) /
                 (existingEndpoint.hitCount + 1)
             ),
-            statusCodesJson: mergeStatusCodes(
-              existingEndpoint.statusCodesJson,
-              event.statusCode
-            ) as Prisma.InputJsonValue,
+            statusCodesJson, resourceKind, responseKind: response,
             requestKeysJson: dedupeStrings(
               existingEndpoint.requestKeysJson,
               event.requestKeys ?? []
@@ -1095,11 +1548,12 @@ export async function ingestEvents(
             assetId: asset.id,
             method,
             normalizedPath,
+            observedPort,
             authType: eventAuthType,
-            isShadow: true,
+            isShadow: !reviewedManagementRoute && !REVIEWED_SERVICE_ROUTES.has(reviewedRoute),
             hitCount: 1,
             avgResponseBytes: responseBytes,
-            statusCodesJson: { [String(event.statusCode)]: 1 } as Prisma.InputJsonValue,
+            statusCodesJson, resourceKind, responseKind: response,
             requestKeysJson: dedupeStrings([], event.requestKeys ?? []) as Prisma.InputJsonValue,
             responseKeysJson: dedupeStrings([], event.responseKeys ?? []) as Prisma.InputJsonValue,
             firstSeenAt: safeOccurredAt,
@@ -1114,6 +1568,8 @@ export async function ingestEvents(
       normalizedPath,
     });
     result.edgesUpserted += 1;
+
+    if (options.metadataOnly) continue;
 
     // Edge: actor -> CALLED -> endpoint
     const actorIdentifier =
@@ -1192,19 +1648,32 @@ export async function ingestEvents(
       result.edgesUpserted += 1;
     }
 
-    // 4. Evaluate 19 built-in rules
+    // 4. Evaluate built-in rules
+    const plaintextHttp = options.sniffTraffic ? event.plaintextHttp : undefined;
     const ruleHits = evaluateBuiltinRules(
-      event,
+      { ...event, authType: eventAuthType, plaintextHttp },
       sanitizedFindings,
       sanitizedSignals,
       {
         id: endpoint.id,
+        assetId: asset.id,
         normalizedPath: endpoint.normalizedPath,
         isShadow: endpoint.isShadow,
       },
       occurredAtMs,
       windowStore
     );
+    if (options.liveTraffic && agentId && !asset.inventoryExcluded && asset.exposure !== "internal") {
+      ruleHits.push(...await recordVisit({
+        endpointId: endpoint.id, agentId, event, findings: sanitizedFindings, path: normalizedPath,
+        host: observedPort ? host + ":" + observedPort : host, anonymous: eventAuthType === "none", now: nowMs,
+        enabled: code => resourceKind === "api" && !!ruleMap.get(code)?.enabled,
+      }));
+    }
+    if (options.attackAuditTrusted && event.attackRequestId && event.traversalAudit?.length &&
+        !ruleHits.some((hit) => hit.code === TRAVERSAL_RULE)) {
+      ruleHits.push({ code: TRAVERSAL_RULE, affectedRecords: 0, matchedFindings: [] });
+    }
 
     const evidencePayload = sanitizeEventEvidencePayload(
       event,
@@ -1214,8 +1683,17 @@ export async function ingestEvents(
 
     for (const hit of ruleHits) {
       const rule = ruleMap.get(hit.code);
-      if (!rule || !rule.enabled) {
+      if (!rule || !rule.enabled || isReviewedSuccessResponse(rule.ruleConfigJson, event, hit)) {
         continue;
+      }
+
+      if (hit.code === "SHADOW_API_SENSITIVE_FLOW" && rule.severity === "high" && !rule.inTheWild &&
+          !parseLocalOverride(rule.localOverrideJson)?.severity &&
+          method === "GET" && event.statusCode >= 200 && event.statusCode < 300 &&
+          ["bearer", "basic", "api_key"].includes(eventAuthType) && sanitizedSignals.length === 0 &&
+          hit.affectedRecords < 5 && hit.matchedFindings.every(f =>
+            f.direction === "response_body" && f.level === "L3" && f.dataType === "cn_phone")) {
+        hit.severityOverride = "medium";
       }
 
       const exempted = await evaluateWhitelistExemption(
@@ -1236,153 +1714,119 @@ export async function ingestEvents(
         continue;
       }
 
-      result.factsTriggered += 1;
-      const isObserveMode = rule.mode === "observe";
-
-      const existingFact = await db.riskFact.findUnique({
-        where: {
-          assetId_endpointId_ruleId: {
-            assetId: asset.id,
-            endpointId: endpoint.id,
-            ruleId: rule.id,
+      const persist = async (db: PrismaClientLike, scoped: boolean) => {
+        const traversalImpact = scoped ? await recordTraversalObservation(db, event, {
+          assetId: asset.id, agentId, service: `${asset.id}:${observedPort}`, method, path: normalizedPath,
+          port: observedPort, occurredAt: safeOccurredAt, trustedAudit: !!options.attackAuditTrusted,
+          requestHit: hit.matchedSignals?.some((signal) => signal.signalType === "path_traversal") ?? false,
+        }) : null;
+        if (scoped && !traversalImpact) return;
+        const occurredAt = traversalImpact?.occurredAt ?? safeOccurredAt;
+        const affectedRecords = scoped ? Number(traversalImpact?.reason === "file_disclosed") : hit.affectedRecords;
+        const fallbackStore = scoped && !options.store ? new PrismaIngestStore(db)
+          : store.upsertRiskFact ? store : new PrismaIngestStore(db);
+        const upserted = await fallbackStore.upsertRiskFact!({
+          asset: {
+            id: asset.id,
+            exposure: asset.exposure,
+            environment: asset.environment,
+            inventoryExcluded: asset.inventoryExcluded,
           },
-        },
-      });
-
-      let fact;
-      if (!existingFact) {
-        const priorityScore = computePriorityScore({
-          severity: rule.severity,
-          exposure: asset.exposure,
-          environment: asset.environment,
-          authType: eventAuthType,
-          isShadow: endpoint.isShadow,
-          inTheWild: rule.inTheWild,
-          maxAffectedRecords: hit.affectedRecords,
-          occurrenceCount: 1,
-          reopenCount: 0,
-        });
-
-        fact = await db.riskFact.create({
-          data: {
-            assetId: asset.id,
-            endpointId: endpoint.id,
-            ruleId: rule.id,
-            title: `${rule.name} (${method} ${normalizedPath})`,
+          endpoint: {
+            id: endpoint.id,
+            normalizedPath: endpoint.normalizedPath,
+            isShadow: endpoint.isShadow,
+          },
+          rule: {
+            id: rule.id,
+            code: rule.code,
+            name: rule.name,
             severity: rule.severity,
-            priorityScore,
-            status: isObserveMode ? "observing" : "open",
-            occurrenceCount: 1,
-            maxAffectedRecords: hit.affectedRecords,
-            reopenCount: 0,
-            firstSeenAt: safeOccurredAt,
-            lastSeenAt: safeOccurredAt,
+            inTheWild: rule.inTheWild,
+            mode: rule.mode,
           },
+          method,
+          eventAuthType,
+          affectedRecords,
+          occurredAt,
+          severityOverride: hit.severityOverride,
+          titleOverride: scoped ? `路径穿越已证实影响 (${method} ${normalizedPath})` : hit.titleOverride,
         });
-        result.factsCreated += 1;
-      } else {
-        const nextOccurrenceCount = existingFact.occurrenceCount + 1;
-        const nextMaxAffectedRecords = Math.max(
-          existingFact.maxAffectedRecords,
-          hit.affectedRecords
+
+        if (upserted.skipped || !upserted.fact) {
+          return;
+        }
+
+        const fact = upserted.fact;
+        result.factsTriggered += 1;
+        if (upserted.created) {
+          result.factsCreated += 1;
+        }
+        if (upserted.reopened) {
+          result.factsReopened += 1;
+        }
+
+        // 5. Write FactEvidence (defense-in-depth sanitized) and retain recent 20 + peak
+        const matchedDataTypes = Array.from(
+          new Set([
+            ...hit.matchedFindings.map((f) => f.dataType),
+            ...(hit.matchedSignals ?? []).map((s) => s.signalType),
+          ])
+        );
+        const matchedPaths = Array.from(
+          new Set([
+            ...hit.matchedFindings.map((f) => f.jsonPath),
+            ...(hit.matchedSignals ?? []).map((s) => s.location),
+          ])
         );
 
-        let nextStatus = existingFact.status;
-        let nextReopenCount = existingFact.reopenCount;
-        if (existingFact.status === "observing") {
-          nextStatus = isObserveMode ? "observing" : "open";
-        } else if (existingFact.status === "fixed") {
-          if (isObserveMode) {
-            nextStatus = "observing";
-          } else {
-            nextStatus = "reopened";
-            nextReopenCount = existingFact.reopenCount + 1;
-            result.factsReopened += 1;
-          }
-        }
-        // Preserve false_positive / accepted without forcing back to open
-
-        const priorityScore = computePriorityScore({
-          severity: rule.severity,
-          exposure: asset.exposure,
-          environment: asset.environment,
-          authType: eventAuthType,
-          isShadow: endpoint.isShadow,
-          inTheWild: rule.inTheWild,
-          maxAffectedRecords: nextMaxAffectedRecords,
-          occurrenceCount: nextOccurrenceCount,
-          reopenCount: nextReopenCount,
-        });
-
-        fact = await db.riskFact.update({
-          where: { id: existingFact.id },
+        const createdEvidence = await db.factEvidence.create({
           data: {
-            severity: rule.severity,
-            priorityScore,
-            status: nextStatus,
-            occurrenceCount: nextOccurrenceCount,
-            maxAffectedRecords: nextMaxAffectedRecords,
-            reopenCount: nextReopenCount,
-            lastSeenAt: maxDate(existingFact.lastSeenAt, safeOccurredAt),
+            factId: fact.id,
+            occurredAt,
+            agentId,
+            sourceIp: event.sourceIp ? sanitizeText(event.sourceIp) : null,
+            actorHash: event.actorHash ? sanitizeText(event.actorHash) : null,
+            httpStatus: traversalImpact?.httpStatus ?? event.statusCode,
+            authType: eventAuthType,
+            matchedDataTypes,
+            matchedPaths,
+            matchedCount: scoped ? 1 : hit.affectedRecords,
+            maskedRequestJson: hit.behavior ? { behavior: hit.behavior } : traversalImpact ? { attackOutcome: traversalImpact.reason } : hit.code === CLEARTEXT_PASSWORD_RULE.code && plaintextHttp
+              ? { ...evidencePayload.maskedRequestJson, plaintextHttp }
+              : evidencePayload.maskedRequestJson,
+            maskedResponseSnippet: scoped || hit.behavior ? null : evidencePayload.maskedResponseSnippet,
+            ...(traversalImpact ? { attackImpact: traversalImpact.reason } : {}),
           },
         });
-      }
-
-      // 5. Write FactEvidence (defense-in-depth sanitized) and retain recent 20 + peak
-      const matchedDataTypes = Array.from(
-        new Set([
-          ...hit.matchedFindings.map((f) => f.dataType),
-          ...(hit.matchedSignals ?? []).map((s) => s.signalType),
-        ])
-      );
-      const matchedPaths = Array.from(
-        new Set([
-          ...hit.matchedFindings.map((f) => f.jsonPath),
-          ...(hit.matchedSignals ?? []).map((s) => s.location),
-        ])
-      );
-
-      const createdEvidence = await db.factEvidence.create({
-        data: {
-          factId: fact.id,
-          occurredAt: safeOccurredAt,
-          agentId,
-          sourceIp: event.sourceIp ? sanitizeText(event.sourceIp) : null,
-          actorHash: event.actorHash ? sanitizeText(event.actorHash) : null,
-          httpStatus: event.statusCode,
-          authType: eventAuthType,
-          matchedDataTypes,
-          matchedPaths,
-          matchedCount: hit.affectedRecords,
-          maskedRequestJson: evidencePayload.maskedRequestJson,
-          maskedResponseSnippet: evidencePayload.maskedResponseSnippet,
-        },
-      });
-      if (
-        event.ephemeralRaw &&
-        (event.ephemeralRaw.requestSnippet || event.ephemeralRaw.responseSnippet)
-      ) {
-        ephemeralVault.put(createdEvidence.id, event.ephemeralRaw);
-        if (store.saveEncryptedRawEvidence) {
-          await store.saveEncryptedRawEvidence(createdEvidence.id, event.ephemeralRaw);
+        if (!scoped && !hit.behavior && event.ephemeralRaw && hasRawPayloadContent(event.ephemeralRaw)) {
+          ephemeralVault.put(createdEvidence.id, event.ephemeralRaw);
+          await store.saveEncryptedRawEvidence?.(createdEvidence.id, event.ephemeralRaw);
         }
+        result.evidencesCreated += 1;
+
+        await pruneFactEvidences(db, fact.id, scoped);
+
+        // 6. Graph edges: endpoint -> HAS_FACT -> fact -> REFERENCES -> rule
+        await upsertGraphEdge(db, "endpoint", endpoint.id, "HAS_FACT", "fact", fact.id, occurredAt, {
+          ruleCode: rule.code,
+          severity: fact.severity ?? hit.severityOverride ?? rule.severity,
+        });
+        await upsertGraphEdge(db, "fact", fact.id, "REFERENCES", "rule", rule.id, occurredAt, {
+          ruleCode: rule.code,
+        });
+        result.edgesUpserted += 2;
+      };
+      if (hit.code === TRAVERSAL_RULE && !options.db) {
+        await prisma.$transaction(async (tx) => {
+          const lockKey = `traversal:${endpoint.id}`;
+          await tx.$queryRaw`SELECT 1::int FROM pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+          await persist(tx, true);
+        });
+      } else {
+        await persist(db, hit.code === TRAVERSAL_RULE);
       }
-      result.evidencesCreated += 1;
-
-      await pruneFactEvidences(db, fact.id);
-
-      // 6. Graph edges: endpoint -> HAS_FACT -> fact -> REFERENCES -> rule
-      await upsertGraphEdge(db, "endpoint", endpoint.id, "HAS_FACT", "fact", fact.id, safeOccurredAt, {
-        ruleCode: rule.code,
-        severity: rule.severity,
-      });
-      await upsertGraphEdge(db, "fact", fact.id, "REFERENCES", "rule", rule.id, safeOccurredAt, {
-        ruleCode: rule.code,
-      });
-      result.edgesUpserted += 2;
     }
-
-    result.processedEvents += 1;
   }
 
   return result;

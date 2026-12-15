@@ -9,6 +9,7 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Input, Textarea } from "@/components/ui/Input";
 import { Select, type SelectOption } from "@/components/ui/Select";
 import { TermTooltip } from "@/components/ui/TermTooltip";
@@ -36,6 +37,7 @@ interface SshUninstallResponse {
 }
 
 type SshDeployMode = "sniff" | "proxy" | "mirror";
+type DeploySelection = SshDeployMode | "sniff_proxy";
 type AuthType = "password" | "privateKey";
 
 const SSH_MODE_OPTIONS: SelectOption<SshDeployMode>[] = [
@@ -54,6 +56,11 @@ const SSH_MODE_OPTIONS: SelectOption<SshDeployMode>[] = [
     label: "mirror（流量镜像）",
     description: "接收网关镜像流量进行旁路解析",
   },
+];
+
+const DEPLOY_OPTIONS: SelectOption<DeploySelection>[] = [
+  ...SSH_MODE_OPTIONS,
+  { value: "sniff_proxy", label: "旁路抓包 + 反向代理（Linux 同机运行）", description: "分别安装两套服务和采集配置" },
 ];
 
 const AUTH_TYPE_OPTIONS: SelectOption<AuthType>[] = [
@@ -78,8 +85,11 @@ export function SshDeployPanel({
 }: SshDeployPanelProps) {
   const [panelMode, setPanelMode] = useState<"deploy" | "uninstall">("deploy");
 
-  const [name, setName] = useState("prod-sniff-agent");
-  const [mode, setMode] = useState<SshDeployMode>("sniff");
+  const [name, setName] = useState("prod-agent");
+  const [mode, setMode] = useState<DeploySelection>("sniff");
+  const [uninstallMode, setUninstallMode] = useState<SshDeployMode>("sniff");
+  const usesSniff = mode === "sniff" || mode === "sniff_proxy";
+  const usesProxy = mode === "proxy" || mode === "sniff_proxy";
   const [host, setHost] = useState("");
   const [port, setPort] = useState("22");
   const [username, setUsername] = useState("root");
@@ -90,15 +100,17 @@ export function SshDeployPanel({
 
   const [iface, setIface] = useState("lo");
   const [ports, setPorts] = useState("auto");
-  const [listen, setListen] = useState(":18080");
+  const [listen, setListen] = useState("127.0.0.1:18080");
   const [target, setTarget] = useState("http://127.0.0.1:8080");
   const [serverUrl, setServerUrl] = useState(defaultServerUrl);
   const [uninstallAgentId, setUninstallAgentId] = useState<string>("");
 
+  const [confirmUninstall, setConfirmUninstall] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [steps, setSteps] = useState<SshDeployStepDTO[]>([]);
   const [resultOk, setResultOk] = useState<boolean | null>(null);
   const [resultError, setResultError] = useState<string | null>(null);
+  const selectedUninstallMode = agents.find((agent) => agent.id === selectedUninstallAgentId)?.mode;
 
   useEffect(() => {
     setServerUrl((prev) => (prev === `http://localhost:3000${appPath()}` && defaultServerUrl ? defaultServerUrl : prev || defaultServerUrl));
@@ -107,17 +119,18 @@ export function SshDeployPanel({
   useEffect(() => {
     if (selectedUninstallAgentId) {
       setUninstallAgentId(selectedUninstallAgentId);
+      setUninstallMode(selectedUninstallMode === "proxy" || selectedUninstallMode === "mirror" ? selectedUninstallMode : "sniff");
       setPanelMode("uninstall");
       setSteps([]);
       setResultOk(null);
       setResultError(null);
     }
-  }, [selectedUninstallAgentId]);
+  }, [selectedUninstallAgentId, selectedUninstallMode]);
 
   const activeAgentOptions: SelectOption<string>[] = [
     { value: "", label: "仅卸载目标机服务（不吊销控制台 Token）" },
     ...agents
-      .filter((a) => a.status === "active")
+      .filter((a) => a.status === "active" && a.mode === uninstallMode)
       .map((a) => ({
         value: a.id,
         label: `${a.name} (${a.tokenPrefix})`,
@@ -134,42 +147,46 @@ export function SshDeployPanel({
     setResultError(null);
 
     try {
-      const res = await apiFetch<SshDeployResponse>("/api/v1/agents/ssh-deploy", {
-        method: "POST",
-        body: JSON.stringify({
-          name: name.trim(),
-          host: host.trim(),
-          port: Number(port) || 22,
-          username: username.trim() || "root",
-          authType,
-          ...(authType === "password"
-            ? { password }
-            : { privateKey, passphrase: passphrase || undefined }),
-          mode,
-          iface: mode === "sniff" || mode === "mirror" ? iface.trim() || "lo" : undefined,
-          ports: mode === "sniff" ? ports.trim() || "auto" : undefined,
-          listen: mode === "proxy" || mode === "mirror" ? listen.trim() || ":18080" : undefined,
-          target: mode === "proxy" ? target.trim() || undefined : undefined,
-          serverUrl: serverUrl.trim() || defaultServerUrl,
-        }),
-      });
-
-      setSteps(res.steps ?? []);
-      setResultOk(res.ok);
-      setResultError(res.ok ? null : res.error ?? "SSH 部署未完成，请检查步骤日志");
-      setPassword("");
-      setPassphrase("");
-      onDeployedOrUninstalled();
+      const modes: SshDeployMode[] = mode === "sniff_proxy" ? ["sniff", "proxy"] : [mode];
+      for (const deployMode of modes) {
+        const res = await apiFetch<SshDeployResponse>("/api/v1/agents/ssh-deploy", {
+          method: "POST",
+          body: JSON.stringify({
+            name: modes.length > 1 ? `${name.trim().slice(0, 114)}-${deployMode}` : name.trim(),
+            host: host.trim(),
+            port: Number(port) || 22,
+            username: username.trim() || "root",
+            authType,
+            ...(authType === "password"
+              ? { password }
+              : { privateKey, passphrase: passphrase || undefined }),
+            mode: deployMode,
+            iface: deployMode === "sniff" || deployMode === "mirror" ? iface.trim() || "lo" : undefined,
+            ports: deployMode === "sniff" ? ports.trim() || "auto" : undefined,
+            listen: deployMode === "proxy" || deployMode === "mirror" ? listen.trim() || "127.0.0.1:18080" : undefined,
+            target: deployMode === "proxy" ? target.trim() : undefined,
+            serverUrl: serverUrl.trim() || defaultServerUrl,
+          }),
+        });
+        setSteps((prev) => [...prev, ...(res.steps ?? []).map((step) => ({ ...step, step: `${deployMode} · ${step.step}` }))]);
+        if (!res.ok) {
+          throw new Error(`${deployMode} 部署失败。${res.error ?? "请检查步骤日志"}`);
+        }
+      }
+      setResultOk(true);
     } catch (err) {
       setResultOk(false);
       setResultError(err instanceof Error ? err.message : "SSH 在线部署请求失败");
     } finally {
+      setPassword("");
+      setPrivateKey("");
+      setPassphrase("");
       setSubmitting(false);
+      onDeployedOrUninstalled();
     }
   }
 
-  async function handleUninstall(e: FormEvent) {
-    e.preventDefault();
+  async function handleUninstall() {
     if (!host.trim()) return;
     setSubmitting(true);
     setSteps([]);
@@ -188,6 +205,7 @@ export function SshDeployPanel({
             ? { password }
             : { privateKey, passphrase: passphrase || undefined }),
           agentId: uninstallAgentId || undefined,
+          mode: uninstallMode,
         }),
       });
 
@@ -216,19 +234,14 @@ export function SshDeployPanel({
             <Terminal className="h-4 w-4 shrink-0 text-cyan-600 dark:text-cyan-400" />
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               {panelMode === "deploy"
-                ? "SSH 在线一键部署（无需改 Nginx）"
+                ? "SSH 在线部署 · 旁路抓包 / 反向代理"
                 : "SSH 远程卸载 Agent"}
             </h3>
-            {panelMode === "deploy" && (
-              <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
-                推荐 · 零侵入
-              </span>
-            )}
           </div>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             {panelMode === "deploy"
-              ? "自动探测目标机架构、SFTP 下发静态探针并注册 systemd 服务，默认 sniff 模式不改动任何 Nginx 配置。"
-              : "远程停止并删除 ocula-agent systemd 服务、配置文件与二进制，可选同步吊销控制台 Token。"}
+              ? "Linux 可同时安装旁路抓包和反向代理，两套服务独立运行。旁路无需改动 Nginx，启用反向代理后需将选定流量接入其监听地址。macOS 支持安装反向代理文件并在目标机手动启动。"
+              : "按采集模式单独卸载服务、配置和二进制，可同步吊销关联 Agent 的 Token。"}
           </p>
         </div>
 
@@ -263,7 +276,10 @@ export function SshDeployPanel({
       </div>
 
       <form
-        onSubmit={panelMode === "deploy" ? handleDeploy : handleUninstall}
+        onSubmit={panelMode === "deploy" ? handleDeploy : e => {
+          e.preventDefault();
+          if (host.trim() && !submitting) setConfirmUninstall(true);
+        }}
         className="min-w-0 space-y-3"
       >
         {panelMode === "deploy" ? (
@@ -287,17 +303,25 @@ export function SshDeployPanel({
                 </label>
                 <TermTooltip termKey="agent_modes" />
               </div>
-              <Select<SshDeployMode>
+              <Select<DeploySelection>
                 size="md"
                 ariaLabel="SSH 部署采集模式"
                 value={mode}
                 onChange={setMode}
-                options={SSH_MODE_OPTIONS}
+                options={DEPLOY_OPTIONS}
               />
             </div>
           </div>
         ) : (
-          <div>
+          <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">待卸载的采集服务</label>
+              <Select<SshDeployMode> ariaLabel="待卸载的采集服务" value={uninstallMode} onChange={(value) => {
+                setUninstallMode(value);
+                setUninstallAgentId("");
+              }} options={SSH_MODE_OPTIONS} />
+            </div>
+            <div>
             <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
               同步吊销控制台 Agent（可选）
             </label>
@@ -308,6 +332,7 @@ export function SshDeployPanel({
               onChange={setUninstallAgentId}
               options={activeAgentOptions}
             />
+            </div>
           </div>
         )}
 
@@ -417,7 +442,7 @@ export function SshDeployPanel({
 
         {panelMode === "deploy" && (
           <>
-            {mode === "sniff" ? (
+            {usesSniff && (
               <div className="grid min-w-0 gap-3 sm:grid-cols-2">
                 <div className="min-w-0">
                   <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
@@ -442,7 +467,8 @@ export function SshDeployPanel({
                   />
                 </div>
               </div>
-            ) : (
+            )}
+            {(usesProxy || mode === "mirror") && (
               <div className="grid min-w-0 gap-3 sm:grid-cols-2">
                 <div className="min-w-0">
                   <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
@@ -455,7 +481,7 @@ export function SshDeployPanel({
                     placeholder=":18080"
                   />
                 </div>
-                {mode === "proxy" ? (
+                {usesProxy ? (
                   <div className="min-w-0">
                     <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
                       上游目标地址
@@ -465,6 +491,7 @@ export function SshDeployPanel({
                       value={target}
                       onChange={(e) => setTarget(e.target.value)}
                       placeholder="http://127.0.0.1:8080"
+                      required
                     />
                   </div>
                 ) : (
@@ -515,12 +542,17 @@ export function SshDeployPanel({
                   ? "正在通过 SSH 部署..."
                   : "正在通过 SSH 卸载..."
                 : panelMode === "deploy"
-                  ? "开始 SSH 在线部署"
+                  ? mode === "sniff_proxy" ? "部署旁路抓包和反向代理" : "开始 SSH 在线部署"
                   : "开始 SSH 远程卸载"}
             </span>
           </button>
         </div>
       </form>
+      {confirmUninstall && <ConfirmDialog title="远程卸载探针？" target={host.trim()+":"+(Number(port)||22)+" · "+uninstallMode}
+        description={"将通过 SSH 卸载该模式的采集服务，清理配置与程序文件。" + (uninstallAgentId
+          ? "同时吊销关联探针 "+(agents.find(a=>a.id===uninstallAgentId)?.name ?? uninstallAgentId)+" 的凭据。"
+          : "控制台中的探针凭据会保留。")}
+        confirmLabel="卸载探针" onDismiss={()=>setConfirmUninstall(false)} onConfirm={()=>void handleUninstall()}/>}
 
       {(submitting || steps.length > 0 || resultError) && (
         <div className="mt-4 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-800 dark:bg-slate-950/60">
@@ -528,7 +560,7 @@ export function SshDeployPanel({
             <span>执行进度与步骤日志</span>
             {resultOk === true && (
               <span className="text-emerald-600 dark:text-emerald-400">
-                {panelMode === "deploy" ? "部署成功" : "卸载成功"}
+                {panelMode === "deploy" ? "SSH 安装完成" : "卸载成功"}
               </span>
             )}
             {resultOk === false && (

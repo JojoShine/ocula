@@ -148,8 +148,8 @@ export const GLOSSARY: Record<GlossaryKey, GlossaryEntry> = {
     key: "agent_modes",
     title: "采集模式 sniff / proxy / mirror / HAR",
     summary:
-      "支持零侵入旁路抓包（sniff，无需修改 Nginx 配置）、代理转发（proxy）、旁路流量镜像（mirror）与离线 HAR 导入四种接入方式。",
-    why: "无需改造业务代码或网关配置即可快速覆盖线上与测试环境，2 分钟内上报心跳的探针计为在线。",
+      "Linux 支持旁路抓包（sniff），无需改动 Nginx。反向代理（proxy）需要接入所选流量，支持 Linux 与 macOS。也可使用流量镜像（mirror）或离线 HAR 导入。",
+    why: "Linux 可以让旁路抓包和反向代理独立同机运行。2 分钟内上报心跳的探针计为在线。",
   },
   closure_rate: {
     key: "closure_rate",

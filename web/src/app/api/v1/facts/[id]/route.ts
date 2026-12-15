@@ -2,9 +2,7 @@ import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
-import ephemeralVault, {
-  getBatchPersistentRawEvidenceStatus,
-} from "@/lib/ephemeral-vault";
+import { revealBatchPersistentRawEvidence } from "@/lib/ephemeral-vault";
 import {
   jsonError,
   parseJsonBody,
@@ -15,6 +13,7 @@ import {
   buildBaselineSignatureFromFact,
   computeExpiresAtFromTtlDays,
 } from "@/lib/governance";
+import { RISK_EVIDENCE_WHERE, isFactEligible } from "@/lib/fact-eligibility";
 
 const PatchFactSchema = z.object({
   status: z
@@ -52,6 +51,7 @@ export async function GET(
       },
       rule: true,
       evidences: {
+        where: RISK_EVIDENCE_WHERE,
         orderBy: [{ occurredAt: "desc" }],
         include: {
           agent: {
@@ -64,39 +64,44 @@ export async function GET(
           },
         },
       },
+      _count: {
+        select: {
+          evidences: { where: RISK_EVIDENCE_WHERE },
+        },
+      },
     },
   });
 
-  if (!fact) {
+  if (
+    !fact ||
+    !isFactEligible({
+      excludedAt: fact.excludedAt,
+      status: fact.status,
+      asset: fact.asset,
+      evidenceCount: fact._count.evidences,
+    })
+  ) {
     return jsonError("Risk fact not found", 404);
   }
 
-  const persistentStatusMap = await getBatchPersistentRawEvidenceStatus(
-    fact.evidences.map((ev) => ev.id)
-  );
+  const { _count: _factCount, ...factData } = fact;
+  void _factCount;
+
+  const evidenceIds = factData.evidences.map((ev) => ev.id);
+  const revealedMap = await revealBatchPersistentRawEvidence(evidenceIds);
 
   const factWithEphemeralFlags = {
-    ...fact,
-    evidences: fact.evidences.map((ev) => {
-      const dbStatus = persistentStatusMap.get(ev.id);
-      if (dbStatus?.available) {
+    ...factData,
+    evidences: factData.evidences.map((ev) => {
+      const revealed = revealedMap.get(ev.id);
+      if (revealed) {
         return {
           ...ev,
           hasEphemeralPlaintext: true,
           ephemeralAvailable: true,
-          ephemeralExpiresAt: dbStatus.expiresAt,
-          rawStorageMode: "database_encrypted" as const,
-        };
-      }
-
-      const memExpiresAt = ephemeralVault.getExpiresAt(ev.id);
-      if (memExpiresAt !== null) {
-        return {
-          ...ev,
-          hasEphemeralPlaintext: true,
-          ephemeralAvailable: true,
-          ephemeralExpiresAt: memExpiresAt,
-          rawStorageMode: "memory" as const,
+          ephemeralExpiresAt: revealed.expiresAt,
+          rawStorageMode: revealed.storage,
+          rawPacket: revealed.raw,
         };
       }
 
@@ -106,14 +111,39 @@ export async function GET(
         ephemeralAvailable: false,
         ephemeralExpiresAt: null,
         rawStorageMode: "none" as const,
+        rawPacket: null,
       };
     }),
   };
 
-  return NextResponse.json({
-    fact: factWithEphemeralFlags,
-    sensitiveFields: fact.endpoint.sensitiveFields,
-  });
+  const hasAnyRawPacket = revealedMap.size > 0;
+  if (hasAnyRawPacket) {
+    await writeAuditLog({
+      actor: auth.username,
+      action: "evidence.view_raw_batch",
+      targetType: "risk_fact",
+      targetId: id,
+      detailJson: {
+        factId: id,
+        revealedCount: revealedMap.size,
+        evidenceIds: Array.from(revealedMap.keys()),
+      },
+    });
+  }
+
+  return NextResponse.json(
+    {
+      fact: factWithEphemeralFlags,
+      sensitiveFields: fact.endpoint.sensitiveFields,
+    },
+    hasAnyRawPacket
+      ? {
+          headers: {
+            "Cache-Control": "no-store",
+          },
+        }
+      : undefined
+  );
 }
 
 export async function PATCH(
@@ -137,6 +167,7 @@ export async function PATCH(
   const existing = await prisma.riskFact.findUnique({
     where: { id },
     include: {
+      asset: { select: { inventoryExcluded: true } },
       rule: { select: { code: true } },
       endpoint: {
         include: {
@@ -151,6 +182,7 @@ export async function PATCH(
         },
       },
       evidences: {
+        where: RISK_EVIDENCE_WHERE,
         orderBy: [{ occurredAt: "desc" }],
         take: 10,
         select: {
@@ -158,19 +190,39 @@ export async function PATCH(
           matchedCount: true,
         },
       },
+      _count: {
+        select: {
+          evidences: { where: RISK_EVIDENCE_WHERE },
+        },
+      },
     },
   });
-  if (!existing) {
+  if (
+    !existing ||
+    !isFactEligible({
+      excludedAt: existing.excludedAt,
+      status: existing.status,
+      asset: existing.asset,
+      evidenceCount: existing._count.evidences,
+    })
+  ) {
     return jsonError("Risk fact not found", 404);
   }
 
   const data = parsed.data;
+  const markingFalsePositive = data.status === "false_positive";
   const { updatedFact, createdWhitelist } = await prisma.$transaction(
     async (tx) => {
       const updated = await tx.riskFact.update({
         where: { id },
         data: {
           ...(data.status !== undefined ? { status: data.status } : {}),
+          ...(markingFalsePositive
+            ? {
+                excludedAt: new Date(),
+                excludedReason: "false_positive_marked",
+              }
+            : {}),
           ...(data.assignee !== undefined ? { assignee: data.assignee } : {}),
           ...(data.resolutionNote !== undefined
             ? { resolutionNote: data.resolutionNote }
@@ -237,6 +289,8 @@ export async function PATCH(
       nextStatus: updatedFact.status,
       assignee: updatedFact.assignee,
       resolutionNote: updatedFact.resolutionNote,
+      excludedAt: updatedFact.excludedAt?.toISOString() ?? null,
+      excludedReason: updatedFact.excludedReason ?? null,
       whitelistId: createdWhitelist?.id ?? null,
       whitelistExpiresAt: createdWhitelist?.expiresAt?.toISOString() ?? null,
     },

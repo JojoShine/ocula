@@ -46,6 +46,7 @@ function createMockDb(): { db: PrismaClient; store: MockStore } {
           serviceName: null,
           owner: null,
           tags: [],
+          inventoryExcluded: false,
           ...data,
         };
         store.assets.push(rec);
@@ -70,21 +71,23 @@ function createMockDb(): { db: PrismaClient; store: MockStore } {
       }: {
         where: {
           id?: string;
-          assetId_method_normalizedPath?: {
+          assetId_method_normalizedPath_observedPort?: {
             assetId: string;
             method: string;
             normalizedPath: string;
+            observedPort: number;
           };
         };
       }) => {
-        if (where.assetId_method_normalizedPath) {
-          const { assetId, method, normalizedPath } = where.assetId_method_normalizedPath;
+        if (where.assetId_method_normalizedPath_observedPort) {
+          const { assetId, method, normalizedPath, observedPort } = where.assetId_method_normalizedPath_observedPort;
           return (
             store.endpoints.find(
               (e) =>
                 e.assetId === assetId &&
                 e.method === method &&
-                e.normalizedPath === normalizedPath
+                e.normalizedPath === normalizedPath &&
+                e.observedPort === observedPort
             ) ?? null
           );
         }
@@ -194,7 +197,15 @@ function createMockDb(): { db: PrismaClient; store: MockStore } {
         );
       },
       create: async ({ data }: { data: Record<string, unknown> }) => {
-        const rec = { id: nextId("fact"), assignee: null, resolutionNote: null, ...data };
+        const rec = {
+          id: nextId("fact"),
+          assignee: null,
+          resolutionNote: null,
+          excludedAt: null,
+          excludedReason: null,
+          supersededByFactId: null,
+          ...data,
+        };
         store.riskFacts.push(rec);
         return rec;
       },
@@ -322,11 +333,336 @@ describe("ingest.ts", () => {
   let store: MockStore;
   let windowStore: SlidingWindowStore;
 
+  it("records a password on a verified plaintext packet hop with sanitized transport evidence", async () => {
+    const login = makeEvent({
+      host: "tbtparent.me", method: "POST", rawPath: "/surveys/api/auth/login",
+      normalizedPath: "/surveys/api/auth/login", authType: "cookie",
+      plaintextHttp: { scope: "loopback", destinationPort: 3218 },
+      findings: [{ direction: "request_body", jsonPath: "$.password", dataType: "password", level: "L4", matchedCount: 1, maskedSample: "[REDACTED_PASSWORD]" }],
+      maskedRequest: {
+        queryKeys: [], headerKeys: ["content-type", "cookie"], maskedQuery: "", contentType: "application/json",
+        bodyPreview: { kind: "json", shape: '{"password":"fixture-value"}' },
+      },
+    });
+    await ingestEvents([login], { db, windowStore });
+    await ingestEvents([{ ...login, plaintextHttp: undefined }], { db, windowStore, sniffTraffic: true });
+    await ingestEvents([{ ...login, findings: [{ ...login.findings[0], direction: "response_body" }] }], { db, windowStore, sniffTraffic: true });
+    await ingestEvents([{ ...login, findings: [{ ...login.findings[0], jsonPath: "$.password_policy" }] }], { db, windowStore, sniffTraffic: true });
+    const rule = store.riskRules.find((item) => item.code === "CLEARTEXT_PASSWORD_TRANSPORT");
+    expect(store.riskFacts.some((fact) => fact.ruleId === rule?.id)).toBe(false);
+
+    await ingestEvents([login], { db, windowStore, sniffTraffic: true });
+    const fact = store.riskFacts.find((item) => item.ruleId === rule?.id);
+    expect(fact).toMatchObject({ status: "open", occurrenceCount: 1 });
+    expect(store.factEvidences.find((item) => item.factId === fact?.id)).toMatchObject({
+      matchedDataTypes: ["password"], matchedPaths: ["$.password"],
+      maskedRequestJson: {
+        plaintextHttp: { scope: "loopback", destinationPort: 3218 },
+        bodyPreview: { kind: "json", shape: '{"password":"[已遮蔽]"}' },
+      },
+    });
+  });
+
   beforeEach(() => {
     const created = createMockDb();
     db = created.db;
     store = created.store;
     windowStore = new SlidingWindowStore();
+  });
+
+  const phones = {
+    direction: "response_body", jsonPath: "$.data.items[*].phone_number", dataType: "cn_phone",
+    level: "L3", matchedCount: 3, maskedSample: "138****5678",
+  } as const;
+
+  it("checks the original trace header before discarding an older agent's phone match", async () => {
+    const event = makeEvent({ authType: "none", findings: [{
+      ...phones, direction: "header", jsonPath: "$.header.x-request-id", matchedCount: 1,
+    }] });
+    const withId = (value: string) => ({ ...event, ephemeralRaw: { requestHeaders: { "X-Request-ID": value } } });
+    await ingestEvents([withId("e0c43961-cdef-41ca-b35c-a13812345678")], { db, windowStore });
+    expect(store.sensitiveFields).toHaveLength(0);
+    expect(store.riskFacts).toHaveLength(0);
+    await ingestEvents([event, withId("13812345678")], { db, windowStore });
+    expect(store.sensitiveFields).toMatchObject([{ hitCount: 2 }]);
+  });
+
+  it("keeps reviewed routes in inventory while retaining independent exposure rules", async () => {
+    const admin = makeEvent({ host: "www.counttech.cloud", rawPath: "/api/admins", normalizedPath: "/api/admins", findings: [phones] });
+    const project = makeEvent({ host: "tbtparent.me", rawPath: "/projects/42", normalizedPath: "/projects/{id}" });
+    await ingestEvents([admin, project], { db, windowStore });
+    expect(store.endpoints.map(ep => ep.isShadow)).toEqual([false, false]);
+    expect(store.riskFacts).toHaveLength(0);
+    expect(store.sensitiveFields).toMatchObject([{ dataType: "cn_phone", maxBatchCount: 3 }]);
+    await ingestEvents([{ ...admin, authType: "none" }, { ...admin, findings: [{ ...phones, matchedCount: 20 }], responseDistinctPhoneCount: 20 }], { db, windowStore });
+    expect(store.riskFacts.map(f => store.riskRules.find(r => r.id === f.ruleId)?.code))
+      .toEqual(["UNAUTH_SENSITIVE_PLAINTEXT", "BULK_SENSITIVE_EXPORT"]);
+    store.assets[0].status = "registered";
+    await ingestEvents([{ ...admin, rawPath: "/api/new", normalizedPath: "/api/new" },
+      { ...admin, host: "www.counttech.cloud:6002" }, { ...project, method: "POST" }], { db, windowStore });
+    expect(store.endpoints.slice(2).map(ep => ep.isShadow)).toEqual([true, true, true]);
+  });
+
+  it("lowers only small authenticated phone reads and preserves a higher risk on repeat", async () => {
+    const event = makeEvent({ findings: [phones] });
+    await ingestEvents([event], { db, windowStore });
+    expect(store.riskFacts).toMatchObject([{ severity: "medium", priorityScore: 38, maxAffectedRecords: 3 }]);
+    await ingestEvents([{ ...event, findings: [{ ...phones, matchedCount: 5 }] }, event], { db, windowStore });
+    expect(store.riskFacts).toMatchObject([{ severity: "high", maxAffectedRecords: 5 }]);
+  });
+
+  it("honors a locally enforced high shadow severity for small reads", async () => {
+    await ingestEvents([makeEvent()], { db, windowStore });
+    const rule = store.riskRules.find(r => r.code === "SHADOW_API_SENSITIVE_FLOW")!;
+    rule.localOverrideJson = { severity: "high" };
+    await ingestEvents([makeEvent({ findings: [phones] })], { db, windowStore });
+    expect(store.riskFacts).toMatchObject([{ severity: "high" }]);
+  });
+
+  it.each([
+    { authType: "none" }, { authType: "cookie" }, { statusCode: 403 }, { method: "POST" },
+    { findings: [{ ...phones, direction: "query" }] },
+    { findings: [phones, { ...phones, dataType: "private_key", level: "L4" }] },
+  ] satisfies Partial<IngestEvent>[])("keeps higher-risk shadow flow at high for %j", async (overrides) => {
+    await ingestEvents([makeEvent({ findings: [phones], ...overrides })], { db, windowStore });
+    const rule = store.riskRules.find(r => r.code === "SHADOW_API_SENSITIVE_FLOW");
+    expect(store.riskFacts.find(f => f.ruleId === rule?.id)?.severity).toBe("high");
+  });
+
+  it("uses domain or non-loopback IP as the asset and keeps explicit ports on interfaces", async () => {
+    const hosts = [
+      " Example.COM. ", "example.com:6002", "example.com:6002", "example.com:3001",
+      "api.example.com:6002", "192.0.2.10:6002", "[2001:db8::10]:8443",
+      "[::ffff:192.0.2.10]:6002",
+      "127.0.0.1:7001", "127.3.4.5:3001", "LOCALHOST.:31000", "svc.localhost",
+      "[::1]:6002", "[::ffff:127.0.0.1]:6002", "0.0.0.0:6002", "[::]:443",
+      "example.com:0", "example.com:65536", "http://example.com:6002",
+    ];
+    const result = await ingestEvents(hosts.map((host) => makeEvent({ host })), { db, windowStore });
+    expect(result.processedEvents).toBe(hosts.length);
+    expect(store.assets.map((asset) => asset.host)).toEqual([
+      "example.com", "api.example.com", "192.0.2.10", "[2001:db8::10]",
+    ]);
+    const main = store.endpoints.filter((ep) => ep.assetId === store.assets[0].id);
+    expect(main.map((ep) => [ep.observedPort, ep.hitCount])).toEqual([
+      [0, 1], [6002, 2], [3001, 1],
+    ]);
+    expect(store.endpoints.filter((ep) => ep.assetId === store.assets[2].id)).toHaveLength(1);
+  });
+
+  it("drops only the reviewed management metadata and recognizes successful signed traffic", async () => {
+    const base = "/custom-app/api/v1/internal/management";
+    const monitor = `${base}/service-monitor`;
+    const scheduler = `${base}/operations/content/scheduled`;
+    const event = makeEvent({
+      host: "tbtparent.me", authType: "none", rawPath: monitor, normalizedPath: monitor,
+      maskedRequest: {
+        queryKeys: [], maskedQuery: "", contentType: "application/json",
+        headerKeys: ["x-management-key", "x-management-time", "x-management-nonce",
+          "x-management-actor", "x-management-signature"],
+      },
+      maskedResponseSnippet: '{"requests":{"durationSum":1117.7386771390313}}',
+      findings: [
+        { direction: "header", jsonPath: "$.header.x-management-signature",
+          dataType: "bank_card", level: "L4", matchedCount: 1, maskedSample: "3107****0696" },
+        { direction: "header", jsonPath: "$.header.x-management-nonce",
+          dataType: "cn_phone", level: "L3", matchedCount: 1, maskedSample: "132****3152" },
+        { direction: "response_body", jsonPath: "$.requests.durationSum",
+          dataType: "cn_phone", level: "L3", matchedCount: 1, maskedSample: "138****1234" },
+      ],
+    });
+    await ingestEvents([
+      event,
+      { ...event, rawPath: scheduler, normalizedPath: scheduler, maskedResponseSnippet: "[]", findings: event.findings.slice(0,2) },
+    ], { db, windowStore });
+
+    expect(store.endpoints.map(({ authType, isShadow }) => ({ authType, isShadow }))).toEqual([
+      { authType: "management_signature", isShadow: false },
+      { authType: "management_signature", isShadow: false },
+    ]);
+    expect(store.sensitiveFields).toHaveLength(0);
+    expect(store.riskFacts).toHaveLength(0);
+
+    await ingestEvents([
+      { ...event, host: "other.example" },
+      { ...event, host: "tbtparent.me:6002" },
+      { ...event, maskedRequest: { ...event.maskedRequest, headerKeys: ["x-management-signature"] } },
+      { ...event, maskedResponseSnippet: '{"requests":{"durationSum":"138****1234"}}' },
+      { ...event, maskedResponseSnippet: '{"privateKey":"[REDACTED_PRIVATE_KEY]"}', findings: [{
+        direction: "response_body", jsonPath: "$.privateKey", dataType: "private_key",
+        level: "L4", matchedCount: 1, maskedSample: "[REDACTED_PRIVATE_KEY]",
+      }] },
+    ], { db, windowStore });
+
+    const reviewedEndpointId = store.endpoints[0].id;
+    expect(store.endpoints.slice(2).every((item) => item.authType === "none")).toBe(true);
+    expect(store.sensitiveFields.filter((item) => item.endpointId === reviewedEndpointId).map((item) => item.jsonPath))
+      .toEqual(["$.header.x-management-signature", "$.header.x-management-nonce", "$.requests.durationSum", "$.privateKey"]);
+    expect(store.riskFacts.filter((item) => item.endpointId === reviewedEndpointId).map((item) => {
+      return store.riskRules.find((rule) => rule.id === item.ruleId)?.code;
+    })).toEqual(["UNAUTH_SENSITIVE_PLAINTEXT", "SECRET_KEY_RESPONSE_LEAK"]);
+  });
+
+  it("keeps 404-only activity out of risks and groups repeated authorization failures", async () => {
+    const start = Date.now() - 120_000;
+    const probes = (host: string, first: number, count: number, offset = 0, statusCode = 403) =>
+      Array.from({ length: count }, (_, index) => makeEvent({
+        host,
+        sourceIp: "192.0.2.10",
+        rawPath: `/probe-${first + index}`,
+        normalizedPath: `/probe-${first + index}`,
+        statusCode,
+        occurredAt: new Date(start + offset + index * 100).toISOString(),
+      }));
+    await ingestEvents(probes("first.example", 200, 30, 0, 404), { db, windowStore });
+    await ingestEvents([
+      ...probes("first.example", 0, 24),
+      ...probes("second.example", 0, 1, 2_400),
+    ], { db, windowStore });
+    const probeRule = store.riskRules.find((rule) => rule.code === "AUTOMATED_REDTEAM_BURST");
+    const probeFacts = () => store.riskFacts.filter((fact) => fact.ruleId === probeRule?.id);
+    expect(probeFacts()).toHaveLength(0);
+
+    await ingestEvents(probes("first.example", 24, 10, 2_500), { db, windowStore });
+    expect(probeFacts()).toHaveLength(1);
+    await ingestEvents(probes("first.example", 100, 30, 65_000), { db, windowStore });
+    expect(probeFacts()).toHaveLength(2);
+  });
+
+  it("recognizes reviewed service routes and preserves detections outside their verified scope", async () => {
+    const login = "/api/auth";
+    const config = "/api/system/system-config";
+    const preview = "/task-sprite/library/preview-sandbox/local.fixture/bundle/index.html";
+    const passwordPolicy = {
+      direction: "response_body", jsonPath: "$.data.password_policy", dataType: "password",
+      level: "L4", matchedCount: 1, maskedSample: "[REDACTED_PASSWORD]",
+    } as const;
+    const body = makeEvent({
+      host: "tbtparent.me", rawPath: config, normalizedPath: config, authType: "none",
+      findings: [passwordPolicy], maskedResponseSnippet: '{"success":true,"data":{"password_policy":"standard"}}',
+    });
+    await ingestEvents([
+      { ...body, method: "POST", rawPath: login, normalizedPath: login, findings: [] },
+      body,
+      { ...body, rawPath: preview, normalizedPath: preview, findings: [{
+        ...passwordPolicy, jsonPath: "$raw", dataType: "cn_phone", level: "L3",
+      }] },
+      { ...body, host: "other.example" },
+      { ...body, host: "tbtparent.me:6002" },
+      { ...body, maskedResponseSnippet: '{"success":true,"data":{"password_policy":"unexpected"}}' },
+    ], { db, windowStore });
+
+    expect(store.endpoints[0].isShadow).toBe(false);
+    expect(store.endpoints[1].isShadow).toBe(false);
+    expect(store.endpoints[2].authType).toBe("signed_link");
+    expect(store.sensitiveFields.filter(field => field.endpointId === store.endpoints[1].id))
+      .toEqual([expect.objectContaining({ jsonPath: "$.data.password_policy", hitCount: 1 })]);
+    const unauthRuleId = store.riskRules.find(rule => rule.code === "UNAUTH_SENSITIVE_PLAINTEXT")?.id;
+    const unauth = store.riskFacts.filter(fact => fact.ruleId === unauthRuleId);
+    expect(unauth.map(fact => fact.endpointId)).toEqual([
+      store.endpoints[3].id, store.endpoints[4].id, store.endpoints[1].id,
+    ]);
+  });
+
+  it("keeps the reviewed PUT password policy out of risk facts and still reports separate secrets", async () => {
+    const path = "/api/system/system-config";
+    const policy = {
+      direction: "response_body", jsonPath: "$.data.password_policy", dataType: "password",
+      level: "L4", matchedCount: 1, maskedSample: "[REDACTED_PASSWORD]",
+    } as const;
+    const event = makeEvent({
+      host: "tbtparent.me", method: "PUT", rawPath: path, normalizedPath: path, authType: "bearer",
+      findings: [policy], maskedResponseSnippet: '{"data":{"password_policy":"[REDACTED_PASSWORD]"}}',
+      ephemeralRaw: { responseBody: '{"data":{"password_policy":"standard"}}' },
+    });
+    const result = await ingestEvents([event], { db, windowStore });
+    expect(result.factsTriggered).toBe(0);
+    expect(store.sensitiveFields).toHaveLength(0);
+
+    await ingestEvents([{ ...event, findings: [policy, { ...policy, jsonPath: "$.data.client_secret", dataType: "secret_key" }] }], { db, windowStore });
+    const leakRule = store.riskRules.find(rule => rule.code === "SECRET_KEY_RESPONSE_LEAK");
+    expect(store.riskFacts).toContainEqual(expect.objectContaining({ ruleId: leakRule?.id, occurrenceCount: 1 }));
+    expect(store.factEvidences.every(row => !(row.matchedPaths as string[]).includes(policy.jsonPath))).toBe(true);
+
+    await ingestEvents([{ ...event, ephemeralRaw: { responseBody: '{"data":{"password_policy":"unexpected"}}' } }], { db, windowStore });
+    expect(store.riskFacts).toContainEqual(expect.objectContaining({ ruleId: leakRule?.id, occurrenceCount: 2 }));
+  });
+
+  it("counts unique phones across response fields and requires evidence from legacy Agents", async () => {
+    const rows = Array.from({ length: 20 }, () => ({ userPhone: "19900000000", visitorPhone: "19900000000" }));
+    const responseBody = JSON.stringify({ records: rows });
+    const event = makeEvent({
+      authType: "bearer", responseBytes: Buffer.byteLength(responseBody),
+      findings: ["$.records[*].userPhone", "$.records[*].visitorPhone"].map(jsonPath => ({
+        direction: "response_body", jsonPath, dataType: "cn_phone", level: "L3", matchedCount: 20,
+        maskedSample: "199****0000",
+      })),
+    });
+    const options = { db, windowStore };
+    const bulkFacts = () => store.riskFacts.filter(fact => fact.ruleId === store.riskRules.find(rule => rule.code === "BULK_SENSITIVE_EXPORT")?.id);
+    await ingestEvents([
+      { ...event, responseDistinctPhoneCount: 1 },
+      { ...event, ephemeralRaw: { responseBody } },
+      { ...event, ephemeralRaw: { responseSnippet: responseBody.slice(0, 110), truncated: true } },
+      event,
+    ], options);
+    expect(bulkFacts()).toHaveLength(0);
+    await ingestEvents([{ ...event, responseDistinctPhoneCount: 20 }], options);
+    expect(bulkFacts()).toEqual([expect.objectContaining({ occurrenceCount: 1, maxAffectedRecords: 20 })]);
+
+    const secret = { direction: "response_body", dataType: "secret_key", level: "L4", matchedCount: 19,
+      jsonPath: "$.secrets[*]", maskedSample: "[REDACTED]" } as const;
+    await ingestEvents([{ ...event, findings: [...event.findings, secret], responseDistinctPhoneCount: 1 }], options);
+    expect(bulkFacts()).toEqual([expect.objectContaining({ occurrenceCount: 2, maxAffectedRecords: 20 })]);
+  });
+
+  it("closes only reviewed response fields on the expected successful route", async () => {
+    const token = {
+      direction: "response_body", jsonPath: "$.data.token", dataType: "jwt",
+      level: "L4", matchedCount: 1, maskedSample: "[REDACTED]",
+    } as const;
+    const event = makeEvent({
+      host: "verified.example", method: "POST", rawPath: "/api/public/receipt", normalizedPath: "/api/public/receipt",
+      authType: "none", findings: [], maskedResponseSnippet: '{"success":true}',
+    });
+    await ingestEvents([event], { db, windowStore });
+    const rule = store.riskRules.find((item) => item.code === "UNAUTH_SENSITIVE_PLAINTEXT")!;
+    rule.ruleConfigJson = { reviewedSuccessResponses: [{
+      host: "verified.example", method: "POST", path: "/api/public/receipt", marker: "success_true",
+      fields: [{ path: "$.data.token", type: "jwt" }],
+    }] };
+    await ingestEvents([{ ...event, findings: [token] }], { db, windowStore });
+    expect(store.riskFacts.some((fact) => fact.ruleId === rule.id)).toBe(false);
+    for (const unexpected of [
+      { ...event, host: "other.example", findings: [token] },
+      { ...event, statusCode: 401, findings: [token] },
+      { ...event, maskedResponseSnippet: '{"success":false}', findings: [token] },
+      { ...event, findings: [{ ...token, matchedCount: 2 }] },
+      { ...event, findings: [token, { ...token, jsonPath: "$.password", dataType: "password" }] },
+    ] as IngestEvent[]) {
+      await ingestEvents([unexpected], { db, windowStore });
+    }
+    const factIds = store.riskFacts.filter((fact) => fact.ruleId === rule.id).map((fact) => fact.id);
+    expect(store.factEvidences.filter((evidence) => factIds.includes(evidence.factId))).toHaveLength(5);
+  });
+
+  it("requires a sensitive response finding for the unauthenticated disclosure rule", async () => {
+    const requestMatch = {
+      direction: "header", jsonPath: "$.header.x-management-signature", dataType: "bank_card",
+      level: "L4", matchedCount: 1, maskedSample: "[REDACTED]",
+    } as const;
+    const event = makeEvent({ authType: "none", findings: [requestMatch] });
+    await ingestEvents([event], { db, windowStore });
+    const rule = store.riskRules.find((rule) => rule.code === "UNAUTH_SENSITIVE_PLAINTEXT");
+    expect(rule).toBeDefined();
+    expect(store.riskFacts.some((fact) => fact.ruleId === rule?.id)).toBe(false);
+
+    await ingestEvents([{ ...event, findings: [
+      requestMatch, { ...requestMatch, direction: "response_body", jsonPath: "$.card" },
+    ] }], { db, windowStore });
+    const fact = store.riskFacts.find((fact) => fact.ruleId === rule?.id);
+    expect(fact).toBeDefined();
+    expect(store.factEvidences.find((evidence) => evidence.factId === fact?.id)?.matchedPaths).toEqual(["$.card"]);
   });
 
   it("auto-infers shadow Asset, ApiEndpoint, SensitiveField and merges metrics/keys", async () => {
@@ -399,6 +735,7 @@ describe("ingest.ts", () => {
         makeEvent({
           occurredAt: new Date(baseMs).toISOString(),
           authType: "none",
+          responseDistinctPhoneCount: 10,
           findings: [
             {
               direction: "response_body",
@@ -507,16 +844,16 @@ describe("ingest.ts", () => {
       store.riskFacts.some((f) => ruleCodeById.get(f.ruleId as string) === "IDOR_TRAVERSAL_BURST")
     ).toBe(true);
 
-    // Rule 8: AUTOMATED_REDTEAM_BURST (>= 25 probes of 401/403/404 within 60s from same sourceIp)
+    // Rule 8: AUTOMATED_REDTEAM_BURST (>= 25 probes of 401/403 within 60s from same sourceIp)
     const probeEvents: IngestEvent[] = [];
-    const statuses = [401, 403, 404];
+    const statuses = [401, 403];
     for (let i = 0; i < 24; i += 1) {
       probeEvents.push(
         makeEvent({
           occurredAt: new Date(baseMs + i * 1000).toISOString(),
           normalizedPath: `/admin/probe-${i}`,
           rawPath: `/admin/probe-${i}`,
-          statusCode: statuses[i % 3],
+          statusCode: statuses[i % 2],
           sourceIp: "198.51.100.77",
           actorHash: "",
           findings: [],
@@ -535,7 +872,7 @@ describe("ingest.ts", () => {
           occurredAt: new Date(baseMs + 25_000).toISOString(),
           normalizedPath: "/admin/probe-25",
           rawPath: "/admin/probe-25",
-          statusCode: 404,
+          statusCode: 403,
           sourceIp: "198.51.100.77",
           actorHash: "",
           findings: [],
@@ -662,9 +999,9 @@ describe("ingest.ts", () => {
     expect(unauthFact.reopenCount).toBe(1);
     expect(unauthFact.occurrenceCount).toBe(2);
 
-    // false_positive stays false_positive while updating occurrenceCount
+    // false_positive is never resurrected or mutated by subsequent hits
     expect(shadowFact.status).toBe("false_positive");
-    expect(shadowFact.occurrenceCount).toBe(2);
+    expect(shadowFact.occurrenceCount).toBe(1);
   });
 
   it("retains recent 20 evidences plus the peak sample when fact evidences exceed 20", async () => {
@@ -810,4 +1147,34 @@ describe("ingest.ts", () => {
     expect(serializedEvidences).not.toContain(rawAk);
     expect(serializedEvidences).not.toContain(rawPassword);
   });
+});
+
+it("filters an older Agent's mirrored cache-buster matches before creating risk facts", async () => {
+  const { db, store } = createMockDb();
+  const number = "6000000000000000004";
+  const event: IngestEvent = {
+    occurredAt: new Date().toISOString(), host: "fixture.example", method: "POST",
+    rawPath: "/", normalizedPath: "/", statusCode: 404, authType: "none",
+    responseBytes: 0, sourceIp: "", actorHash: "",
+    maskedResponseSnippet: "", requestKeys: [], responseKeys: [],
+    maskedRequest: { queryKeys: ["_cb"], headerKeys: ["origin"], maskedQuery: "", contentType: "" },
+    securitySignals: [],
+    findings: [
+      { direction: "query", jsonPath: "$.query._cb", dataType: "bank_card", level: "L4", matchedCount: 1, maskedSample: "" },
+      { direction: "header", jsonPath: "$.header.origin", dataType: "bank_card", level: "L4", matchedCount: 1, maskedSample: "" },
+    ],
+    ephemeralRaw: { queryString: `_cb=${number}`, requestHeaders: { Origin: `https://fixture.example?_cb=${number}` } },
+  };
+  await ingestEvents([event], { db });
+  expect(store.riskFacts).toEqual([]);
+  expect(store.sensitiveFields).toEqual([]);
+
+  await ingestEvents([{
+    ...event,
+    findings: [{ direction: "query", jsonPath: "$.query.cardNumber", dataType: "bank_card",
+      level: "L4", matchedCount: 1, maskedSample: "" }],
+    ephemeralRaw: undefined,
+  }], { db });
+  expect(store.riskFacts.length).toBeGreaterThan(0);
+  expect(store.sensitiveFields.map(field => field.jsonPath)).toEqual(["$.query.cardNumber"]);
 });

@@ -8,6 +8,7 @@ import {
   requireAdminSession,
   writeAuditLog,
 } from "@/lib/api-auth";
+import { ELIGIBLE_FACT_WHERE } from "@/lib/fact-eligibility";
 
 const CreateRuleSchema = z.object({
   code: z
@@ -39,7 +40,9 @@ export async function GET(req: Request) {
     include: {
       _count: {
         select: {
-          riskFacts: true,
+          riskFacts: {
+            where: ELIGIBLE_FACT_WHERE,
+          },
         },
       },
     },

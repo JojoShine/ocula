@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/api-auth";
+import { buildFactListWhere } from "@/lib/fact-eligibility";
 
 export type GraphNodeType =
   | "asset"
@@ -119,6 +120,7 @@ function endpointNode(ep: {
   assetId: string;
   method: string;
   normalizedPath: string;
+  observedPort: number;
   authType: string;
   isShadow: boolean;
   hitCount: number;
@@ -134,6 +136,7 @@ function endpointNode(ep: {
       assetId: ep.assetId,
       method: ep.method,
       normalizedPath: ep.normalizedPath,
+      observedPort: ep.observedPort || null,
       authType: ep.authType,
       isShadow: ep.isShadow,
       hitCount: ep.hitCount,
@@ -246,16 +249,17 @@ export async function GET(req: Request) {
 
   const builder = new GraphBuilder(limit);
 
-  const factWhere: Prisma.RiskFactWhereInput = {
-    ...(severity ? { severity } : {}),
-    ...(status ? { status } : {}),
-  };
+  const factWhere: Prisma.RiskFactWhereInput = buildFactListWhere({
+    status,
+    severity,
+  });
 
   // Mode 1: Reverse lineage by dataType (SensitiveField -> ApiEndpoint -> Asset + RiskFact -> RiskRule)
   if (dataType) {
     const sfWhere: Prisma.SensitiveFieldWhereInput = {
       dataType,
       endpoint: {
+        asset: { inventoryExcluded: false },
         ...(assetId ? { assetId } : {}),
         ...(shadowOnly ? { isShadow: true } : {}),
       },
@@ -329,11 +333,13 @@ export async function GET(req: Request) {
   }
 
   // Mode 2: Fact-focused view when filtering by severity or status without assetId
-  if ((severity || status) && !assetId) {
+  if ((severity || (status && status !== "active")) && !assetId) {
     const facts = await prisma.riskFact.findMany({
       where: {
-        ...factWhere,
-        ...(shadowOnly ? { endpoint: { isShadow: true } } : {}),
+        AND: [
+          factWhere,
+          ...(shadowOnly ? [{ endpoint: { isShadow: true } }] : []),
+        ],
       },
       orderBy: [{ priorityScore: "desc" }, { lastSeenAt: "desc" }],
       take: limit,
@@ -392,7 +398,7 @@ export async function GET(req: Request) {
   // Mode 3: Forward expansion (by assetId) or full overview graph
   if (assetId) {
     const targetAsset = await prisma.asset.findUnique({
-      where: { id: assetId },
+      where: { id: assetId, inventoryExcluded: false },
     });
     if (targetAsset) {
       builder.addNode(assetNode(targetAsset));
@@ -401,6 +407,8 @@ export async function GET(req: Request) {
 
   const endpoints = await prisma.apiEndpoint.findMany({
     where: {
+      resourceKind: "api",
+      asset: { inventoryExcluded: false },
       ...(assetId ? { assetId } : {}),
       ...(shadowOnly ? { isShadow: true } : {}),
     },

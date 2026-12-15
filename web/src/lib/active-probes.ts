@@ -58,8 +58,8 @@ export interface ApiReverifyCandidate {
 
 const REQUEST_TIMEOUT_MS = 5_000;
 const MIN_REQUEST_INTERVAL_MS = 200; // <= 5 QPS
-const MAX_BODY_BYTES = 64 * 1024;
-const RAW_SNAPSHOT_MAX_CHARS = 8_192;
+const MAX_BODY_BYTES = 131_072;
+const RAW_SNAPSHOT_MAX_CHARS = 131_072;
 const CORS_PROBE_ORIGIN = "https://ocula-cors-probe.invalid";
 const USER_AGENT = "Ocula-ActiveAudit/1.2 (Authorized-Self-Check; Read-Only)";
 
@@ -123,6 +123,7 @@ function buildHttpRawSnapshot(params: {
   method: string;
   targetUrl: string;
   requestHeaders: Record<string, string>;
+  requestBody?: string;
   responseStatus: number;
   responseHeaders: Headers;
   responseBody: string;
@@ -137,6 +138,8 @@ function buildHttpRawSnapshot(params: {
     // Keep targetUrl as-is when not a full URL
   }
 
+  const requestLine = `${params.method} ${pathWithQuery} HTTP/1.1`.slice(0, 8192);
+  const requestBody = (params.requestBody ?? "").slice(0, RAW_SNAPSHOT_MAX_CHARS);
   const responseHeaders = headersToRecord(params.responseHeaders);
   const responseBody = params.responseBody.slice(0, RAW_SNAPSHOT_MAX_CHARS);
 
@@ -147,13 +150,17 @@ function buildHttpRawSnapshot(params: {
     .map(([k, v]) => `${k}: ${v}`)
     .join("\n");
 
-  const requestSnippet = [`${params.method} ${pathWithQuery}`, reqHeaderLines]
+  const requestSnippet = [
+    requestLine,
+    reqHeaderLines,
+    requestBody ? `\n${requestBody}` : "",
+  ]
     .filter(Boolean)
     .join("\n")
     .slice(0, RAW_SNAPSHOT_MAX_CHARS);
 
   const responseSnippet = [
-    `HTTP ${params.responseStatus}`,
+    `HTTP/1.1 ${params.responseStatus}`,
     respHeaderLines,
     responseBody ? `\n${responseBody}` : "",
   ]
@@ -162,8 +169,11 @@ function buildHttpRawSnapshot(params: {
     .slice(0, RAW_SNAPSHOT_MAX_CHARS);
 
   return {
+    requestLine,
     requestHeaders: params.requestHeaders,
     queryString: queryString.slice(0, RAW_SNAPSHOT_MAX_CHARS),
+    requestBody,
+    responseStatus: params.responseStatus,
     responseHeaders,
     responseBody,
     requestSnippet,

@@ -33,6 +33,104 @@ const SAMPLE_PASSWORD = "SuperSecret!Pass#2026";
 const SAMPLE_SECRET_KEY = "sk_live_9876543210abcdef_secret";
 
 describe("detector.ts", () => {
+  it("excludes UUID and trace digits without losing separate phone hits in HAR", () => {
+    const id = "e0c43961-cdef-41ca-b35c-a13812345678";
+    const request = { method: "GET", url: "https://fixture.example/projects/1", headers: [
+      { name: "X-Request-Id", value: id },
+      { name: "X-Request-Id", value: SAMPLE_PHONE },
+      { name: "X-Trace-Id", value: "abcde13812345678" },
+      { name: "traceparent", value: "00-0123456789abcdefabcde13812345678-0123456789abcdef-01" },
+    ] };
+    const response = { status: 200, content: { text: JSON.stringify({ id, note: id + " phone 13912345678" }) } };
+    const [event] = parseHarToIngestEvents({ log: { entries: [{ request, response }] } });
+    expect(event.findings).toMatchObject([
+      { dataType: "cn_phone", jsonPath: "$.header.x-request-id", matchedCount: 1 },
+      { dataType: "cn_phone", jsonPath: "$.note", matchedCount: 1 },
+    ]);
+    expect(event.responseDistinctPhoneCount).toBe(1);
+  });
+
+  it("ignores PEM labels in documentation but reports and masks embedded key material", () => {
+    const example = `if (!pem.startsWith("-----BEGIN PRIVATE KEY-----") || !pem.stripTrailing().endsWith("-----END PRIVATE KEY-----")) {}
+String body = pem.replace("-----BEGIN PRIVATE KEY-----", "").replace("-----END PRIVATE KEY-----", "");`;
+    for (const body of [example, JSON.stringify({ content: example }), maskValue("private_key", SAMPLE_PRIVATE_KEY)]) {
+      expect(inspectBodyText(body, "response_body").findings).toEqual([]);
+    }
+    for (const key of [
+      SAMPLE_PRIVATE_KEY,
+      "-----BEGIN OPENSSH PRIVATE KEY-----\\nMIIEpAIBAAKCAQEA7VZnSecretMaterial",
+      "[REDACTED]\n" + SAMPLE_PRIVATE_KEY,
+      "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,0123\n\nMIIEpAIBAAKCAQEA7VZnSecretMaterial",
+    ]) {
+      const { findings, maskedSnippet } = inspectBodyText(example + "\n" + key, "response_body");
+      expect(findings).toMatchObject([{ dataType: "private_key", matchedCount: 1 }]);
+      expect(maskedSnippet).not.toContain("MIIEpAIBAAKCAQEA");
+    }
+  });
+
+  it("ignores a mirrored cache buster while reporting independent card fields", () => {
+    const token = "6000000000000000004";
+    expect(isValidBankCardLuhn(token)).toBe(true);
+    const request = {
+      method: "POST", url: `https://fixture.example/?_cb=${token}`,
+      headers: [{ name: "Origin", value: `https://fixture.example?_cb=${token}` }],
+    };
+    const [event] = parseHarToIngestEvents({ log: { entries: [{ request }] } });
+    expect(event.findings).toEqual([]);
+
+    const [withCard] = parseHarToIngestEvents({ log: { entries: [{
+      request: { ...request, url: `${request.url}&cardNumber=${token}` },
+    }] } });
+    expect(withCard.findings.map(finding => finding.jsonPath)).toEqual(["$.query.cardNumber"]);
+
+    const [otherOrigin] = parseHarToIngestEvents({ log: { entries: [{
+      request: { ...request, headers: [{ name: "Origin", value: `https://other.example?_cb=${token}` }] },
+    }] } });
+    expect(otherOrigin.findings).toHaveLength(2);
+  });
+
+  it("ignores PII patterns inside a full management signature in HAR request headers", () => {
+    const signature = `a${SAMPLE_PHONE}F${VALID_BANK_CARD}${"b".repeat(35)}`;
+    const request = {
+      method: "GET",
+      url: "https://api.example.com/health",
+      headers: [
+        { name: "X-Management-Signature", value: signature },
+        { name: "X-Management-Nonce", value: `a${SAMPLE_PHONE}b${VALID_BANK_CARD}abc` },
+      ],
+    };
+    const [event] = parseHarToIngestEvents({ log: { entries: [{ request }] } });
+    expect(event.findings).toEqual([]);
+    expect(event.authType).toBe("none");
+    expect(event.maskedRequest?.headerKeys).toContain("x-management-signature");
+    expect(event.ephemeralRaw).toBeUndefined();
+
+    request.headers.push(
+      { name: "X-Management-Signature", value: SAMPLE_PHONE },
+      { name: "X-Contact", value: SAMPLE_PHONE }
+    );
+    const response = { content: { text: JSON.stringify({ card: VALID_BANK_CARD }) } };
+    const [mixedEvent] = parseHarToIngestEvents({ log: { entries: [{ request, response }] } });
+    expect(mixedEvent.findings.map(({ direction, jsonPath, dataType, matchedCount }) =>
+      [direction, jsonPath, dataType, matchedCount]
+    )).toEqual([
+      ["header", "$.header.x-management-signature", "cn_phone", 1],
+      ["header", "$.header.x-contact", "cn_phone", 1],
+      ["response_body", "$.card", "bank_card", 1],
+    ]);
+  });
+
+  it("ignores phone-like decimal digits in JSON measurements while detecting numeric phone and password fields", () => {
+    const { findings } = inspectBodyText(
+      '{"durationSum":11.13812345678,"phone":13812345678,"password":11.13812345678}',
+      "response_body"
+    );
+    expect(findings.map(({ jsonPath, dataType }) => [jsonPath, dataType])).toEqual([
+      ["$.phone", "cn_phone"],
+      ["$.password", "password"],
+    ]);
+  });
+
   describe("normalizePath & extractPathIdTokenSample", () => {
     it("collapses numeric IDs, snowflake IDs, UUIDs, hex hashes, and strips query/hash", () => {
       expect(normalizePath("/api/v1/users/12345/orders/9876543210123456789?page=1#top")).toBe(
@@ -295,4 +393,28 @@ describe("detector.ts", () => {
       expect(() => parseHarToIngestEvents({})).toThrow(/Invalid HAR 1\.2/);
     });
   });
+});
+it("keeps verified PUT password policy metadata out of HAR findings", () => {
+  const makeEntry = (method: string, passwordPolicy: string) => ({
+    request: { method, url: "https://tbtparent.me/api/system/system-config" },
+    response: { status: 200, content: { text: JSON.stringify({ data: { password_policy: passwordPolicy, client_secret: "fixture-secret" } }) } },
+  });
+  const [put, unknown, post] = parseHarToIngestEvents({ log: { entries: [makeEntry("PUT", "standard"), makeEntry("PUT", "unexpected"), makeEntry("POST", "standard")] } });
+  expect(put.findings.map(finding => finding.jsonPath)).toEqual(["$.data.client_secret"]);
+  expect(unknown.findings.map(finding => finding.jsonPath)).toContain("$.data.password_policy");
+  expect(post.findings.map(finding => finding.jsonPath)).toContain("$.data.password_policy");
+});
+
+it("counts distinct HAR response phones before masking across paths and value types", () => {
+  const phones = Array.from({ length: 20 }, (_, i) => `199${String(i).padStart(4, "0")}0000`);
+  const toEntry = (values: string[]) => ({
+    request: { method: "GET", url: "https://fixture.example/records" },
+    response: { status: 200, content: { text: JSON.stringify(values.map(phone => ({ phone, mirrored: Number(phone) }))) } },
+  });
+  const [repeated, distinct] = parseHarToIngestEvents({
+    log: { entries: [toEntry(Array(20).fill(phones[0])), toEntry(phones)] },
+  });
+  expect(repeated.responseDistinctPhoneCount).toBe(1);
+  expect(distinct.responseDistinctPhoneCount).toBe(20);
+  expect(distinct.findings.map(finding => finding.maskedSample)).toEqual(["199****0000", "199****0000"]);
 });

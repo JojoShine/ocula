@@ -117,4 +117,14 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
   }
 );
 
+export function Checkbox(props: Omit<React.InputHTMLAttributes<HTMLInputElement>, "type" | "className">) {
+  return (
+    <input
+      {...props}
+      type="checkbox"
+      className="size-3.5 shrink-0 cursor-pointer rounded align-middle accent-cyan-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/30 disabled:cursor-not-allowed disabled:opacity-50 dark:[color-scheme:dark]"
+    />
+  );
+}
+
 export default Input;

@@ -1,0 +1,17 @@
+[Unit]
+Description=Ocula local network counters
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /opt/ocula-network/sample.py eth0
+DynamicUser=yes
+StateDirectory=ocula-network
+StateDirectoryMode=0750
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=48M
+TimeoutStartSec=10

@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/api-auth";
 import { buildPaginationMeta, parsePaginationParams } from "@/lib/pagination";
+import { RISK_EVIDENCE_WHERE, buildFactListWhere } from "@/lib/fact-eligibility";
 
 export async function GET(req: Request) {
   const auth = requireAdminSession(req);
@@ -13,6 +14,8 @@ export async function GET(req: Request) {
   const severity = searchParams.get("severity")?.trim() || undefined;
   const source = searchParams.get("source")?.trim() || undefined;
   const assetId = searchParams.get("assetId")?.trim() || undefined;
+  const endpointId = searchParams.get("endpointId")?.trim() || undefined;
+  const factId = searchParams.get("factId")?.trim() || undefined;
   const ruleCode = searchParams.get("ruleCode")?.trim() || undefined;
   const search = searchParams.get("search")?.trim() || undefined;
   const { page, pageSize, skip, take } = parsePaginationParams(searchParams, {
@@ -20,28 +23,16 @@ export async function GET(req: Request) {
     maxPageSize: 200,
   });
 
-  const where: Prisma.RiskFactWhereInput = {
-    ...(status ? { status } : {}),
-    ...(severity ? { severity } : {}),
-    ...(source ? { source } : {}),
-    ...(assetId ? { assetId } : {}),
-    ...(ruleCode ? { rule: { code: ruleCode } } : {}),
-    ...(search
-      ? {
-          OR: [
-            { title: { contains: search, mode: "insensitive" } },
-            { asset: { host: { contains: search, mode: "insensitive" } } },
-            {
-              endpoint: {
-                normalizedPath: { contains: search, mode: "insensitive" },
-              },
-            },
-            { rule: { code: { contains: search, mode: "insensitive" } } },
-            { rule: { name: { contains: search, mode: "insensitive" } } },
-          ],
-        }
-      : {}),
-  };
+  const where = buildFactListWhere({
+    status,
+    severity,
+    source,
+    assetId,
+    endpointId,
+    factId,
+    ruleCode,
+    search,
+  });
 
   const factInclude = {
     asset: {
@@ -60,6 +51,7 @@ export async function GET(req: Request) {
         id: true,
         method: true,
         normalizedPath: true,
+        observedPort: true,
         authType: true,
         isShadow: true,
         hitCount: true,
@@ -78,6 +70,7 @@ export async function GET(req: Request) {
       },
     },
     evidences: {
+      where: RISK_EVIDENCE_WHERE,
       orderBy: [{ occurredAt: "desc" as const }],
       take: 1,
       select: {

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
+import { AgentModeSchema } from "@/lib/protocol";
 import {
   SshAuthTypeSchema,
   buildSanitizedAuditDetail,
@@ -25,6 +26,7 @@ const SshUninstallRequestSchema = z.object({
   privateKey: z.string().max(32768).optional(),
   passphrase: z.string().max(1024).optional(),
   agentId: z.string().trim().min(1).max(128).optional(),
+  mode: AgentModeSchema.optional(),
 });
 
 export async function POST(req: Request) {
@@ -48,6 +50,7 @@ export async function POST(req: Request) {
     password: input.password,
     privateKey: input.privateKey,
     passphrase: input.passphrase,
+    mode: input.mode,
   });
 
   if (!uninstallValidation.success) {
@@ -86,6 +89,7 @@ export async function POST(req: Request) {
       port: uninstallValidation.data.port,
       username: uninstallValidation.data.username,
       authType: uninstallValidation.data.authType,
+      mode: uninstallValidation.data.mode,
       agentId: input.agentId ?? null,
       ok: result.ok,
     }),

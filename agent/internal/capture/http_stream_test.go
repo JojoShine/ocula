@@ -105,6 +105,66 @@ func TestHTTPStreamReassemblerSkipsOculaSubpathReports(t *testing.T) {
 	}
 }
 
+func TestHTTPStreamReassemblerLabelsPasswordOnPlaintextHop(t *testing.T) {
+	for _, row := range []struct{ client, server, scope string }{
+		{"127.0.0.1", "127.0.0.1", "loopback"},
+		{"192.0.2.10", "192.0.2.11", "non_loopback"},
+	} {
+		sink := newMemorySink()
+		reassembler := NewHTTPStreamReassembler(StreamConfig{Ports: []uint16{3218}}, sink)
+		body := `{"password":"Fixture-only-secret123!"}`
+		req := fmt.Sprintf("POST /surveys/api/auth/login HTTP/1.1\r\nHost: fixture.example\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+		res := "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+		reassembler.ProcessPacket(buildEthIPv4TCPFrame(row.client, row.server, 55000, 3218, 1000, 0x18, []byte(req), 0))
+		reassembler.ProcessPacket(buildEthIPv4TCPFrame(row.server, row.client, 3218, 55000, 5000, 0x18, []byte(res), 0))
+		if len(sink.events) != 1 {
+			t.Fatalf("expected one captured login, got %d", len(sink.events))
+		}
+		hop := sink.events[0].PlaintextHTTP
+		if hop == nil || hop.Scope != row.scope || hop.DestinationPort != 3218 || sink.events[0].EphemeralRaw != nil {
+			t.Fatalf("expected sanitized %s HTTP hop metadata, got %+v", row.scope, hop)
+		}
+	}
+}
+
+func TestHTTPStreamReassemblerKeepsRawEvidenceOnlyForConfiguredHost(t *testing.T) {
+	cases := []struct {
+		name, host, forwarded string
+		enabled, expected     bool
+	}{
+		{"exact match", "tbtparent.me", "", true, true},
+		{"case and port", "TBTPARENT.ME:443", "tbtparent.me", true, true},
+		{"other site", "other.example", "", true, false},
+		{"forwarded host cannot change scope", "other.example", "tbtparent.me", true, false},
+		{"conflicting forwarded host", "tbtparent.me", "other.example", true, false},
+		{"subdomain", "other.tbtparent.me", "", true, false},
+		{"disabled master switch", "tbtparent.me", "", false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sink := newMemorySink()
+			reassembler := NewHTTPStreamReassembler(StreamConfig{
+				Ports: []uint16{31000}, IncludeEphemeralRaw: tc.enabled, RawEvidenceHost: "tbtparent.me",
+			}, sink)
+			headers := "Host: " + tc.host + "\r\n"
+			if tc.forwarded != "" {
+				headers += "X-Forwarded-Host: " + tc.forwarded + "\r\n"
+			}
+			req := "GET /fixture HTTP/1.1\r\n" + headers + "\r\n"
+			body := `{"mobile":"13800138000"}`
+			res := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+			reassembler.ProcessPacket(buildEthIPv4TCPFrame("127.0.0.1", "127.0.0.1", 55000, 31000, 1000, 0x18, []byte(req), 0))
+			reassembler.ProcessPacket(buildEthIPv4TCPFrame("127.0.0.1", "127.0.0.1", 31000, 55000, 5000, 0x18, []byte(res), 0))
+			if len(sink.events) != 1 || len(sink.events[0].Findings) == 0 {
+				t.Fatalf("expected one masked event with findings, got %d events", len(sink.events))
+			}
+			if hasRaw := sink.events[0].EphemeralRaw != nil; hasRaw != tc.expected {
+				t.Fatalf("contains raw evidence: %t, want %t", hasRaw, tc.expected)
+			}
+		})
+	}
+}
+
 func TestHTTPStreamReassemblerDedupFragmentGzipPhoneAndReflectedXSS(t *testing.T) {
 	sink := newMemorySink()
 	reassembler := NewHTTPStreamReassembler(StreamConfig{

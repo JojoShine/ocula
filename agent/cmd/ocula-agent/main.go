@@ -17,14 +17,18 @@ import (
 	"time"
 
 	"ocula/agent/internal/capture"
+	"ocula/agent/internal/detector"
+	"ocula/agent/internal/hostmetrics"
 	"ocula/agent/internal/normalize"
 	"ocula/agent/internal/protocol"
 	"ocula/agent/internal/reporter"
 )
 
-const agentVersion = "0.1.0"
+const agentVersion = "0.2.9"
 
 type AgentConfig struct {
+	HostMetrics *hostmetrics.Config `json:"hostMetrics,omitempty"`
+
 	Mode                string `json:"mode"`
 	Listen              string `json:"listen"`
 	Target              string `json:"target"`
@@ -38,8 +42,10 @@ type AgentConfig struct {
 	BatchSize           int    `json:"batchSize"`
 	FlushIntervalMs     int    `json:"flushIntervalMs"`
 	HeartbeatSec        int    `json:"heartbeatSec"`
+	LogStateDir         string `json:"logStateDir"`
 	MaxInspectBytes     int    `json:"maxInspectBytes"`
 	IncludeEphemeralRaw bool   `json:"includeEphemeralRaw"`
+	RawEvidenceHost     string `json:"rawEvidenceHost"`
 	DryRun              bool   `json:"dryRun"`
 }
 
@@ -56,6 +62,7 @@ func defaultConfig() AgentConfig {
 		BatchSize:           reporter.DefaultBatchSize,
 		FlushIntervalMs:     int(reporter.DefaultFlushInterval / time.Millisecond),
 		HeartbeatSec:        int(reporter.DefaultHeartbeatInterval / time.Second),
+		LogStateDir:         "/var/lib/ocula-agent-logs",
 		MaxInspectBytes:     capture.MaxInspectBytes,
 		IncludeEphemeralRaw: true,
 	}
@@ -123,7 +130,7 @@ func main() {
 		flagShowVer            bool
 	)
 
-	flag.StringVar(&flagMode, "mode", "", "Capture mode: proxy | mirror | replay | sniff")
+	flag.StringVar(&flagMode, "mode", "", "Capture mode: proxy | mirror | replay | sniff | logs")
 	flag.StringVar(&flagListen, "listen", "", "Listen address for proxy/mirror mode (e.g. :18080)")
 	flag.StringVar(&flagTarget, "target", "", "Upstream target URL for proxy mode (e.g. http://127.0.0.1:18090)")
 	flag.StringVar(&flagServer, "server", "", "Ocula console base URL (e.g. http://127.0.0.1:3000)")
@@ -197,13 +204,27 @@ func main() {
 	}
 
 	cfg.Mode = strings.ToLower(strings.TrimSpace(cfg.Mode))
+	if cfg.RawEvidenceHost != "" && cfg.Mode != protocol.ModeSniff {
+		logger.Fatal("rawEvidenceHost is supported only in sniff mode")
+	}
 	switch cfg.Mode {
-	case protocol.ModeProxy, protocol.ModeMirror, protocol.ModeReplay, protocol.ModeSniff:
+	case protocol.ModeProxy, protocol.ModeMirror, protocol.ModeReplay, protocol.ModeSniff, protocol.ModeLogs:
 	default:
-		logger.Fatalf("unsupported --mode %q (expected proxy|mirror|replay|sniff)", cfg.Mode)
+		logger.Fatalf("unsupported --mode %q (expected proxy|mirror|replay|sniff|logs)", cfg.Mode)
 	}
 
+	if cfg.Mode == protocol.ModeLogs {
+		if err := runLogs(cfg, logger); err != nil {
+			logger.Fatalf("log Agent: %v", err)
+		}
+		return
+	}
+
+	if cfg.Mode != protocol.ModeReplay {
+		detector.ConfigureBehaviorKey(cfg.Token)
+	}
 	rep := reporter.New(reporter.Config{
+		HostSample:        hostmetrics.New(cfg.HostMetrics),
 		ServerURL:         cfg.Server,
 		Token:             cfg.Token,
 		Mode:              cfg.Mode,
@@ -356,6 +377,7 @@ func runSniff(cfg AgentConfig, rep *reporter.Reporter, logger *log.Logger) error
 		MaxInspectBytes:     cfg.MaxInspectBytes,
 		Salt:                cfg.Salt,
 		IncludeEphemeralRaw: cfg.IncludeEphemeralRaw,
+		RawEvidenceHost:     cfg.RawEvidenceHost,
 		Logger:              logger,
 		OnReady: func() {
 			started = true

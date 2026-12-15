@@ -3,10 +3,18 @@ import { appPath } from "./app-path";
 export type { PaginationMeta } from "./pagination";
 
 export type NavTabId =
+  | "alerts"
   | "overview"
   | "graph"
+  | "businesses"
+  | "topology"
   | "assets"
   | "facts"
+  | "behavior"
+  | "monitors"
+  | "devices"
+  | "network"
+  | "attack-events"
   | "scans"
   | "collectors";
 
@@ -93,6 +101,7 @@ export interface PriorityFactItem {
     id: string;
     method: string;
     normalizedPath: string;
+    observedPort: number;
     authType: string;
     isShadow: boolean;
   };
@@ -240,10 +249,12 @@ export interface AssetSensitiveFieldDTO {
 }
 
 export interface AssetEndpointDTO {
+  resourceKind: import("./endpoint-kind").ResourceKind;
   id: string;
   assetId: string;
   method: string;
   normalizedPath: string;
+  observedPort: number | null;
   authType: string;
   isShadow: boolean;
   hitCount: number;
@@ -260,6 +271,7 @@ export interface AssetEndpointDTO {
 export interface AssetItemDTO {
   id: string;
   host: string;
+  hostType: "domain" | "ip";
   serviceName: string | null;
   environment: AssetEnvironment | string;
   exposure: AssetExposure | string;
@@ -275,6 +287,7 @@ export interface AssetItemDTO {
   shadowEndpointsCount: number;
   activeRiskFactsCount: number;
   endpoints: AssetEndpointDTO[];
+  otherResources: AssetEndpointDTO[];
 }
 
 export interface AssetsListResponse {
@@ -310,6 +323,19 @@ export interface FactLatestEvidenceDTO {
   maskedResponseSnippet: string | null;
 }
 
+export interface RawHttpPacketDTO {
+  requestLine?: string;
+  requestHeaders?: Record<string, string>;
+  queryString?: string;
+  requestBody?: string;
+  responseStatus?: number;
+  responseHeaders?: Record<string, string>;
+  responseBody?: string;
+  requestSnippet?: string;
+  responseSnippet?: string;
+  truncated?: boolean;
+}
+
 export interface FactEvidenceDTO {
   id: string;
   occurredAt: string;
@@ -326,6 +352,7 @@ export interface FactEvidenceDTO {
   ephemeralAvailable?: boolean;
   ephemeralExpiresAt?: string | null;
   rawStorageMode?: "database_encrypted" | "memory" | "none";
+  rawPacket?: RawHttpPacketDTO | null;
   agent?: {
     id: string;
     name: string;
@@ -334,15 +361,7 @@ export interface FactEvidenceDTO {
   } | null;
 }
 
-export interface RevealEvidenceRawPayload {
-  requestSnippet?: string;
-  responseSnippet?: string;
-  requestHeaders?: Record<string, string>;
-  queryString?: string;
-  requestBody?: string;
-  responseHeaders?: Record<string, string>;
-  responseBody?: string;
-}
+export type RevealEvidenceRawPayload = RawHttpPacketDTO;
 
 export type RevealEvidenceResponse =
   | {
@@ -393,6 +412,7 @@ export interface FactListItemDTO {
     id: string;
     method: string;
     normalizedPath: string;
+    observedPort: number;
     authType: string;
     isShadow: boolean;
     hitCount: number;
@@ -428,6 +448,8 @@ export interface AgentNodeDTO {
   status: string;
   lastHeartbeatAt: string | null;
   statsJson: Record<string, unknown> | null;
+  hostFresh?: boolean;
+  logCollection?: { path: string } | null;
   createdAt: string;
   online: boolean;
 }
@@ -496,6 +518,7 @@ export interface ScansListResponse {
   pagination?: PaginationMeta;
   nucleiAvailable: boolean;
   nucleiPath: string | null;
+  scannerRuntime?: { platform: string; arch: string };
   authorizedAssetsCount: number;
   authorizedAssets: ScanAuthorizedAssetDTO[];
 }
@@ -640,6 +663,8 @@ export const AUTH_TYPE_LABEL: Record<string, string> = {
   bearer: "Bearer",
   bearer_jwt: "Bearer JWT",
   api_key: "API Key",
+  management_signature: "管理签名",
+  signed_link: "签名链接",
   cookie: "Cookie",
   basic: "Basic",
   oauth2: "OAuth2",

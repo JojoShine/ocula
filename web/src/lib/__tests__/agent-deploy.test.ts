@@ -6,10 +6,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   AgentBinaryError,
   buildSanitizedAuditDetail,
+  getSshAgentService,
   listAgentPackages,
   normalizeRemotePlatform,
   readAgentBinary,
   renderInstallScript,
+  renderSystemdUnit,
   resolveAgentBinaryPath,
   sanitizeSecretFromText,
   validateSshDeployParams,
@@ -18,12 +20,46 @@ import {
 import { AgentModeSchema } from "../protocol";
 
 describe("AgentModeSchema", () => {
-  it("supports sniff alongside proxy, mirror, and replay", () => {
+  it("supports traffic capture, replay, and read-only logs", () => {
     expect(AgentModeSchema.parse("sniff")).toBe("sniff");
     expect(AgentModeSchema.parse("proxy")).toBe("proxy");
     expect(AgentModeSchema.parse("mirror")).toBe("mirror");
     expect(AgentModeSchema.parse("replay")).toBe("replay");
+    expect(AgentModeSchema.parse("logs")).toBe("logs");
     expect(() => AgentModeSchema.parse("invalid")).toThrow();
+  });
+});
+
+describe("SSH collection services", () => {
+  it("installs log collection with independent state and read-only system access", () => {
+    const service = getSshAgentService("logs");
+    expect(service.name).toBe("ocula-agent-logs");
+    const unit = renderSystemdUnit("logs", service);
+    expect(unit).toContain("ProtectSystem=strict");
+    expect(unit).toContain("StateDirectory=ocula-agent-logs");
+    expect(unit).not.toContain("CAP_NET_RAW");
+    expect(unit).not.toContain("CAP_NET_ADMIN");
+  });
+
+  it("keeps the legacy sniff service and installs proxy and mirror independently", () => {
+    const sniff = getSshAgentService("sniff");
+    const proxy = getSshAgentService("proxy");
+    const mirror = getSshAgentService("mirror");
+
+    expect(sniff).toEqual({ name: "ocula-agent", binary: "/usr/local/bin/ocula-agent", config: "/etc/ocula/agent.json" });
+    expect(proxy).toEqual({ name: "ocula-agent-proxy", binary: "/usr/local/bin/ocula-agent-proxy", config: "/etc/ocula/agent-proxy.json" });
+    expect(mirror.name).toBe("ocula-agent-mirror");
+    expect(renderSystemdUnit("proxy", proxy)).toContain(`ExecStart=${proxy.binary} --config ${proxy.config}`);
+    expect(renderSystemdUnit("sniff", sniff)).toContain("AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN");
+    expect(renderSystemdUnit("proxy", proxy)).not.toContain("CAP_NET_RAW");
+    const script = renderInstallScript({
+      mode: "proxy", serverUrl: "https://console.example.test", token: "token_example", target: "http://127.0.0.1:8080",
+    });
+    expect(script).toContain("systemctl enable --now ocula-agent-proxy\n");
+    expect(script).not.toContain("systemctl restart ocula-agent\n");
+    expect(validateSshUninstallParams({ host: "example.test", password: "fixture", mode: "proxy" })).toMatchObject({
+      success: true, data: { mode: "proxy" },
+    });
   });
 });
 

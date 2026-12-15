@@ -1,0 +1,175 @@
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { RequestPacketView } from "../../components/RequestPacketView";
+import {
+  formatRawHttpRequest,
+  formatRawHttpResponse,
+  sanitizeRequestBodyPreview,
+} from "../request-packet";
+
+describe("request packet preview", () => {
+  it("shows password and authorization field names without credential values in legacy fallback mode", () => {
+    const bodyPreview = sanitizeRequestBodyPreview({
+      kind: "json",
+      shape:
+        '{"password":"fixture-password","token":"fixture-token","payload":{"fixture-key":"fixture-value"}}',
+    });
+    const html = renderToStaticMarkup(
+      React.createElement(RequestPacketView, {
+        method: "POST",
+        path: "/surveys/api/auth/login",
+        request: {
+          bodyPreview,
+          headerKeys: ["content-type", "cookie", "authorization"],
+          contentType: "application/json; private=fixture-query-secret",
+          cookie: "fixture-cookie",
+        },
+      })
+    );
+    expect(html).toContain("查看报文");
+    expect(html).toContain("该条为改造前的历史旧证据");
+    expect(html).toContain("POST /surveys/api/auth/login");
+    expect(html).toContain("content-type: application/json");
+    expect(html).toContain("cookie: [已遮蔽]");
+    expect(html).toContain("authorization: [已遮蔽]");
+    expect(html).toContain("password");
+    expect(html).not.toContain("fixture-");
+    expect(html).not.toContain("<details");
+  });
+
+  it("states when the historical request had no recorded header or body", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(RequestPacketView, {
+        method: "POST",
+        path: "/surveys/api/auth/login",
+        request: { plaintextHttp: { scope: "loopback" } },
+      })
+    );
+    expect(html).toContain("这条证据未记录请求头");
+    expect(html).toContain("这条证据未记录请求体");
+  });
+
+  it("formats raw HTTP request verbatim with Authorization, Cookie, and pretty JSON option", () => {
+    const raw = {
+      requestLine: "POST /api/v1/auth/login?from=portal HTTP/1.1",
+      requestHeaders: {
+        Host: "api.internal.local",
+        Authorization: "Bearer raw-jwt-token-123",
+        Cookie: "sid=abc123; theme=dark",
+        "X-Trace-Id": "trace-999",
+      },
+      requestBody: '{"username":"admin","password":"plain-secret-value"}',
+    };
+
+    const plain = formatRawHttpRequest(raw);
+    expect(plain).toBe(
+      [
+        "POST /api/v1/auth/login?from=portal HTTP/1.1",
+        "Host: api.internal.local",
+        "Authorization: Bearer raw-jwt-token-123",
+        "Cookie: sid=abc123; theme=dark",
+        "X-Trace-Id: trace-999",
+        "",
+        '{"username":"admin","password":"plain-secret-value"}',
+      ].join("\n")
+    );
+    expect(plain).not.toContain("[已遮蔽]");
+    expect(plain).not.toContain("[值未记录]");
+
+    const pretty = formatRawHttpRequest(raw, { prettyJson: true });
+    expect(pretty).toContain('  "username": "admin"');
+    expect(pretty).toContain('  "password": "plain-secret-value"');
+  });
+
+  it("constructs fallback request line with queryString or falls back to requestSnippet", () => {
+    const constructed = formatRawHttpRequest(
+      {
+        queryString: "page=2&size=20",
+        requestHeaders: { Host: "example.com" },
+      },
+      { fallbackMethod: "GET", fallbackPath: "/api/users" }
+    );
+    expect(constructed).toBe(
+      ["GET /api/users?page=2&size=20 HTTP/1.1", "Host: example.com"].join("\n")
+    );
+
+    const snippetPretty = formatRawHttpRequest(
+      { requestSnippet: '{"a":1,"b":2}' },
+      { prettyJson: true }
+    );
+    expect(snippetPretty).toBe('{\n  "a": 1,\n  "b": 2\n}');
+  });
+
+  it("formats raw HTTP response verbatim with Set-Cookie and pretty JSON option", () => {
+    const raw = {
+      responseStatus: 200,
+      responseHeaders: {
+        "Content-Type": "application/json",
+        "Set-Cookie": "session=xyz789; Path=/; HttpOnly",
+        "X-Request-Id": "req-42",
+      },
+      responseBody: '{"ok":true,"token":"resp-token-val"}',
+    };
+
+    const plain = formatRawHttpResponse(raw);
+    expect(plain).toBe(
+      [
+        "HTTP/1.1 200",
+        "Content-Type: application/json",
+        "Set-Cookie: session=xyz789; Path=/; HttpOnly",
+        "X-Request-Id: req-42",
+        "",
+        '{"ok":true,"token":"resp-token-val"}',
+      ].join("\n")
+    );
+    expect(plain).not.toContain("[已遮蔽]");
+
+    const pretty = formatRawHttpResponse(raw, { prettyJson: true });
+    expect(pretty).toContain('  "token": "resp-token-val"');
+
+    const snippetFallback = formatRawHttpResponse(
+      { responseSnippet: '{"phone":"13800138000"}' },
+      { prettyJson: true }
+    );
+    expect(snippetFallback).toBe('{\n  "phone": "13800138000"\n}');
+  });
+
+  it("renders full raw HTTP request and response expanded by default with truncation notice", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(RequestPacketView, {
+        method: "POST",
+        path: "/api/login",
+        httpStatus: 200,
+        rawPacket: {
+          requestLine: "POST /api/login HTTP/1.1",
+          requestHeaders: {
+            Host: "app.example.local",
+            Authorization: "Bearer full-token-visible",
+            Cookie: "ocula_sid=visible-cookie",
+          },
+          requestBody: '{"user":"alice","pass":"123456"}',
+          responseStatus: 200,
+          responseHeaders: {
+            "Set-Cookie": "auth=fresh-cookie; HttpOnly",
+          },
+          responseBody: '{"status":"ok","phone":"13800138000"}',
+          truncated: true,
+        },
+      })
+    );
+
+    expect(html).not.toContain("<details");
+    expect(html).toContain("完整请求报文");
+    expect(html).toContain("完整响应报文");
+    expect(html).toContain("复制请求报文");
+    expect(html).toContain("复制响应报文");
+    expect(html).toContain("格式化 JSON");
+    expect(html).toContain("展开全高");
+    expect(html).toContain("超过单条 128 KB 上限，已完整保留前段");
+    expect(html).toContain("Authorization: Bearer full-token-visible");
+    expect(html).toContain("Cookie: ocula_sid=visible-cookie");
+    expect(html).toContain("Set-Cookie: auth=fresh-cookie; HttpOnly");
+    expect(html).toContain("13800138000");
+  });
+});

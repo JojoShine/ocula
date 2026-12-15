@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { AlertTriangle, Eye, RefreshCw, RotateCcw, ShieldCheck } from "lucide-react";
+import { DataTable } from "@/components/ui/DataTable";
+import { ConfirmButton } from "@/components/ui/ConfirmDialog";
 import { Input } from "@/components/ui/Input";
 import { Pagination } from "@/components/ui/Pagination";
 import { Select, type SelectOption } from "@/components/ui/Select";
@@ -260,95 +262,87 @@ export function RulesWhitelistsPanel() {
             含在野利用情报与版本/观察模式治理<TermTooltip termKey="in_the_wild" />
           </span>
         </h3>
-        <div className="overflow-x-auto">
-        <table className="w-full text-left text-sm">
-          <thead className="border-b border-slate-200 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-            <tr>
-              <th className="py-2 pr-3">编号 / 名称 / 版本</th>
-              <th className="py-2 pr-3">级别</th>
-              <th className="py-2 pr-3">分类</th>
-              <th className="py-2 pr-3">命中</th>
-              <th className="py-2 text-right">治理操作</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {pagedRules.map((r) => {
-              const mode: RuleMode = r.mode === "observe" ? "observe" : "enforce";
-              const overridden = hasOverride(r.localOverrideJson);
-              const isBusy = busyId === r.id;
-              return (
-                <tr key={r.id} className="text-slate-800 dark:text-slate-200">
-                  <td className="py-2.5 pr-3">
-                    <div className="flex flex-wrap items-center gap-1.5 font-medium">
-                      <span>{r.name}</span>
-                      <span className="rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                        {formatVersion(r.ruleVersion)}
-                      </span>
-                      {r.inTheWild && (
-                        <span className="inline-flex items-center">
-                          <span className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300">在野利用</span>
-                          <TermTooltip termKey="in_the_wild" iconSize={12} />
-                        </span>
-                      )}
-                      {overridden && (
-                        <span className="rounded border border-amber-300/80 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:border-amber-800/80 dark:bg-amber-950/40 dark:text-amber-300">
-                          已本地覆盖
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-0.5 font-mono text-xs text-slate-500 dark:text-slate-400">
-                      {r.code} {r.isBuiltin ? "· 内置" : "· 自定义"}
-                    </div>
-                  </td>
-                  <td className="py-2.5 pr-3">
-                    <span className={`rounded border px-2 py-0.5 text-xs ${SEVERITY_BADGE_CLASS[r.severity] ?? SEVERITY_BADGE_CLASS.low}`}>
-                      {SEVERITY_LABEL[r.severity] ?? r.severity}
+        <DataTable label="规则库" header={<>
+          <th>编号 / 名称 / 版本</th>
+          <th>级别</th>
+          <th>分类</th>
+          <th>命中</th>
+          <th className="text-right">治理操作</th>
+        </>}>
+          {pagedRules.map((r) => {
+            const mode: RuleMode = r.mode === "observe" ? "observe" : "enforce";
+            const overridden = hasOverride(r.localOverrideJson);
+            const isBusy = busyId === r.id;
+            return (
+              <tr key={r.id}>
+                <td>
+                  <div className="flex flex-wrap items-center gap-1.5 font-medium">
+                    <span>{r.name}</span>
+                    <span className="rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                      {formatVersion(r.ruleVersion)}
                     </span>
-                  </td>
-                  <td className="py-2.5 pr-3 text-xs text-slate-600 dark:text-slate-400">{r.category}</td>
-                  <td className="py-2.5 pr-3 text-xs tabular-nums">{r.factsCount ?? 0}</td>
-                  <td className="py-2.5 text-right">
-                    <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                      {overridden && r.isBuiltin && (
-                        <button type="button" disabled={isBusy} onClick={() => void patchRule(r, { resetToBaseline: true }, "恢复基线失败")}
-                          className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300 dark:hover:bg-amber-900/50">
-                          <RotateCcw className="h-3 w-3" />恢复基线
-                        </button>
-                      )}
-                      <button type="button" disabled={isBusy} onClick={() => void patchRule(r, { mode: mode === "observe" ? "enforce" : "observe" }, "切换规则模式失败")}
-                        title="点击一键切换正式告警与观察模式"
-                        className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
-                          mode === "observe"
-                            ? "border-violet-300 bg-violet-50 text-violet-800 hover:bg-violet-100 dark:border-violet-800 dark:bg-violet-950/60 dark:text-violet-300 dark:hover:bg-violet-900/60"
-                            : "border-cyan-300 bg-cyan-50 text-cyan-800 hover:bg-cyan-100 dark:border-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300 dark:hover:bg-cyan-900/60"
-                        }`}>
-                        {mode === "observe" ? <Eye className="h-3 w-3" /> : <ShieldCheck className="h-3 w-3" />}
-                        {mode === "observe" ? "观察模式(observe)" : "正式告警(enforce)"}
+                    {r.inTheWild && (
+                      <span className="inline-flex items-center">
+                        <span className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300">在野利用</span>
+                        <TermTooltip termKey="in_the_wild" iconSize={12} />
+                      </span>
+                    )}
+                    {overridden && (
+                      <span className="rounded border border-amber-300/80 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:border-amber-800/80 dark:bg-amber-950/40 dark:text-amber-300">
+                        已本地覆盖
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-0.5 font-mono text-xs text-slate-500 dark:text-slate-400">
+                    {r.code} {r.isBuiltin ? "· 内置" : "· 自定义"}
+                  </div>
+                </td>
+                <td>
+                  <span className={`rounded border px-2 py-0.5 text-xs ${SEVERITY_BADGE_CLASS[r.severity] ?? SEVERITY_BADGE_CLASS.low}`}>
+                    {SEVERITY_LABEL[r.severity] ?? r.severity}
+                  </span>
+                </td>
+                <td className="text-xs text-slate-600 dark:text-slate-400">{r.category}</td>
+                <td className="text-xs tabular-nums">{r.factsCount ?? 0}</td>
+                <td className="text-right">
+                  <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                    {overridden && r.isBuiltin && (
+                      <button type="button" disabled={isBusy} onClick={() => void patchRule(r, { resetToBaseline: true }, "恢复基线失败")}
+                        className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300 dark:hover:bg-amber-900/50">
+                        <RotateCcw className="h-3 w-3" />恢复基线
                       </button>
-                      <button type="button" disabled={isBusy} onClick={() => void patchRule(r, { enabled: !r.enabled }, "更新规则状态失败")}
-                        className={`rounded-md px-2.5 py-1 text-xs font-medium disabled:opacity-50 ${r.enabled ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300" : "bg-slate-200 text-slate-700 hover:bg-slate-300 dark:bg-slate-800 dark:text-slate-400"}`}>
-                        {r.enabled ? "已启用" : "已禁用"}
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        </div>
-        <Pagination
+                    )}
+                    <button type="button" disabled={isBusy} onClick={() => void patchRule(r, { mode: mode === "observe" ? "enforce" : "observe" }, "切换规则模式失败")}
+                      title="点击一键切换正式告警与观察模式"
+                      className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
+                        mode === "observe"
+                          ? "border-violet-300 bg-violet-50 text-violet-800 hover:bg-violet-100 dark:border-violet-800 dark:bg-violet-950/60 dark:text-violet-300 dark:hover:bg-violet-900/60"
+                          : "border-cyan-300 bg-cyan-50 text-cyan-800 hover:bg-cyan-100 dark:border-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300 dark:hover:bg-cyan-900/60"
+                      }`}>
+                      {mode === "observe" ? <Eye className="h-3 w-3" /> : <ShieldCheck className="h-3 w-3" />}
+                      {mode === "observe" ? "观察模式(observe)" : "正式告警(enforce)"}
+                    </button>
+                    <button type="button" disabled={isBusy} onClick={() => void patchRule(r, { enabled: !r.enabled }, "更新规则状态失败")}
+                      className={`rounded-md px-2.5 py-1 text-xs font-medium disabled:opacity-50 ${r.enabled ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300" : "bg-slate-200 text-slate-700 hover:bg-slate-300 dark:bg-slate-800 dark:text-slate-400"}`}>
+                      {r.enabled ? "已启用" : "已禁用"}
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
+        </DataTable>
+        <Pagination label="规则库分页"
           page={safeRulePage}
           pageSize={rulePageSize}
           total={rules.length}
           totalPages={ruleTotalPages}
-          pageSizeOptions={[10, 20, 50]}
           onPageChange={setRulePage}
           onPageSizeChange={(n) => {
             setRulePageSize(n);
             setRulePage(1);
           }}
-          className="mt-3 border-t border-slate-200 pt-3 dark:border-slate-800"
+          className="mt-3"
         />
       </div>
 
@@ -389,117 +383,109 @@ export function RulesWhitelistsPanel() {
             why="防止临时加白长期失控或接口变更后掩盖真实数据泄露。"
           />
         </h3>
-        <div className="overflow-x-auto">
-        <table className="w-full text-left text-sm">
-          <thead className="border-b border-slate-200 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-            <tr>
-              <th className="py-2 pr-3">作用域 / 目标</th>
-              <th className="py-2 pr-3">健康状态</th>
-              <th className="py-2 pr-3">命中 / 有效期</th>
-              <th className="py-2 pr-3">原因</th>
-              <th className="py-2 text-right">快捷操作</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {whitelists.length === 0 ? (
-              <tr><td colSpan={5} className="py-5 text-center text-slate-500 dark:text-slate-400">暂无白名单规则</td></tr>
-            ) : pagedWhitelists.map((w) => {
-              const eff = w.effectiveStatus || w.status;
-              const isDrifted = eff === "drifted";
-              const isExpired = eff === "expired" || w.isExpired;
-              const isDisabled = eff === "disabled";
-              const needsRenew = isDrifted || isExpired || w.isExpiringSoon;
-              const isBusy = busyId === w.id;
-              return (
-                <tr key={w.id} className="text-slate-800 dark:text-slate-200">
-                  <td className="py-2.5 pr-3">
-                    <div className="flex items-center gap-1.5 font-mono text-xs">
-                      <span className="rounded bg-slate-100 px-1.5 py-0.5 uppercase text-slate-700 dark:bg-slate-800 dark:text-slate-300">{w.scope}</span>
-                      <span className="truncate font-medium">
-                        {w.endpoint ? `${w.endpoint.method} ${w.endpoint.normalizedPath}` : w.asset ? w.asset.host : w.ruleCode ?? w.jsonPath ?? "全局"}
+        <DataTable label="白名单" header={<>
+          <th>作用域 / 目标</th>
+          <th>健康状态</th>
+          <th>命中 / 有效期</th>
+          <th>原因</th>
+          <th className="text-right">快捷操作</th>
+        </>}>
+          {whitelists.length === 0 ? (
+            <tr><td colSpan={5} className="text-center text-slate-500 dark:text-slate-400">暂无白名单规则</td></tr>
+          ) : pagedWhitelists.map((w) => {
+            const eff = w.effectiveStatus || w.status;
+            const isDrifted = eff === "drifted";
+            const isExpired = eff === "expired" || w.isExpired;
+            const isDisabled = eff === "disabled";
+            const needsRenew = isDrifted || isExpired || w.isExpiringSoon;
+            const isBusy = busyId === w.id;
+            return (
+              <tr key={w.id}>
+                <td>
+                  <div className="flex items-center gap-1.5 font-mono text-xs">
+                    <span className="rounded bg-slate-100 px-1.5 py-0.5 uppercase text-slate-700 dark:bg-slate-800 dark:text-slate-300">{w.scope}</span>
+                    <span className="truncate font-medium">
+                      {w.endpoint ? `${w.endpoint.method} ${w.endpoint.normalizedPath}` : w.asset ? w.asset.host : w.ruleCode ?? w.jsonPath ?? "全局"}
+                    </span>
+                  </div>
+                  {(w.ruleCode || w.jsonPath) && (
+                    <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                      {[w.ruleCode && `规则:${w.ruleCode}`, w.jsonPath && `路径:${w.jsonPath}`].filter(Boolean).join(" · ")}
+                    </div>
+                  )}
+                </td>
+                <td>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {isDrifted ? (
+                      <span className="rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[11px] font-semibold text-rose-800 dark:border-rose-800 dark:bg-rose-950/70 dark:text-rose-300">已漂移失效 (drifted)</span>
+                    ) : isExpired ? (
+                      <span className="rounded border border-orange-300 bg-orange-100 px-1.5 py-0.5 text-[11px] font-semibold text-orange-800 dark:border-orange-800 dark:bg-orange-950/70 dark:text-orange-300">已过期 (expired)</span>
+                    ) : isDisabled ? (
+                      <span className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">已禁用 (disabled)</span>
+                    ) : (
+                      <span className="rounded border border-emerald-300 bg-emerald-100 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300">生效中 (active)</span>
+                    )}
+                    {w.isExpiringSoon && (
+                      <span className="rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800 dark:border-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
+                        即将到期{w.remainingDays !== null ? ` (${w.remainingDays}天)` : ""}
                       </span>
-                    </div>
-                    {(w.ruleCode || w.jsonPath) && (
-                      <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                        {[w.ruleCode && `规则:${w.ruleCode}`, w.jsonPath && `路径:${w.jsonPath}`].filter(Boolean).join(" · ")}
-                      </div>
                     )}
-                  </td>
-                  <td className="py-2.5 pr-3">
-                    <div className="flex flex-wrap items-center gap-1">
-                      {isDrifted ? (
-                        <span className="rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[11px] font-semibold text-rose-800 dark:border-rose-800 dark:bg-rose-950/70 dark:text-rose-300">已漂移失效 (drifted)</span>
-                      ) : isExpired ? (
-                        <span className="rounded border border-orange-300 bg-orange-100 px-1.5 py-0.5 text-[11px] font-semibold text-orange-800 dark:border-orange-800 dark:bg-orange-950/70 dark:text-orange-300">已过期 (expired)</span>
-                      ) : isDisabled ? (
-                        <span className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">已禁用 (disabled)</span>
-                      ) : (
-                        <span className="rounded border border-emerald-300 bg-emerald-100 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300">生效中 (active)</span>
-                      )}
-                      {w.isExpiringSoon && (
-                        <span className="rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800 dark:border-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
-                          即将到期{w.remainingDays !== null ? ` (${w.remainingDays}天)` : ""}
-                        </span>
-                      )}
-                      {w.isZombie && (
-                        <span className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                          僵尸未命中
-                        </span>
-                      )}
-                    </div>
-                    {isDrifted && w.driftReason && (
-                      <div className="mt-1 max-w-xs text-[11px] text-rose-700 dark:text-rose-300">{w.driftReason}</div>
+                    {w.isZombie && (
+                      <span className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                        僵尸未命中
+                      </span>
                     )}
-                  </td>
-                  <td className="py-2.5 pr-3 text-xs">
-                    <div className="font-medium tabular-nums text-slate-800 dark:text-slate-200">
-                      命中 {w.hitCount ?? 0} 次
-                      {w.lastHitAt && <span className="ml-1.5 font-normal text-slate-500 dark:text-slate-400">· {formatRelativeTime(w.lastHitAt)}</span>}
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                      {w.expiresAt ? `到期 ${formatDateTime(w.expiresAt)}` : "长期有效"}
-                    </div>
-                  </td>
-                  <td className="py-2.5 pr-3 text-xs text-slate-700 dark:text-slate-300">{w.reason}</td>
-                  <td className="py-2.5 text-right">
-                    <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                      <button type="button" disabled={isBusy} onClick={() => void patchWhitelist(w.id, { renewDays: 30 }, "续期白名单失败")}
-                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
-                          needsRenew
-                            ? "bg-amber-600 text-white shadow-sm hover:bg-amber-700 dark:bg-amber-500 dark:text-slate-950 dark:hover:bg-amber-400"
-                            : "border border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                        }`}>
-                        续期 30 天
-                      </button>
-                      <button type="button" disabled={isBusy} onClick={() => void patchWhitelist(w.id, { status: isDisabled ? "active" : "disabled" }, "切换白名单状态失败")}
-                        className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800">
-                        {isDisabled ? "启用" : "停用"}
-                      </button>
-                      <button type="button" disabled={isBusy} onClick={() => void handleDeleteWhitelist(w.id)}
-                        className="rounded-md border border-rose-300 px-2.5 py-1 text-xs text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-800 dark:text-rose-300 dark:hover:bg-rose-950/50">
-                        删除
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        </div>
-        <Pagination
+                  </div>
+                  {isDrifted && w.driftReason && (
+                    <div className="mt-1 max-w-xs text-[11px] text-rose-700 dark:text-rose-300">{w.driftReason}</div>
+                  )}
+                </td>
+                <td className="text-xs">
+                  <div className="font-medium tabular-nums text-slate-800 dark:text-slate-200">
+                    命中 {w.hitCount ?? 0} 次
+                    {w.lastHitAt && <span className="ml-1.5 font-normal text-slate-500 dark:text-slate-400">· {formatRelativeTime(w.lastHitAt)}</span>}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    {w.expiresAt ? `到期 ${formatDateTime(w.expiresAt)}` : "长期有效"}
+                  </div>
+                </td>
+                <td className="text-xs text-slate-700 dark:text-slate-300">{w.reason}</td>
+                <td className="text-right">
+                  <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                    <button type="button" disabled={isBusy} onClick={() => void patchWhitelist(w.id, { renewDays: 30 }, "续期白名单失败")}
+                      className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
+                        needsRenew
+                          ? "bg-amber-600 text-white shadow-sm hover:bg-amber-700 dark:bg-amber-500 dark:text-slate-950 dark:hover:bg-amber-400"
+                          : "border border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                      }`}>
+                      续期 30 天
+                    </button>
+                    <button type="button" disabled={isBusy} onClick={() => void patchWhitelist(w.id, { status: isDisabled ? "active" : "disabled" }, "切换白名单状态失败")}
+                      className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800">
+                      {isDisabled ? "启用" : "停用"}
+                    </button>
+                    <ConfirmButton compact disabled={isBusy} title="删除白名单？"
+                      target={[w.asset?.host, w.endpoint && w.endpoint.method+" "+w.endpoint.normalizedPath, w.ruleCode, w.jsonPath].filter(Boolean).join(" · ") || "全局白名单"}
+                      description={"将永久删除这条白名单，后续检测不再应用此例外。加白原因为“"+w.reason+"”。"}
+                      confirmLabel="删除白名单" onConfirm={()=>void handleDeleteWhitelist(w.id)}>删除</ConfirmButton>
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
+        </DataTable>
+        <Pagination label="白名单分页"
           compact
           page={safeWlPage}
           pageSize={wlPageSize}
           total={whitelists.length}
           totalPages={wlTotalPages}
-          pageSizeOptions={[10, 20, 50]}
           onPageChange={setWlPage}
           onPageSizeChange={(n) => {
             setWlPageSize(n);
             setWlPage(1);
           }}
-          className="mt-3 border-t border-slate-200 pt-3 dark:border-slate-800"
+          className="mt-3"
         />
       </div>
     </div>

@@ -3,10 +3,17 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { ActiveScanTab } from "@/components/ActiveScanTab";
+import { AlertsTab } from "@/components/AlertsTab";
+import { BusinessTab } from "@/components/BusinessTab";
 import { AppShell } from "@/components/AppShell";
 import { AssetsTab } from "@/components/AssetsTab";
 import { CollectorsTab } from "@/components/CollectorsTab";
 import { FactsTab } from "@/components/FactsTab";
+import { DevicesTab, type DeviceView } from "@/components/DevicesTab";
+import { MonitorsTab } from "@/components/MonitorsTab";
+import { NetworkTab } from "@/components/NetworkTab";
+import { BehaviorTab } from "@/components/BehaviorTab";
+import { AttackEventsTab } from "@/components/AttackEventsTab";
 import GraphExplorerTab from "@/components/GraphExplorerTab";
 import { LoginView } from "@/components/LoginView";
 import { OverviewTab } from "@/components/OverviewTab";
@@ -18,15 +25,21 @@ import {
   type OverviewResponse,
 } from "@/lib/ui-types";
 
+interface FactNavigation {
+  factId?: string;
+  ruleCode?: string;
+  focusFromGraph?: boolean;
+}
+
 export default function HomePage() {
   const [authLoading, setAuthLoading] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
   const [username, setUsername] = useState("");
 
   const [activeTab, setActiveTab] = useState<NavTabId>("overview");
-  const [selectedFactId, setSelectedFactId] = useState<string | undefined>(
-    undefined
-  );
+  const [monitorId, setMonitorId] = useState("");
+  const [deviceView, setDeviceView] = useState<DeviceView>({});
+  const [factNavigation, setFactNavigation] = useState<FactNavigation>({});
   const [selectedAssetId, setSelectedAssetId] = useState<string | undefined>(
     undefined
   );
@@ -66,10 +79,10 @@ export default function HomePage() {
     if (!authenticated) return;
     try {
       const overview = await apiFetch<OverviewResponse>("/api/v1/overview");
-      setBadges({
+      setBadges(prev=>({...prev,
         facts: overview.kpi.openFactsTotal,
         assets: overview.kpi.shadowAssets,
-      });
+      }));
     } catch {
       // Ignore badge refresh errors
     }
@@ -80,6 +93,17 @@ export default function HomePage() {
       void loadBadges();
     }
   }, [authenticated, refreshKey, activeTab, loadBadges]);
+
+  useEffect(()=>{
+    if (!authenticated) return;
+    const controller = new AbortController();
+    const load = () => apiFetch<{hostCount:number;serviceCount:number;apiCount:number}>("/api/v1/alerts?summary=1",{signal:controller.signal})
+      .then(({hostCount,serviceCount,apiCount})=>setBadges(prev=>({...prev,alerts:hostCount+serviceCount+apiCount})))
+      .catch(()=>{ /* Keep the last known count. */ });
+    void load();
+    const timer = setInterval(load,30000);
+    return ()=>{controller.abort();clearInterval(timer);};
+  },[authenticated,refreshKey]);
 
   const handleLoginSuccess = useCallback((loggedInUser: string) => {
     setUsername(loggedInUser);
@@ -97,7 +121,8 @@ export default function HomePage() {
       setAuthenticated(false);
       setUsername("");
       setActiveTab("overview");
-      setSelectedFactId(undefined);
+      setDeviceView({});
+      setFactNavigation({});
       setSelectedAssetId(undefined);
       setGraphAssetId(undefined);
       setGraphDataType(undefined);
@@ -105,18 +130,52 @@ export default function HomePage() {
     }
   }, []);
 
+  useEffect(() => {
+    const restore = (event: PopStateEvent) => {
+      const view = event.state?.oculaDeviceView;
+      if (!view || !authenticated) return;
+      setActiveTab(view.tab);
+      setDeviceView(view.device);
+    };
+    window.addEventListener("popstate", restore);
+    return () => window.removeEventListener("popstate", restore);
+  }, [authenticated]);
+
+  const navigateDevice = useCallback((tab: NavTabId, device: DeviceView = {}) => {
+    if (activeTab === "devices" || tab === "devices") {
+      if (tab === activeTab && !device.id && !device.form) {
+        if (deviceView.fromAlerts) { setDeviceView({}); return; }
+        if (deviceView.id || deviceView.form) window.history.go(deviceView.id && deviceView.form ? -2 : -1);
+        return;
+      }
+      const previous = { tab: activeTab, device: deviceView };
+      window.history.replaceState({ ...window.history.state, oculaDeviceView: previous }, "");
+      window.history.pushState({ oculaDeviceView: { tab, device } }, "");
+    }
+    setDeviceView(device);
+    setActiveTab(tab);
+  }, [activeTab, deviceView]);
+
   const handleSidebarTabChange = useCallback((tab: NavTabId) => {
+    if (tab === "monitors") setMonitorId("");
+    if (tab === "facts") setFactNavigation({});
     if (tab === "graph") {
       setGraphAssetId(undefined);
       setGraphDataType(undefined);
     }
-    setActiveTab(tab);
-  }, []);
+    navigateDevice(tab);
+  }, [navigateDevice]);
 
-  const handleSelectFact = useCallback((factId: string) => {
-    setSelectedFactId(factId);
-    setActiveTab("facts");
-  }, []);
+  const handleSelectFact = useCallback(
+    (factId: string, options?: { focusFromGraph?: boolean }) => {
+      setFactNavigation({
+        factId,
+        focusFromGraph: Boolean(options?.focusFromGraph),
+      });
+      setActiveTab("facts");
+    },
+    []
+  );
 
   const handleSelectAsset = useCallback((assetId: string) => {
     setSelectedAssetId(assetId);
@@ -135,10 +194,10 @@ export default function HomePage() {
   const handleNavigateTab = useCallback(
     (
       tab: NavTabId,
-      context?: { assetId?: string; dataType?: string; factId?: string }
+      context?: { assetId?: string; dataType?: string; factId?: string; ruleCode?: string }
     ) => {
-      if (context?.factId) {
-        setSelectedFactId(context.factId);
+      if (tab === "facts") {
+        setFactNavigation({ factId: context?.factId, ruleCode: context?.ruleCode });
       }
       if (tab === "graph") {
         setGraphAssetId(context?.assetId);
@@ -184,16 +243,18 @@ export default function HomePage() {
       {activeTab === "overview" && (
         <OverviewTab
           key={`overview-${refreshKey}`}
-          onSelectFact={handleSelectFact}
+          onSelectFact={(factId) => handleSelectFact(factId)}
           onNavigateTab={handleNavigateTab}
         />
       )}
+      {(activeTab === "businesses" || activeTab === "topology") &&
+        <BusinessTab key={refreshKey} topology={activeTab==="topology"} switchView={setActiveTab} />}
       {activeTab === "graph" && (
         <GraphExplorerTab
           key={`graph-${graphAssetId ?? "all"}-${graphDataType ?? "all"}-${refreshKey}`}
           initialAssetId={graphAssetId}
           initialDataType={graphDataType}
-          onSelectFact={handleSelectFact}
+          onSelectFact={(factId) => handleSelectFact(factId, { focusFromGraph: true })}
           onSelectAsset={handleSelectAsset}
         />
       )}
@@ -206,11 +267,22 @@ export default function HomePage() {
       )}
       {activeTab === "facts" && (
         <FactsTab
-          key={`facts-${selectedFactId ?? "first"}-${refreshKey}`}
-          initialFactId={selectedFactId}
+          key={`facts-${factNavigation.factId ?? "first"}-${factNavigation.ruleCode ?? ""}-${factNavigation.focusFromGraph ? "graph" : "default"}-${refreshKey}`}
+          initialFactId={factNavigation.factId}
+          initialRuleCode={factNavigation.ruleCode}
+          focusFromGraph={factNavigation.focusFromGraph}
           onInspectInGraph={handleInspectInGraph}
         />
       )}
+      {activeTab === "monitors" && <MonitorsTab key={refreshKey} initialId={monitorId}
+        backToAlerts={()=>{setMonitorId("");setActiveTab("alerts");}} />}
+      {activeTab === "alerts" && <AlertsTab key={refreshKey} onFact={handleSelectFact}
+        onService={id=>{setMonitorId(id);setActiveTab("monitors");}}
+        onDevice={id=>navigateDevice("devices",{id,fromAlerts:true})} />}
+      {activeTab === "behavior" && <BehaviorTab key={refreshKey} onSelectFact={handleSelectFact} />}
+      {activeTab === "devices" && <DevicesTab key={refreshKey} view={deviceView} navigate={navigateDevice} />}
+      {activeTab === "network" && <NetworkTab key={refreshKey} />}
+      {activeTab === "attack-events" && <AttackEventsTab key={refreshKey} />}
       {activeTab === "scans" && (
         <ActiveScanTab
           key={`scans-${refreshKey}`}

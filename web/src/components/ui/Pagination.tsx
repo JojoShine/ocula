@@ -1,12 +1,8 @@
 "use client";
 
-import React, { useMemo } from "react";
+import { Select } from "./Select";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { Select, type SelectOption } from "@/components/ui/Select";
-import {
-  buildPaginationMeta,
-  getVisiblePageNumbers,
-} from "@/lib/pagination";
+import { buildPaginationMeta, getVisiblePageNumbers } from "@/lib/pagination";
 
 export interface PaginationProps {
   page: number;
@@ -18,185 +14,49 @@ export interface PaginationProps {
   pageSizeOptions?: number[];
   compact?: boolean;
   className?: string;
+  label?: string;
 }
 
-const DEFAULT_PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
+const control = "inline-flex h-8 min-w-8 items-center justify-center rounded-lg border px-2 text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cyan-500";
+const idle = "border-slate-200 bg-white text-slate-700 enabled:hover:border-cyan-500 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200";
+const selected = "border-cyan-700 bg-cyan-700 text-white dark:border-cyan-500 dark:bg-cyan-950 dark:text-cyan-200";
 
 export function Pagination({
-  page,
-  pageSize,
-  total,
-  totalPages: totalPagesProp,
-  onPageChange,
-  onPageSizeChange,
-  pageSizeOptions = DEFAULT_PAGE_SIZE_OPTIONS,
-  compact = false,
-  className = "",
+  page, pageSize, total, totalPages, onPageChange, onPageSizeChange,
+  pageSizeOptions = [10, 20, 50], compact = false, className = "", label = "分页导航",
 }: PaginationProps) {
-  const safeTotal = Number.isFinite(total) ? Math.max(0, Math.trunc(total)) : 0;
+  const meta = buildPaginationMeta(total, page, pageSize);
+  if (!meta.total) return null;
 
-  const meta = useMemo(() => {
-    const base = buildPaginationMeta(safeTotal, page, pageSize);
-    if (totalPagesProp !== undefined && Number.isFinite(totalPagesProp)) {
-      const overrideTotalPages = Math.max(1, Math.trunc(totalPagesProp));
-      const safePage = Math.min(Math.max(1, Math.trunc(page || 1)), overrideTotalPages);
-      return {
-        ...base,
-        page: safePage,
-        totalPages: overrideTotalPages,
-        hasNext: safePage < overrideTotalPages,
-        hasPrev: safePage > 1,
-      };
-    }
-    return base;
-  }, [safeTotal, page, pageSize, totalPagesProp]);
-
-  const selectOptions = useMemo<SelectOption<string>[]>(() => {
-    const merged = new Set<number>(
-      pageSizeOptions.filter((n) => Number.isFinite(n) && n > 0).map((n) => Math.trunc(n))
-    );
-    if (Number.isFinite(meta.pageSize) && meta.pageSize > 0) {
-      merged.add(meta.pageSize);
-    }
-    return Array.from(merged)
-      .sort((a, b) => a - b)
-      .map((size) => ({
-        value: String(size),
-        label: compact ? `${size}/页` : `${size} 条/页`,
-      }));
-  }, [pageSizeOptions, meta.pageSize, compact]);
-
-  const visiblePages = useMemo(
-    () => getVisiblePageNumbers(meta.page, meta.totalPages, compact ? 0 : 1),
-    [meta.page, meta.totalPages, compact]
-  );
-
-  if (safeTotal === 0) {
-    return null;
-  }
-
-  const handlePageChange = (targetPage: number) => {
-    const clamped = Math.min(Math.max(1, targetPage), meta.totalPages);
-    if (clamped !== meta.page) {
-      onPageChange(clamped);
-    }
+  const pages = totalPages && Number.isFinite(totalPages) ? Math.max(1, Math.trunc(totalPages)) : meta.totalPages;
+  const current = Math.min(Math.max(1, Math.trunc(page) || 1), pages);
+  const sizes = [...new Set([...pageSizeOptions, meta.pageSize])].filter(n => Number.isInteger(n) && n > 0).sort((a,b) => a-b);
+  const tokens = getVisiblePageNumbers(current, pages, compact ? 0 : 1);
+  const go = (next: number) => {
+    if (next !== current && next >= 1 && next <= pages) onPageChange(next);
   };
-
-  const handlePageSizeChange = (nextValue: string) => {
-    const nextSize = Number(nextValue);
-    if (!Number.isFinite(nextSize) || nextSize <= 0 || nextSize === meta.pageSize) {
-      return;
-    }
-    onPageSizeChange?.(nextSize);
-    if (meta.page !== 1) {
-      onPageChange(1);
-    }
-  };
-
-  const buttonBase = compact
-    ? "inline-flex h-7 min-w-7 items-center justify-center rounded-md border px-1.5 text-xs font-medium transition-colors focus:outline-none focus-visible:border-cyan-500 focus-visible:ring-2 focus-visible:ring-cyan-500/20"
-    : "inline-flex h-8 min-w-8 items-center justify-center rounded-lg border px-2 text-xs font-medium transition-colors focus:outline-none focus-visible:border-cyan-500 focus-visible:ring-2 focus-visible:ring-cyan-500/20";
-
-  const inactiveButtonClass =
-    "border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-slate-600 dark:hover:bg-slate-800 dark:hover:text-white";
-
-  const activeButtonClass =
-    "bg-cyan-600 text-white border-cyan-600 hover:bg-cyan-500 dark:bg-cyan-600 dark:text-white dark:border-cyan-600 dark:hover:bg-cyan-500";
-
-  const disabledButtonClass =
-    "disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-slate-200 disabled:hover:bg-white disabled:hover:text-slate-700 dark:disabled:hover:border-slate-700 dark:disabled:hover:bg-slate-900 dark:disabled:hover:text-slate-200";
 
   return (
-    <nav
-      aria-label="分页导航"
-      className={`flex flex-wrap items-center justify-between gap-2 ${
-        compact ? "text-xs" : "gap-3 text-xs sm:text-sm"
-      } ${className}`}
-    >
-      <div className="flex flex-wrap items-center gap-2 text-slate-600 dark:text-slate-400">
-        <span className="whitespace-nowrap">
-          共{" "}
-          <span className="font-semibold text-slate-900 dark:text-slate-100">
-            {meta.total}
-          </span>{" "}
-          条
-        </span>
-        {!compact && (
-          <span className="whitespace-nowrap text-slate-500 dark:text-slate-400">
-            第{" "}
-            <span className="font-medium text-slate-800 dark:text-slate-200">
-              {meta.page}/{meta.totalPages}
-            </span>{" "}
-            页
-          </span>
-        )}
+    <nav aria-label={label} className={"ocula-pages flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-200 py-3 text-xs tabular-nums text-slate-600 dark:border-slate-800 dark:text-slate-400 "+className}>
+      <div className="flex flex-wrap items-center gap-3">
+        <span aria-live="polite" className="whitespace-nowrap">共 <b className="font-semibold text-slate-900 dark:text-slate-100">{meta.total.toLocaleString("zh-CN")}</b> 条</span>
         {onPageSizeChange && (
-          <Select
-            value={String(meta.pageSize)}
-            onChange={handlePageSizeChange}
-            options={selectOptions}
-            size="sm"
-            ariaLabel="每页条数"
-            className={compact ? "w-[86px]" : "w-[108px]"}
-          />
+          <Select size="sm" className="w-24" ariaLabel="每页条数" value={String(meta.pageSize)}
+            options={sizes.map(size=>({value:String(size),label:size+" 条/页"}))}
+            onChange={value=>{onPageSizeChange(Number(value));go(1);}}/>
         )}
       </div>
-
-      {meta.totalPages > 1 && (
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            aria-label="上一页"
-            disabled={!meta.hasPrev}
-            onClick={() => handlePageChange(meta.page - 1)}
-            className={`${buttonBase} ${inactiveButtonClass} ${disabledButtonClass}`}
-          >
-            <ChevronLeft className="h-3.5 w-3.5" />
-          </button>
-
-          {visiblePages.map((token, idx) => {
-            if (token === "ellipsis") {
-              return (
-                <span
-                  key={`ellipsis-${idx}`}
-                  aria-hidden="true"
-                  className={`inline-flex items-center justify-center select-none text-slate-400 dark:text-slate-500 ${
-                    compact ? "h-7 min-w-5 px-0.5 text-xs" : "h-8 min-w-6 px-1 text-xs"
-                  }`}
-                >
-                  …
-                </span>
-              );
-            }
-
-            const isCurrent = token === meta.page;
-            return (
-              <button
-                key={token}
-                type="button"
-                aria-label={`第 ${token} 页`}
-                aria-current={isCurrent ? "page" : undefined}
-                onClick={() => handlePageChange(token)}
-                className={`${buttonBase} ${
-                  isCurrent ? activeButtonClass : inactiveButtonClass
-                }`}
-              >
-                {token}
-              </button>
-            );
-          })}
-
-          <button
-            type="button"
-            aria-label="下一页"
-            disabled={!meta.hasNext}
-            onClick={() => handlePageChange(meta.page + 1)}
-            className={`${buttonBase} ${inactiveButtonClass} ${disabledButtonClass}`}
-          >
-            <ChevronRight className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
+      {pages > 1 && <div className="flex max-w-full flex-wrap items-center gap-1">
+        <button type="button" aria-label="上一页" className={control+" "+idle} disabled={current===1} onClick={()=>go(current-1)}><ChevronLeft size={15}/></button>
+        <span className="ocula-page-position px-1" aria-current="page">{current} / {pages}</span>
+        <span className="ocula-page-numbers flex flex-wrap items-center gap-1">
+          {tokens.map((n,i)=>n==="ellipsis" ?
+            <span aria-hidden="true" key={"gap"+i} className="px-1">…</span> :
+            <button key={n} type="button" aria-label={`第 ${n} 页`} aria-current={n===current ? "page" : undefined}
+              onClick={()=>go(n)} className={control+" "+(n===current ? selected : idle)}>{n}</button>)}
+        </span>
+        <button type="button" aria-label="下一页" className={control+" "+idle} disabled={current===pages} onClick={()=>go(current+1)}><ChevronRight size={15}/></button>
+      </div>}
     </nav>
   );
 }

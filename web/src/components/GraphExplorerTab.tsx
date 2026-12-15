@@ -15,6 +15,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { Checkbox } from "@/components/ui/Input";
 import { Select, type SelectOption } from "@/components/ui/Select";
 import { TermTooltip } from "@/components/ui/TermTooltip";
 import {
@@ -113,6 +114,7 @@ export default function GraphExplorerTab({
   const [assetId, setAssetId] = useState(initialAssetId ?? "");
   const [dataType, setDataType] = useState(initialDataType ?? "");
   const [severity, setSeverity] = useState("");
+  const [includeHistory, setIncludeHistory] = useState(false);
   const [shadowOnly, setShadowOnly] = useState(false);
 
   const [assets, setAssets] = useState<AssetItemDTO[]>([]);
@@ -149,6 +151,7 @@ export default function GraphExplorerTab({
       if (assetId) qs.set("assetId", assetId);
       if (dataType) qs.set("dataType", dataType);
       if (severity) qs.set("severity", severity);
+      if (!includeHistory) qs.set("status", "active");
       if (shadowOnly) qs.set("shadowOnly", "true");
       qs.set("limit", "180");
       const res = await apiFetch<GraphResponse>(`/api/v1/graph?${qs.toString()}`);
@@ -161,7 +164,7 @@ export default function GraphExplorerTab({
     } finally {
       setLoading(false);
     }
-  }, [assetId, dataType, severity, shadowOnly]);
+  }, [assetId, dataType, severity, shadowOnly, includeHistory]);
 
   useEffect(() => {
     void fetchGraph();
@@ -260,6 +263,7 @@ export default function GraphExplorerTab({
     setAssetId("");
     setDataType("");
     setSeverity("");
+    setIncludeHistory(false);
     setShadowOnly(false);
     setSelectedId(null);
   };
@@ -323,16 +327,26 @@ export default function GraphExplorerTab({
 
         <div className="inline-flex items-center">
           <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs text-slate-700 select-none hover:border-slate-300 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-slate-600">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={shadowOnly}
               onChange={(e) => setShadowOnly(e.target.checked)}
-              className="h-3.5 w-3.5 rounded accent-cyan-600 focus:outline-none focus:ring-2 focus:ring-cyan-500/30"
             />
             仅看影子
           </label>
           <TermTooltip termKey="shadow_api" />
         </div>
+
+        <Select
+          size="sm"
+          ariaLabel="图谱风险范围"
+          value={includeHistory ? "all" : "active"}
+          onChange={(value) => setIncludeHistory(value === "all")}
+          options={[
+            { value: "active", label: "待处置风险" },
+            { value: "all", label: "全部风险状态" },
+          ]}
+          className="w-[138px]"
+        />
 
         <div className="ml-auto flex items-center gap-2">
           <span className="hidden text-xs text-slate-500 sm:inline dark:text-slate-400">

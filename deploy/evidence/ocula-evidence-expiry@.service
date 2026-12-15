@@ -1,0 +1,8 @@
+[Unit]
+Description=Remove expired Ocula evidence snapshots for %i
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/ocula/prune-host-snapshots.sh %i
+TimeoutStartSec=35s

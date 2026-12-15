@@ -59,12 +59,12 @@ export async function PATCH(
   }
 
   const existing = await prisma.asset.findUnique({ where: { id } });
-  if (!existing) {
+  if (!existing || existing.inventoryExcluded) {
     return jsonError("Asset not found", 404);
   }
 
   const data = parsed.data;
-  const shouldClearShadowEndpoints = data.status === "registered";
+  const shouldClearShadowEndpoints = data.status === "registered" && existing.status !== "registered";
 
   const updated = await prisma.$transaction(async (tx) => {
     const asset = await tx.asset.update({
@@ -89,6 +89,7 @@ export async function PATCH(
       },
       include: {
         endpoints: {
+          where: { resourceKind: "api" },
           orderBy: [{ lastSeenAt: "desc" }],
         },
       },
@@ -96,13 +97,14 @@ export async function PATCH(
 
     if (shouldClearShadowEndpoints) {
       await tx.apiEndpoint.updateMany({
-        where: { assetId: id, isShadow: true },
+        where: { assetId: id, isShadow: true, resourceKind: "api" },
         data: { isShadow: false },
       });
       return tx.asset.findUniqueOrThrow({
         where: { id },
         include: {
           endpoints: {
+            where: { resourceKind: "api" },
             orderBy: [{ lastSeenAt: "desc" }],
           },
         },

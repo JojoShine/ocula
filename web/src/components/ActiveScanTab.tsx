@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Download, ExternalLink, FileText, Loader2, Play, RefreshCw, ShieldCheck, Square, Terminal } from "lucide-react";
 import { ScanScheduleCard } from "@/components/ScanScheduleCard";
+import { Checkbox } from "@/components/ui/Input";
 import { Pagination } from "@/components/ui/Pagination";
 import { TermTooltip } from "@/components/ui/TermTooltip";
 import { appPath } from "@/lib/app-path";
@@ -18,7 +19,7 @@ const PROFILES: { id: ScanProfileId; label: string; desc: string }[] = [
   { id: "headers_cors", label: "安全头与 CORS", desc: "HSTS、CSP、高危跨域配置" },
   { id: "tls", label: "TLS / 证书核验", desc: "证书有效期与弱协议检查" },
   { id: "api_reverify", label: "API 无鉴权复核", desc: "只读 GET/HEAD 复验已知接口" },
-  { id: "nuclei_cve", label: "Nuclei CVE 探测", desc: "需本机已安装 nuclei 二进制" },
+  { id: "nuclei_cve", label: "Nuclei CVE 探测", desc: "依赖 Ocula 扫描服务运行环境中的 Nuclei" },
 ];
 
 const STATUS_META: Record<string, { label: string; cls: string }> = {
@@ -37,6 +38,7 @@ export function ActiveScanTab({ onNavigateTab, onScanCompleted }: ActiveScanTabP
   const [totalPages, setTotalPages] = useState(1);
   const [assets, setAssets] = useState<ScanAuthorizedAssetDTO[]>([]);
   const [nuclei, setNuclei] = useState<{ available: boolean; path: string | null }>({ available: false, path: null });
+  const [scannerRuntime, setScannerRuntime] = useState<ScansListResponse["scannerRuntime"]>();
   const [selectedAssets, setSelectedAssets] = useState<string[]>([]);
   const [selectedProfiles, setSelectedProfiles] = useState<ScanProfileId[]>(PROFILES.map((p) => p.id));
   const [loading, setLoading] = useState(true);
@@ -70,6 +72,7 @@ export function ActiveScanTab({ onNavigateTab, onScanCompleted }: ActiveScanTabP
       }
       setAssets(data.authorizedAssets);
       setNuclei({ available: data.nucleiAvailable, path: data.nucleiPath });
+      setScannerRuntime(data.scannerRuntime);
       if (!initializedRef.current) {
         initializedRef.current = true;
         setSelectedAssets(data.authorizedAssets.map((a) => a.id));
@@ -158,11 +161,19 @@ export function ActiveScanTab({ onNavigateTab, onScanCompleted }: ActiveScanTabP
           {nuclei.available ? (
             <span title={nuclei.path ?? undefined} className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"><CheckCircle2 className="h-3.5 w-3.5" />Nuclei 已就绪</span>
           ) : (
-            <span className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300"><AlertTriangle className="h-3.5 w-3.5" />Nuclei 未安装（<code className="font-mono">brew install nuclei</code>）</span>
+            <span className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300"><AlertTriangle className="h-3.5 w-3.5" />扫描服务未检测到 Nuclei</span>
           )}
           <button type="button" onClick={() => void loadData()} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"><RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />刷新</button>
         </div>
       </div>
+      {!nuclei.available && (
+        <p className="mt-2 text-xs text-slate-600 dark:text-slate-400">
+          {scannerRuntime && (
+            <>扫描服务运行于 {scannerRuntime.platform === "darwin" ? "macOS" : scannerRuntime.platform === "linux" ? "Linux" : scannerRuntime.platform}（{scannerRuntime.arch === "x64" ? "amd64" : scannerRuntime.arch}）。</>
+          )}
+          Linux 和 macOS 请在运行扫描服务的机器上配置对应架构的二进制。容器部署时以容器内的运行环境为准。
+        </p>
+      )}
 
       {notice && <div className={`rounded-lg border px-3 py-2 text-xs ${notice.ok ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300" : "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300"}`}>{notice.text}</div>}
 
@@ -183,7 +194,7 @@ export function ActiveScanTab({ onNavigateTab, onScanCompleted }: ActiveScanTabP
                 const checked = selectedAssets.includes(asset.id);
                 return (
                   <label key={asset.id} className={`flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-2 text-xs transition-colors ${checked ? "border-cyan-300 bg-cyan-50/70 dark:border-cyan-800 dark:bg-cyan-950/40" : "border-slate-200 bg-slate-50/60 dark:border-slate-800 dark:bg-slate-950/40"}`}>
-                    <input type="checkbox" checked={checked} onChange={() => setSelectedAssets((p) => (p.includes(asset.id) ? p.filter((x) => x !== asset.id) : [...p, asset.id]))} className="h-3.5 w-3.5 accent-cyan-600" />
+                    <Checkbox checked={checked} onChange={() => setSelectedAssets((p) => (p.includes(asset.id) ? p.filter((x) => x !== asset.id) : [...p, asset.id]))} />
                     <div className="min-w-0 flex-1"><div className="truncate font-mono font-medium text-slate-900 dark:text-slate-100">{asset.host}</div><div className="truncate text-[11px] text-slate-500 dark:text-slate-400">{asset.serviceName || asset.scanTargetUrl || "默认目标"}</div></div>
                   </label>
                 );
@@ -255,18 +266,17 @@ export function ActiveScanTab({ onNavigateTab, onScanCompleted }: ActiveScanTabP
             })}
           </div>
         )}
-        <Pagination
+        <Pagination label="自查任务分页"
           page={page}
           pageSize={pageSize}
           total={total}
           totalPages={totalPages}
-          pageSizeOptions={[10, 20, 50]}
           onPageChange={setPage}
           onPageSizeChange={(n) => {
             setPageSize(n);
             setPage(1);
           }}
-          className="mt-3 border-t border-slate-200 pt-3 dark:border-slate-800"
+          className="mt-3"
         />
       </section>
     </div>

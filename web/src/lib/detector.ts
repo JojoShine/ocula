@@ -7,6 +7,22 @@ import type {
   SensitivityLevel,
 } from "./protocol";
 import { detectWebSecuritySignals } from "./websec";
+import { observeTraversalResponse } from "./attack-outcome";
+
+export function isReviewedPasswordPolicyResponse(host: string, method: string, path: string, status: number, body?: string): boolean {
+  if (host !== "tbtparent.me" || (method !== "GET" && method !== "PUT") ||
+      path !== "/api/system/system-config" || status !== 200 || !body) return false;
+  try {
+    const policy = JSON.parse(body)?.data?.password_policy;
+    return policy === "basic" || policy === "standard" || policy === "strict";
+  } catch {
+    return false;
+  }
+}
+
+export function isPasswordPolicyFinding(finding: IngestFinding): boolean {
+  return finding.direction === "response_body" && finding.jsonPath === "$.data.password_policy" && finding.dataType === "password";
+}
 
 export type SensitiveDataType =
   | "china_id_card"
@@ -34,8 +50,16 @@ export const SENSITIVE_LEVEL_MAP: Record<SensitiveDataType, SensitivityLevel> =
     email: "L2",
   };
 
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_TOKEN = /\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/gi;
+const UUID_REGEX = new RegExp(`^${UUID_TOKEN.source}$`, "i");
+
+export function isTraceIdentifier(header: string, value: string): boolean {
+  const id = value.trim();
+  if (header === "traceparent") return /^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/i.test(id);
+  return /^(?:x-)?(?:request|trace|correlation)-id$/.test(header) &&
+    (UUID_REGEX.test(id) || /^(?:[0-9a-f]{16}|[0-9a-f]{32})$/i.test(id));
+}
+
 const DIGITS_REGEX = /^\d+$/;
 const LONG_HEX_REGEX = /^[0-9a-f]{16,}$/i;
 const OPAQUE_ID_REGEX = /^[A-Za-z0-9_-]{24,}$/;
@@ -55,8 +79,14 @@ const ID_CARD_CHECK_CODES = [
   "2",
 ];
 
-const PEM_PRIVATE_KEY_GLOBAL =
-  /-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?(?:-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----|$)/g;
+// Mask even incomplete blocks. Alert only on a payload prefix, not quoted PEM labels in code.
+const PEM_BEGIN = /-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----/;
+const PEM_PRIVATE_KEY_GLOBAL = new RegExp(
+  PEM_BEGIN.source + /[\s\S]*?(?:-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----|$)/.source, "g"
+);
+const PEM_KEY_MATERIAL_GLOBAL = new RegExp(
+  PEM_BEGIN.source + /(?:\s|\\[rn])*(?:Proc-Type: *4,ENCRYPTED\s+DEK-Info: *[\w,-]+\s+)?[A-Za-z0-9+/]{16}/.source, "g"
+);
 const JWT_GLOBAL =
   /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
 const ALIYUN_AK_GLOBAL = /\bLTAI[A-Za-z0-9]{12,26}\b/g;
@@ -67,6 +97,8 @@ const BANK_CARD_GLOBAL = /(?<!\d)[3-6]\d{14,18}(?!\d)/g;
 const CN_PHONE_GLOBAL = /(?<!\d)1[3-9]\d{9}(?!\d)/g;
 const EMAIL_GLOBAL =
   /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+const MANAGEMENT_SIGNATURE_REGEX = /^[0-9a-f]{64}$/i;
+const MANAGEMENT_NONCE_REGEX = /^[0-9a-f]{32}$/i;
 
 const PASSWORD_KEY_REGEX =
   /(?:^|[_.-])(pass(?:word|wd)?|pwd|login_?pass|user_?pass)(?:$|[_.-])/i;
@@ -285,6 +317,19 @@ export function maskValue(dataType: string, raw: string): string {
   }
 }
 
+export function isMirroredCacheBuster(host: string, values: string[], origins: string[]): boolean {
+  if (values.length !== 1 || !/^[0-9]{19}$/.test(values[0]) || origins.length !== 1) return false;
+  const raw = origins[0].trim();
+  try {
+    const origin = new URL(raw);
+    return (origin.protocol === "http:" || origin.protocol === "https:") &&
+      origin.host.toLowerCase() === host.toLowerCase() && !origin.username && !origin.password &&
+      origin.pathname === "/" && !raw.includes("#") && origin.search === `?_cb=${values[0]}`;
+  } catch {
+    return false;
+  }
+}
+
 export interface DetectedMatch {
   dataType: SensitiveDataType;
   level: SensitivityLevel;
@@ -296,13 +341,19 @@ export interface DetectedMatch {
  */
 export function detectSensitiveInString(
   raw: string,
-  fieldKey?: string
+  fieldKey?: string,
+  distinctPhones?: Set<string>,
 ): DetectedMatch[] {
-  if (!raw || ALREADY_MASKED_REGEX.test(raw)) {
-    return [];
-  }
-
+  if (!raw) return [];
   const matches: DetectedMatch[] = [];
+  for (const m of raw.matchAll(PEM_KEY_MATERIAL_GLOBAL)) {
+    matches.push({
+      dataType: "private_key",
+      level: SENSITIVE_LEVEL_MAP.private_key,
+      maskedSample: maskValue("private_key", m[0]),
+    });
+  }
+  if (ALREADY_MASKED_REGEX.test(raw)) return matches;
 
   if (fieldKey) {
     if (PASSWORD_KEY_REGEX.test(fieldKey) && raw.trim().length > 0) {
@@ -318,14 +369,6 @@ export function detectSensitiveInString(
         maskedSample: maskValue("secret_key", raw),
       });
     }
-  }
-
-  for (const m of raw.matchAll(PEM_PRIVATE_KEY_GLOBAL)) {
-    matches.push({
-      dataType: "private_key",
-      level: SENSITIVE_LEVEL_MAP.private_key,
-      maskedSample: maskValue("private_key", m[0]),
-    });
   }
 
   for (const m of raw.matchAll(JWT_GLOBAL)) {
@@ -374,7 +417,9 @@ export function detectSensitiveInString(
     }
   }
 
-  for (const m of raw.matchAll(CN_PHONE_GLOBAL)) {
+  const phoneText = raw.length >= 36 && raw.includes("-") ? raw.replace(UUID_TOKEN, " ") : raw;
+  for (const m of phoneText.matchAll(CN_PHONE_GLOBAL)) {
+    distinctPhones?.add(m[0]);
     matches.push({
       dataType: "cn_phone",
       level: SENSITIVE_LEVEL_MAP.cn_phone,
@@ -488,14 +533,15 @@ function addFindingAggregate(
  */
 export function inspectJsonPayload(
   payload: unknown,
-  direction: FindingDirection
+  direction: FindingDirection,
+  distinctPhones?: Set<string>,
 ): { findings: IngestFinding[]; keys: string[]; maskedPayload: unknown } {
   const findingMap = new Map<string, IngestFinding>();
   const keySet = new Set<string>();
 
   function walk(node: unknown, path: string, fieldKey?: string): unknown {
     if (typeof node === "string") {
-      const detected = detectSensitiveInString(node, fieldKey);
+      const detected = detectSensitiveInString(node, fieldKey, distinctPhones);
       for (const match of detected) {
         addFindingAggregate(findingMap, direction, path, match);
       }
@@ -510,7 +556,9 @@ export function inspectJsonPayload(
     if (typeof node === "number") {
       const asStr = String(node);
       if (asStr.length >= 11) {
-        const detected = detectSensitiveInString(asStr, fieldKey);
+        const detected = detectSensitiveInString(asStr, fieldKey, Number.isInteger(node) ? distinctPhones : undefined).filter((match) =>
+          Number.isInteger(node) || match.dataType === "password" || match.dataType === "secret_key"
+        );
         for (const match of detected) {
           addFindingAggregate(findingMap, direction, path, match);
         }
@@ -551,32 +599,36 @@ export function inspectBodyText(
   bodyText: string | undefined | null,
   direction: FindingDirection,
   maxSnippetLength: number = 1024
-): { findings: IngestFinding[]; keys: string[]; maskedSnippet: string } {
+): { findings: IngestFinding[]; keys: string[]; maskedSnippet: string; distinctPhoneCount: number } {
   if (!bodyText || !bodyText.trim()) {
-    return { findings: [], keys: [], maskedSnippet: "" };
+    return { findings: [], keys: [], maskedSnippet: "", distinctPhoneCount: 0 };
   }
 
+  const distinctPhones = direction === "response_body" ? new Set<string>() : undefined;
   const trimmed = bodyText.trim();
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
     try {
       const parsed = JSON.parse(trimmed) as unknown;
       const { findings, keys, maskedPayload } = inspectJsonPayload(
         parsed,
-        direction
+        direction,
+        distinctPhones,
       );
       const serialized = sanitizeText(JSON.stringify(maskedPayload));
       return {
         findings,
         keys,
         maskedSnippet: serialized.slice(0, maxSnippetLength),
+        distinctPhoneCount: distinctPhones?.size ?? 0,
       };
     } catch {
       // fall back to text scanning
+      distinctPhones?.clear();
     }
   }
 
   const findingMap = new Map<string, IngestFinding>();
-  for (const match of detectSensitiveInString(trimmed)) {
+  for (const match of detectSensitiveInString(trimmed, undefined, distinctPhones)) {
     addFindingAggregate(findingMap, direction, "$raw", match);
   }
   const sanitized = sanitizeText(trimmed);
@@ -584,6 +636,7 @@ export function inspectBodyText(
     findings: Array.from(findingMap.values()),
     keys: [],
     maskedSnippet: sanitized.slice(0, maxSnippetLength),
+    distinctPhoneCount: distinctPhones?.size ?? 0,
   };
 }
 
@@ -663,6 +716,7 @@ interface HarEntry {
   response?: {
     status?: number;
     bodySize?: number;
+    headers?: HarNameValue[];
     content?: {
       size?: number;
       mimeType?: string;
@@ -727,12 +781,16 @@ export function parseHarToIngestEvents(harInput: unknown): IngestEvent[] {
             value,
           }));
 
+    const repeatedCacheBuster = isMirroredCacheBuster(host,
+      queryPairs.filter(q => q.name === "_cb").map(q => q.value),
+      headers.filter(h => h.name.toLowerCase() === "origin").map(h => h.value));
     const queryKeys: string[] = [];
     const maskedQueryParts: string[] = [];
     for (const q of queryPairs) {
       queryKeys.push(q.name);
       const qMatches = detectSensitiveInString(q.value, q.name);
       for (const m of qMatches) {
+        if (repeatedCacheBuster && q.name === "_cb" && m.dataType === "bank_card") continue;
         addFindingAggregate(findingMap, "query", `$.query.${q.name}`, m);
       }
       const maskedVal =
@@ -748,16 +806,23 @@ export function parseHarToIngestEvents(harInput: unknown): IngestEvent[] {
     const headerKeys: string[] = [];
     let contentType = req.postData?.mimeType || "";
     for (const h of headers) {
-      headerKeys.push(h.name.toLowerCase());
-      if (!contentType && h.name.toLowerCase() === "content-type") {
+      const lower = h.name.toLowerCase();
+      headerKeys.push(lower);
+      if (!contentType && lower === "content-type") {
         contentType = h.value;
       }
-      const lower = h.name.toLowerCase();
-      if (lower !== "authorization" && lower !== "cookie") {
-        const hMatches = detectSensitiveInString(h.value, h.name);
-        for (const m of hMatches) {
-          addFindingAggregate(findingMap, "header", `$.header.${lower}`, m);
-        }
+      if (lower === "authorization" || lower === "cookie") continue;
+      // A complete signature or nonce is opaque, even if it contains a run of digits.
+      if (
+        (lower === "x-management-signature" && MANAGEMENT_SIGNATURE_REGEX.test(h.value.trim())) ||
+        (lower === "x-management-nonce" && MANAGEMENT_NONCE_REGEX.test(h.value.trim()))
+      ) {
+        continue;
+      }
+      for (const m of detectSensitiveInString(h.value, h.name)) {
+        if (m.dataType === "cn_phone" && isTraceIdentifier(lower, h.value)) continue;
+        if (repeatedCacheBuster && lower === "origin" && m.dataType === "bank_card") continue;
+        addFindingAggregate(findingMap, "header", `$.header.${lower}`, m);
       }
     }
 
@@ -780,7 +845,9 @@ export function parseHarToIngestEvents(harInput: unknown): IngestEvent[] {
       }
     }
     const resBodyResult = inspectBodyText(rawResText, "response_body", 2048);
+    const knownPolicy = isReviewedPasswordPolicyResponse(host, req.method.toUpperCase(), rawPath, res?.status ?? 0, rawResText);
     for (const f of resBodyResult.findings) {
+      if (knownPolicy && isPasswordPolicyFinding(f)) continue;
       const key = `${f.direction}::${f.jsonPath}::${f.dataType}`;
       const existing = findingMap.get(key);
       if (existing) existing.matchedCount += f.matchedCount;
@@ -812,6 +879,13 @@ export function parseHarToIngestEvents(harInput: unknown): IngestEvent[] {
       statusCode,
       authType,
     });
+    const traversal = securitySignals.some((signal) => signal.signalType === "path_traversal");
+    const traversalResponse = traversal ? observeTraversalResponse(
+      `${rawPath}\n${queryPairs.map(({ value }) => value).join("\n")}`,
+      rawResText,
+      [req.url, req.postData?.text, ...queryPairs.map(({ value }) => value), ...headers.map(({ value }) => value)].join("\n"),
+      responseBytes <= Buffer.byteLength(rawResText, "utf8"),
+    ) : undefined;
 
     let ephemeralRaw: { requestSnippet?: string; responseSnippet?: string } | undefined;
     if (findings.length > 0 || securitySignals.length > 0) {
@@ -858,9 +932,13 @@ export function parseHarToIngestEvents(harInput: unknown): IngestEvent[] {
       sourceIp,
       actorHash,
       responseBytes,
+      responseContentType: (res?.content?.mimeType || res?.headers?.find(h=>h.name.toLowerCase()==="content-type")?.value || "")
+        .split(";")[0].trim().toLowerCase().slice(0,128),
+      responseDistinctPhoneCount: resBodyResult.distinctPhoneCount,
       idTokenSample,
       findings,
       securitySignals,
+      ...(traversalResponse ? { traversalResponse } : {}),
       maskedRequest: {
         queryKeys: Array.from(new Set(queryKeys)),
         headerKeys: Array.from(new Set(headerKeys)),

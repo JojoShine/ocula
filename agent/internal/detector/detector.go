@@ -2,12 +2,16 @@ package detector
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"mime"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,9 +23,11 @@ import (
 )
 
 const (
+	pemBegin                    = `-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----`
 	DefaultMaxSnippetLen        = 1024
-	MaxEphemeralRequestSnippet  = 4096
-	MaxEphemeralResponseSnippet = 8192
+	MaxEphemeralFieldBytes      = 128 * 1024
+	MaxEphemeralRequestSnippet  = 128 * 1024
+	MaxEphemeralResponseSnippet = 128 * 1024
 )
 
 var SensitiveLevelMap = map[string]string{
@@ -41,14 +47,24 @@ var (
 	idCardWeights    = [17]int{7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2}
 	idCardCheckCodes = [11]byte{'1', '0', 'X', '9', '8', '7', '6', '5', '4', '3', '2'}
 
-	pemPrivateKeyRegex = regexp.MustCompile(`(?s)-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----.*?(?:-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----|$)`)
-	jwtRegex           = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
-	aliyunAKRegex      = regexp.MustCompile(`\bLTAI[A-Za-z0-9]{12,26}\b`)
-	awsAKRegex         = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)
-	chinaIDCandidate   = regexp.MustCompile(`[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]`)
-	bankCardCandidate  = regexp.MustCompile(`[3-6]\d{14,18}`)
-	cnPhoneCandidate   = regexp.MustCompile(`1[3-9]\d{9}`)
-	emailRegex         = regexp.MustCompile(`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b`)
+	// Mask even incomplete blocks. Alert only on a payload prefix, not quoted PEM labels in code.
+	pemPrivateKeyRegex      = regexp.MustCompile(`(?s)` + pemBegin + `.*?(?:-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----|$)`)
+	pemKeyMaterialRegex     = regexp.MustCompile(pemBegin + `(?:\s|\\[rn])*(?:Proc-Type: *4,ENCRYPTED\s+DEK-Info: *[\w,-]+\s+)?[A-Za-z0-9+/]{16}`)
+	jwtRegex                = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
+	aliyunAKRegex           = regexp.MustCompile(`\bLTAI[A-Za-z0-9]{12,26}\b`)
+	awsAKRegex              = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)
+	chinaIDCandidate        = regexp.MustCompile(`[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]`)
+	bankCardCandidate       = regexp.MustCompile(`[3-6]\d{14,18}`)
+	cnPhoneCandidate        = regexp.MustCompile(`1[3-9]\d{9}`)
+	uuidToken               = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b`)
+	traceIDHeader           = regexp.MustCompile(`(?i)^(?:x-)?(?:request|trace|correlation)-id$`)
+	traceHex                = regexp.MustCompile(`(?i)^(?:[0-9a-f]{16}|[0-9a-f]{32})$`)
+	traceParent             = regexp.MustCompile(`(?i)^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$`)
+	emailRegex              = regexp.MustCompile(`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b`)
+	managementHeaderDigests = map[string]*regexp.Regexp{
+		"x-management-signature": regexp.MustCompile(`(?i)^[0-9a-f]{64}$`),
+		"x-management-nonce":     regexp.MustCompile(`(?i)^[0-9a-f]{32}$`),
+	}
 
 	passwordKeyRegex = regexp.MustCompile(`(?i)(?:^|[_.-])(pass(?:word|wd)?|pwd|login_?pass|user_?pass|new_?pass(?:word|wd)?|old_?pass(?:word|wd)?|confirm_?pass(?:word|wd)?)(?:$|[_.-])`)
 	secretKeyRegex   = regexp.MustCompile(`(?i)(?:^|[_.-])(secret(?:_?key)?|access_?key_?secret|private_?key|api_?secret|client_?secret|app_?secret|signing_?key|master_?key|token_?secret|ak_?secret|sk)(?:$|[_.-])`)
@@ -308,11 +324,21 @@ func replaceBoundedMatches(s string, re *regexp.Regexp, rejectBoundary func(byte
 
 // DetectSensitiveInString detects all sensitive patterns in a string value, optionally weighted by its field key.
 func DetectSensitiveInString(raw string, fieldKey string) []DetectedMatch {
-	if raw == "" || alreadyMaskedRegex.MatchString(raw) {
-		return nil
-	}
+	return detectSensitiveInString(raw, fieldKey, nil)
+}
 
+func detectSensitiveInString(raw, fieldKey string, stats *responseStats) []DetectedMatch {
 	var matches []DetectedMatch
+	for _, m := range pemKeyMaterialRegex.FindAllString(raw, -1) {
+		matches = append(matches, DetectedMatch{
+			DataType:     protocol.DataTypePrivateKey,
+			Level:        SensitiveLevelMap[protocol.DataTypePrivateKey],
+			MaskedSample: stats.mask(protocol.DataTypePrivateKey, m),
+		})
+	}
+	if raw == "" || alreadyMaskedRegex.MatchString(raw) {
+		return matches
+	}
 
 	if fieldKey != "" {
 		trimmed := strings.TrimSpace(raw)
@@ -320,30 +346,22 @@ func DetectSensitiveInString(raw string, fieldKey string) []DetectedMatch {
 			matches = append(matches, DetectedMatch{
 				DataType:     protocol.DataTypePassword,
 				Level:        SensitiveLevelMap[protocol.DataTypePassword],
-				MaskedSample: MaskValue(protocol.DataTypePassword, raw),
+				MaskedSample: stats.mask(protocol.DataTypePassword, raw),
 			})
 		} else if isSecretKey(fieldKey) && len(trimmed) >= 4 {
 			matches = append(matches, DetectedMatch{
 				DataType:     protocol.DataTypeSecretKey,
 				Level:        SensitiveLevelMap[protocol.DataTypeSecretKey],
-				MaskedSample: MaskValue(protocol.DataTypeSecretKey, raw),
+				MaskedSample: stats.mask(protocol.DataTypeSecretKey, raw),
 			})
 		}
-	}
-
-	for _, m := range pemPrivateKeyRegex.FindAllString(raw, -1) {
-		matches = append(matches, DetectedMatch{
-			DataType:     protocol.DataTypePrivateKey,
-			Level:        SensitiveLevelMap[protocol.DataTypePrivateKey],
-			MaskedSample: MaskValue(protocol.DataTypePrivateKey, m),
-		})
 	}
 
 	for _, m := range jwtRegex.FindAllString(raw, -1) {
 		matches = append(matches, DetectedMatch{
 			DataType:     protocol.DataTypeJWT,
 			Level:        SensitiveLevelMap[protocol.DataTypeJWT],
-			MaskedSample: MaskValue(protocol.DataTypeJWT, m),
+			MaskedSample: stats.mask(protocol.DataTypeJWT, m),
 		})
 	}
 
@@ -351,7 +369,7 @@ func DetectSensitiveInString(raw string, fieldKey string) []DetectedMatch {
 		matches = append(matches, DetectedMatch{
 			DataType:     protocol.DataTypeAliyunAK,
 			Level:        SensitiveLevelMap[protocol.DataTypeAliyunAK],
-			MaskedSample: MaskValue(protocol.DataTypeAliyunAK, m),
+			MaskedSample: stats.mask(protocol.DataTypeAliyunAK, m),
 		})
 	}
 
@@ -359,7 +377,7 @@ func DetectSensitiveInString(raw string, fieldKey string) []DetectedMatch {
 		matches = append(matches, DetectedMatch{
 			DataType:     protocol.DataTypeAWSAK,
 			Level:        SensitiveLevelMap[protocol.DataTypeAWSAK],
-			MaskedSample: MaskValue(protocol.DataTypeAWSAK, m),
+			MaskedSample: stats.mask(protocol.DataTypeAWSAK, m),
 		})
 	}
 
@@ -370,7 +388,7 @@ func DetectSensitiveInString(raw string, fieldKey string) []DetectedMatch {
 			matches = append(matches, DetectedMatch{
 				DataType:     protocol.DataTypeChinaIDCard,
 				Level:        SensitiveLevelMap[protocol.DataTypeChinaIDCard],
-				MaskedSample: MaskValue(protocol.DataTypeChinaIDCard, m),
+				MaskedSample: stats.mask(protocol.DataTypeChinaIDCard, m),
 			})
 		}
 	}
@@ -383,16 +401,23 @@ func DetectSensitiveInString(raw string, fieldKey string) []DetectedMatch {
 			matches = append(matches, DetectedMatch{
 				DataType:     protocol.DataTypeBankCard,
 				Level:        SensitiveLevelMap[protocol.DataTypeBankCard],
-				MaskedSample: MaskValue(protocol.DataTypeBankCard, m),
+				MaskedSample: stats.mask(protocol.DataTypeBankCard, m),
 			})
 		}
 	}
 
-	for _, m := range findBoundedMatches(raw, cnPhoneCandidate, isDigitByte) {
+	phoneText := raw
+	if len(raw) >= 36 && strings.Contains(raw, "-") {
+		phoneText = uuidToken.ReplaceAllString(raw, " ")
+	}
+	for _, m := range findBoundedMatches(phoneText, cnPhoneCandidate, isDigitByte) {
+		if stats != nil {
+			stats.phones[m] = struct{}{}
+		}
 		matches = append(matches, DetectedMatch{
 			DataType:     protocol.DataTypeCNPhone,
 			Level:        SensitiveLevelMap[protocol.DataTypeCNPhone],
-			MaskedSample: MaskValue(protocol.DataTypeCNPhone, m),
+			MaskedSample: stats.mask(protocol.DataTypeCNPhone, m),
 		})
 	}
 
@@ -400,7 +425,7 @@ func DetectSensitiveInString(raw string, fieldKey string) []DetectedMatch {
 		matches = append(matches, DetectedMatch{
 			DataType:     protocol.DataTypeEmail,
 			Level:        SensitiveLevelMap[protocol.DataTypeEmail],
-			MaskedSample: MaskValue(protocol.DataTypeEmail, m),
+			MaskedSample: stats.mask(protocol.DataTypeEmail, m),
 		})
 	}
 
@@ -522,15 +547,50 @@ func (a *findingAggregator) list() []protocol.IngestFinding {
 // InspectJSONPayload walks a parsed JSON tree, producing aggregated findings with
 // normalized array jsonPaths (`[*]`), flattened key paths, and a deeply masked copy.
 func InspectJSONPayload(payload any, direction string) (findings []protocol.IngestFinding, keys []string, masked any) {
+	return inspectJSONPayload(payload, direction, nil)
+}
+
+func inspectJSONPayload(payload any, direction string, stats *responseStats) (findings []protocol.IngestFinding, keys []string, masked any) {
 	agg := newFindingAggregator()
 	keySet := make(map[string]struct{})
 	keyOrder := make([]string, 0)
+
+	inspectNumber := func(raw, path, fieldKey string) string {
+		if isPasswordKey(fieldKey) {
+			masked := stats.mask(protocol.DataTypePassword, raw)
+			agg.add(direction, path, DetectedMatch{
+				DataType:     protocol.DataTypePassword,
+				Level:        SensitiveLevelMap[protocol.DataTypePassword],
+				MaskedSample: masked,
+			})
+			return masked
+		}
+		if len(raw) < 11 {
+			return ""
+		}
+		// Decimal and exponent fragments of JSON numbers are not standalone identifiers.
+		wholeDigits := !strings.ContainsAny(raw, ".eE")
+		var numberPhones *responseStats
+		if wholeDigits {
+			numberPhones = stats
+		}
+		masked := ""
+		for _, m := range detectSensitiveInString(raw, fieldKey, numberPhones) {
+			if wholeDigits || m.DataType == protocol.DataTypeSecretKey {
+				agg.add(direction, path, m)
+				if masked == "" {
+					masked = m.MaskedSample
+				}
+			}
+		}
+		return masked
+	}
 
 	var walk func(node any, path string, fieldKey string) any
 	walk = func(node any, path string, fieldKey string) any {
 		switch v := node.(type) {
 		case string:
-			for _, m := range DetectSensitiveInString(v, fieldKey) {
+			for _, m := range detectSensitiveInString(v, fieldKey, stats) {
 				agg.add(direction, path, m)
 			}
 			if isPasswordKey(fieldKey) {
@@ -541,43 +601,13 @@ func InspectJSONPayload(payload any, direction string) (findings []protocol.Inge
 			}
 			return SanitizeText(v)
 		case json.Number:
-			asStr := v.String()
-			if isPasswordKey(fieldKey) {
-				agg.add(direction, path, DetectedMatch{
-					DataType:     protocol.DataTypePassword,
-					Level:        SensitiveLevelMap[protocol.DataTypePassword],
-					MaskedSample: MaskValue(protocol.DataTypePassword, asStr),
-				})
-				return "[REDACTED_PASSWORD]"
-			}
-			if len(asStr) >= 11 {
-				detected := DetectSensitiveInString(asStr, fieldKey)
-				for _, m := range detected {
-					agg.add(direction, path, m)
-				}
-				if len(detected) > 0 {
-					return detected[0].MaskedSample
-				}
+			if masked := inspectNumber(v.String(), path, fieldKey); masked != "" {
+				return masked
 			}
 			return v
 		case float64:
-			asStr := strconv.FormatFloat(v, 'f', -1, 64)
-			if isPasswordKey(fieldKey) {
-				agg.add(direction, path, DetectedMatch{
-					DataType:     protocol.DataTypePassword,
-					Level:        SensitiveLevelMap[protocol.DataTypePassword],
-					MaskedSample: MaskValue(protocol.DataTypePassword, asStr),
-				})
-				return "[REDACTED_PASSWORD]"
-			}
-			if len(asStr) >= 11 {
-				detected := DetectSensitiveInString(asStr, fieldKey)
-				for _, m := range detected {
-					agg.add(direction, path, m)
-				}
-				if len(detected) > 0 {
-					return detected[0].MaskedSample
-				}
+			if masked := inspectNumber(strconv.FormatFloat(v, 'f', -1, 64), path, fieldKey); masked != "" {
+				return masked
 			}
 			return v
 		case []any:
@@ -618,6 +648,10 @@ func InspectJSONPayload(payload any, direction string) (findings []protocol.Inge
 // InspectBodyText inspects a raw JSON or plain-text body, guaranteeing zero
 // plaintext sensitive data in findings and maskedSnippet (clipped to maxSnippetLen, default 1024).
 func InspectBodyText(bodyText string, direction string, maxSnippetLen int) (findings []protocol.IngestFinding, keys []string, maskedSnippet string) {
+	return inspectBodyText(bodyText, direction, maxSnippetLen, nil)
+}
+
+func inspectBodyText(bodyText string, direction string, maxSnippetLen int, stats *responseStats) (findings []protocol.IngestFinding, keys []string, maskedSnippet string) {
 	if maxSnippetLen <= 0 {
 		maxSnippetLen = DefaultMaxSnippetLen
 	}
@@ -631,7 +665,7 @@ func InspectBodyText(bodyText string, direction string, maxSnippetLen int) (find
 		dec.UseNumber()
 		var parsed any
 		if err := dec.Decode(&parsed); err == nil {
-			f, k, masked := InspectJSONPayload(parsed, direction)
+			f, k, masked := inspectJSONPayload(parsed, direction, stats)
 			var buf bytes.Buffer
 			enc := json.NewEncoder(&buf)
 			enc.SetEscapeHTML(false)
@@ -640,11 +674,15 @@ func InspectBodyText(bodyText string, direction string, maxSnippetLen int) (find
 				sanitized := SanitizeText(serialized)
 				return f, k, truncateUTF8(sanitized, maxSnippetLen)
 			}
+			if stats != nil {
+				clear(stats.phones)
+				clear(stats.hashes)
+			}
 		}
 	}
 
 	agg := newFindingAggregator()
-	for _, m := range DetectSensitiveInString(trimmed, "") {
+	for _, m := range detectSensitiveInString(trimmed, "", stats) {
 		agg.add(direction, "$raw", m)
 	}
 	sanitized := SanitizeText(trimmed)
@@ -701,49 +739,175 @@ type HTTPExchange struct {
 	SourceIP            string
 	Salt                string
 	IncludeEphemeralRaw bool
+	Truncated           bool
 }
 
-func buildEphemeralRequestSnippet(method, rawPath, rawQuery, contentType, reqBody string) string {
-	type ephemeralReq struct {
-		Method      string `json:"method"`
-		RawPath     string `json:"rawPath"`
-		Query       string `json:"query"`
-		ContentType string `json:"contentType"`
-		Body        string `json:"body"`
+func truncateUTF8Bytes(s string, maxBytes int) (string, bool) {
+	if maxBytes <= 0 {
+		return "", len(s) > 0
 	}
-	encode := func(v ephemeralReq) string {
-		var buf bytes.Buffer
-		enc := json.NewEncoder(&buf)
-		enc.SetEscapeHTML(false)
-		if err := enc.Encode(v); err != nil {
-			return ""
-		}
-		return strings.TrimSpace(buf.String())
+	if len(s) <= maxBytes {
+		return s, false
 	}
-
-	payload := ephemeralReq{
-		Method:      truncateUTF8(method, 16),
-		RawPath:     truncateUTF8(rawPath, 1024),
-		Query:       truncateUTF8(rawQuery, 1024),
-		ContentType: truncateUTF8(contentType, 256),
-		Body:        truncateUTF8(reqBody, MaxEphemeralRequestSnippet),
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) && maxBytes-cut < utf8.UTFMax {
+		cut--
 	}
-
-	out := encode(payload)
-	for utf8.RuneCountInString(out) > MaxEphemeralRequestSnippet && len(payload.Body) > 0 {
-		excess := utf8.RuneCountInString(out) - MaxEphemeralRequestSnippet
-		bodyRunes := []rune(payload.Body)
-		if excess >= len(bodyRunes) {
-			payload.Body = ""
-		} else {
-			payload.Body = string(bodyRunes[:len(bodyRunes)-excess])
-		}
-		out = encode(payload)
-	}
-	return truncateUTF8(out, MaxEphemeralRequestSnippet)
+	return s[:cut], true
 }
 
-// BuildEvent turns a captured HTTP exchange into a fully masked protocol.IngestEvent.
+func flattenHeaders(h http.Header, fallbackHost string) map[string]string {
+	out := make(map[string]string, len(h)+1)
+	hasHost := false
+	for k, vals := range h {
+		if strings.EqualFold(k, "Host") {
+			hasHost = true
+		}
+		if len(vals) == 0 {
+			continue
+		}
+		sep := ", "
+		if strings.EqualFold(k, "Cookie") {
+			sep = "; "
+		} else if strings.EqualFold(k, "Set-Cookie") {
+			sep = "\n"
+		}
+		out[k] = strings.Join(vals, sep)
+	}
+	if !hasHost && strings.TrimSpace(fallbackHost) != "" {
+		out["Host"] = strings.TrimSpace(fallbackHost)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func formatHTTPHeaders(h http.Header, fallbackHost string) string {
+	var b strings.Builder
+	hasHost := false
+	keys := make([]string, 0, len(h))
+	for k, vals := range h {
+		if len(vals) == 0 {
+			continue
+		}
+		if strings.EqualFold(k, "Host") {
+			hasHost = true
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	if !hasHost && strings.TrimSpace(fallbackHost) != "" {
+		b.WriteString("Host: ")
+		b.WriteString(strings.TrimSpace(fallbackHost))
+		b.WriteString("\r\n")
+	}
+	for _, k := range keys {
+		for _, v := range h[k] {
+			b.WriteString(k)
+			b.WriteString(": ")
+			b.WriteString(v)
+			b.WriteString("\r\n")
+		}
+	}
+	return b.String()
+}
+
+func buildEphemeralRaw(ex HTTPExchange, method, rawPath, rawQuery string, statusCode int) *protocol.EphemeralRaw {
+	rawPathWithQuery := rawPath
+	if rawQuery != "" {
+		rawPathWithQuery = rawPath + "?" + rawQuery
+	}
+	requestLine := fmt.Sprintf("%s %s HTTP/1.1", method, rawPathWithQuery)
+	fallbackHost := strings.TrimSpace(ex.Host)
+	reqHeaders := flattenHeaders(ex.RequestHeaders, fallbackHost)
+	resHeaders := flattenHeaders(ex.ResponseHeaders, "")
+
+	reqBody, reqBodyTrunc := truncateUTF8Bytes(ex.RequestBody, MaxEphemeralFieldBytes)
+	resBody, resBodyTrunc := truncateUTF8Bytes(ex.ResponseBody, MaxEphemeralFieldBytes)
+
+	var reqBuf strings.Builder
+	reqBuf.WriteString(requestLine)
+	reqBuf.WriteString("\r\n")
+	reqBuf.WriteString(formatHTTPHeaders(ex.RequestHeaders, fallbackHost))
+	reqBuf.WriteString("\r\n")
+	reqBuf.WriteString(reqBody)
+	reqSnippet, reqSnippetTrunc := truncateUTF8Bytes(reqBuf.String(), MaxEphemeralRequestSnippet)
+
+	var resBuf strings.Builder
+	if statusText := http.StatusText(statusCode); statusText != "" {
+		resBuf.WriteString(fmt.Sprintf("HTTP/1.1 %d %s\r\n", statusCode, statusText))
+	} else {
+		resBuf.WriteString(fmt.Sprintf("HTTP/1.1 %d\r\n", statusCode))
+	}
+	resBuf.WriteString(formatHTTPHeaders(ex.ResponseHeaders, ""))
+	resBuf.WriteString("\r\n")
+	resBuf.WriteString(resBody)
+	resSnippet, resSnippetTrunc := truncateUTF8Bytes(resBuf.String(), MaxEphemeralResponseSnippet)
+
+	return &protocol.EphemeralRaw{
+		RequestLine:     requestLine,
+		RequestHeaders:  reqHeaders,
+		QueryString:     rawQuery,
+		RequestBody:     reqBody,
+		ResponseStatus:  statusCode,
+		ResponseHeaders: resHeaders,
+		ResponseBody:    resBody,
+		RequestSnippet:  reqSnippet,
+		ResponseSnippet: resSnippet,
+		Truncated:       ex.Truncated || reqBodyTrunc || resBodyTrunc || reqSnippetTrunc || resSnippetTrunc,
+	}
+}
+
+// A numeric cache buster repeated in a same-host Origin query is request metadata.
+func mirroredCacheBuster(host string, query url.Values, headers http.Header) bool {
+	values := query["_cb"]
+	if len(values) != 1 || len(values[0]) != 19 {
+		return false
+	}
+	for i := range values[0] {
+		if !isDigitByte(values[0][i]) {
+			return false
+		}
+	}
+	var origins []string
+	for name, values := range headers {
+		if strings.EqualFold(name, "origin") {
+			origins = append(origins, values...)
+		}
+	}
+	if len(origins) != 1 {
+		return false
+	}
+	raw := strings.TrimSpace(origins[0])
+	origin, err := url.Parse(raw)
+	return err == nil && (origin.Scheme == "http" || origin.Scheme == "https") &&
+		origin.User == nil && origin.Host != "" && strings.EqualFold(origin.Host, host) &&
+		(origin.EscapedPath() == "" || origin.EscapedPath() == "/") && !strings.Contains(raw, "#") &&
+		origin.RawQuery == "_cb="+values[0]
+}
+
+func isReviewedPasswordPolicyResponse(host, method, path string, status int, body string) bool {
+	if host != "tbtparent.me" || (method != http.MethodGet && method != http.MethodPut) || path != "/api/system/system-config" || status != http.StatusOK {
+		return false
+	}
+	var response struct {
+		Data struct {
+			PasswordPolicy string `json:"password_policy"`
+		} `json:"data"`
+	}
+	if json.Unmarshal([]byte(body), &response) != nil {
+		return false
+	}
+	switch response.Data.PasswordPolicy {
+	case "basic", "standard", "strict":
+		return true
+	default:
+		return false
+	}
+}
+
+// BuildEvent turns a captured HTTP exchange into a protocol.IngestEvent.
 func BuildEvent(ex HTTPExchange) protocol.IngestEvent {
 	occurred := ex.OccurredAt
 	if occurred.IsZero() {
@@ -786,8 +950,10 @@ func BuildEvent(ex HTTPExchange) protocol.IngestEvent {
 	queryKeys := make([]string, 0)
 	queryKeySeen := make(map[string]struct{})
 	maskedQueryParts := make([]string, 0)
+	var repeatedCacheBuster bool
 	if rawQuery != "" {
 		if vals, err := url.ParseQuery(rawQuery); err == nil {
+			repeatedCacheBuster = mirroredCacheBuster(ex.Host, vals, ex.RequestHeaders)
 			names := make([]string, 0, len(vals))
 			for k := range vals {
 				names = append(names, k)
@@ -800,6 +966,9 @@ func BuildEvent(ex HTTPExchange) protocol.IngestEvent {
 				}
 				for _, val := range vals[name] {
 					for _, m := range DetectSensitiveInString(val, name) {
+						if repeatedCacheBuster && name == "_cb" && m.DataType == protocol.DataTypeBankCard {
+							continue
+						}
 						agg.add(protocol.DirectionQuery, "$.query."+name, m)
 					}
 					var maskedVal string
@@ -839,8 +1008,29 @@ func BuildEvent(ex HTTPExchange) protocol.IngestEvent {
 			if contentType == "" && lower == "content-type" {
 				contentType = joined
 			}
-			if lower != "authorization" && lower != "cookie" {
-				for _, m := range DetectSensitiveInString(joined, k) {
+			if lower == "authorization" || lower == "cookie" {
+				continue
+			}
+			values := []string{joined}
+			digest := managementHeaderDigests[lower]
+			isTraceID := traceIDHeader.MatchString(lower)
+			if digest != nil || isTraceID || lower == "traceparent" {
+				values = ex.RequestHeaders[k]
+			}
+			for _, value := range values {
+				// A complete signature or nonce is opaque, even if it contains a run of digits.
+				if digest != nil && digest.MatchString(strings.TrimSpace(value)) {
+					continue
+				}
+				opaqueTrace := (isTraceID && traceHex.MatchString(strings.TrimSpace(value))) ||
+					(lower == "traceparent" && traceParent.MatchString(strings.TrimSpace(value)))
+				for _, m := range DetectSensitiveInString(value, k) {
+					if opaqueTrace && m.DataType == protocol.DataTypeCNPhone {
+						continue
+					}
+					if repeatedCacheBuster && lower == "origin" && m.DataType == protocol.DataTypeBankCard {
+						continue
+					}
 					agg.add(protocol.DirectionHeader, "$.header."+lower, m)
 				}
 			}
@@ -854,8 +1044,16 @@ func BuildEvent(ex HTTPExchange) protocol.IngestEvent {
 	}
 
 	// 4. Inspect Response Body
-	resFindings, resKeys, maskedSnippet := InspectBodyText(ex.ResponseBody, protocol.DirectionResponseBody, DefaultMaxSnippetLen)
+	stats := &responseStats{phones: make(map[string]struct{}), hashes: make(map[string]struct{}), incomplete: ex.Truncated}
+	resFindings, resKeys, maskedSnippet := inspectBodyText(ex.ResponseBody, protocol.DirectionResponseBody, DefaultMaxSnippetLen, stats)
+	phoneCount := len(stats.phones)
+	knownPolicy := isReviewedPasswordPolicyResponse(host, method, rawPath, ex.StatusCode, ex.ResponseBody)
 	for _, f := range resFindings {
+		if knownPolicy && f.JSONPath == "$.data.password_policy" && f.DataType == protocol.DataTypePassword {
+			clear(stats.hashes)
+			stats.incomplete = true
+			continue
+		}
 		agg.merge(f)
 	}
 
@@ -883,38 +1081,59 @@ func BuildEvent(ex HTTPExchange) protocol.IngestEvent {
 		statusCode,
 		ex.ResponseBody,
 	)
+	var traversalResponse *protocol.TraversalResponse
+	var attackRequestID string
+	if slices.ContainsFunc(securitySignals, func(signal protocol.SecuritySignal) bool {
+		return signal.SignalType == protocol.SignalPathTraversal
+	}) {
+		var id [16]byte
+		if _, err := rand.Read(id[:]); err == nil {
+			attackRequestID = hex.EncodeToString(id[:])
+		}
+		traversalResponse = assessTraversalResponse(ex, rawPath, rawQuery)
+	}
 
 	var ephemeralRaw *protocol.EphemeralRaw
 	if ex.IncludeEphemeralRaw && (len(findings) > 0 || len(securitySignals) > 0) {
-		ephemeralRaw = &protocol.EphemeralRaw{
-			RequestSnippet:  buildEphemeralRequestSnippet(method, rawPath, rawQuery, contentType, ex.RequestBody),
-			ResponseSnippet: truncateUTF8(ex.ResponseBody, MaxEphemeralResponseSnippet),
-		}
+		ephemeralRaw = buildEphemeralRaw(ex, method, rawPath, rawQuery, statusCode)
 	}
 
+	responseType, _, _ := mime.ParseMediaType(ex.ResponseHeaders.Get("Content-Type"))
+	if len(responseType) > 128 || !strings.Contains(responseType, "/") {
+		responseType = ""
+	}
 	return protocol.IngestEvent{
-		OccurredAt:      occurred.Format(time.RFC3339Nano),
-		Host:            truncateUTF8(host, 255),
-		Method:          truncateUTF8(method, 16),
-		RawPath:         truncateUTF8(SanitizeText(rawPath), 4096),
-		NormalizedPath:  truncateUTF8(normalizedPath, 1024),
-		StatusCode:      statusCode,
-		AuthType:        authType,
-		SourceIP:        truncateUTF8(strings.TrimSpace(ex.SourceIP), 64),
-		ActorHash:       truncateUTF8(actorHash, 128),
-		ResponseBytes:   respBytes,
-		IDTokenSample:   idTokenSample,
-		Findings:        findings,
-		SecuritySignals: securitySignals,
+		OccurredAt:               occurred.Format(time.RFC3339Nano),
+		Host:                     truncateUTF8(host, 255),
+		Method:                   truncateUTF8(method, 16),
+		RawPath:                  truncateUTF8(SanitizeText(rawPath), 4096),
+		NormalizedPath:           truncateUTF8(normalizedPath, 1024),
+		StatusCode:               statusCode,
+		AuthType:                 authType,
+		SourceIP:                 truncateUTF8(strings.TrimSpace(ex.SourceIP), 64),
+		ActorHash:                truncateUTF8(actorHash, 128),
+		ResponseBytes:            respBytes,
+		ResponseContentType:      responseType,
+		TrafficFingerprint:       trafficFingerprint(ex),
+		ResponseValueHashes:      stats.values(),
+		ResponseValuesIncomplete: stats.incomplete,
+		IDTokenSample:            idTokenSample,
+		Findings:                 findings,
+		SecuritySignals:          securitySignals,
+		AttackRequestID:          attackRequestID,
+		TraversalResponse:        traversalResponse,
 		MaskedRequest: protocol.MaskedRequest{
 			QueryKeys:   queryKeys,
 			HeaderKeys:  headerKeys,
 			MaskedQuery: truncateUTF8(SanitizeText(strings.Join(maskedQueryParts, "&")), 2048),
 			ContentType: truncateUTF8(contentType, 256),
+			BodyPreview: buildRequestBodyPreview(ex.RequestBody, contentType),
 		},
 		MaskedResponseSnippet: maskedSnippet,
 		EphemeralRaw:          ephemeralRaw,
 		RequestKeys:           reqKeys,
 		ResponseKeys:          resKeys,
+
+		ResponseDistinctPhoneCount: &phoneCount,
 	}
 }

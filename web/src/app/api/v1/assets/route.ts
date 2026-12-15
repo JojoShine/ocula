@@ -1,10 +1,10 @@
+import { isIP } from "node:net";
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/api-auth";
 import { buildPaginationMeta, parsePaginationParams } from "@/lib/pagination";
-
-const ACTIVE_FACT_STATUSES = ["open", "confirmed", "reopened"];
+import { ACTIONABLE_FACT_WHERE } from "@/lib/fact-eligibility";
 
 export async function GET(req: Request) {
   const auth = requireAdminSession(req);
@@ -20,6 +20,7 @@ export async function GET(req: Request) {
   });
 
   const where: Prisma.AssetWhereInput = {
+    inventoryExcluded: false,
     ...(status ? { status } : {}),
     ...(exposure ? { exposure } : {}),
     ...(search
@@ -60,7 +61,7 @@ export async function GET(req: Request) {
         _count: {
           select: {
             riskFacts: {
-              where: { status: { in: ACTIVE_FACT_STATUSES } },
+              where: ACTIONABLE_FACT_WHERE,
             },
           },
         },
@@ -69,7 +70,7 @@ export async function GET(req: Request) {
     _count: {
       select: {
         riskFacts: {
-          where: { status: { in: ACTIVE_FACT_STATUSES } },
+          where: ACTIONABLE_FACT_WHERE,
         },
       },
     },
@@ -99,11 +100,13 @@ export async function GET(req: Request) {
       : initialAssets;
 
   const items = assets.map((asset) => {
-    const endpoints = asset.endpoints.map((ep) => ({
+    const rows = asset.endpoints.map((ep) => ({
+      resourceKind: ep.resourceKind,
       id: ep.id,
       assetId: ep.assetId,
       method: ep.method,
       normalizedPath: ep.normalizedPath,
+      observedPort: ep.observedPort || null,
       authType: ep.authType,
       isShadow: ep.isShadow,
       hitCount: ep.hitCount,
@@ -117,11 +120,13 @@ export async function GET(req: Request) {
       activeRiskFactsCount: ep._count.riskFacts,
     }));
 
+    const endpoints = rows.filter(ep => ep.resourceKind === "api");
     const shadowEndpointsCount = endpoints.filter((ep) => ep.isShadow).length;
 
     return {
       id: asset.id,
       host: asset.host,
+      hostType: isIP(asset.host.replace(/^\[|\]$/g, "")) ? "ip" : "domain",
       serviceName: asset.serviceName,
       environment: asset.environment,
       exposure: asset.exposure,
@@ -137,6 +142,7 @@ export async function GET(req: Request) {
       shadowEndpointsCount,
       activeRiskFactsCount: asset._count.riskFacts,
       endpoints,
+      otherResources: rows.filter(ep => ep.resourceKind !== "api"),
     };
   });
 

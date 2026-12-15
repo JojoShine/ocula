@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { jsonError, requireAdminSession } from "@/lib/api-auth";
 import { buildScanReportMarkdown } from "@/lib/active-scanner";
+import { RISK_EVIDENCE_WHERE, ELIGIBLE_FACT_WHERE } from "@/lib/fact-eligibility";
 
 export async function GET(
   req: Request,
@@ -40,9 +41,14 @@ export async function GET(
     job.assetIds.length > 0
       ? await prisma.riskFact.findMany({
           where: {
-            assetId: { in: job.assetIds },
-            source: { in: ["active_probe", "both"] },
-            ...(job.startedAt ? { lastSeenAt: { gte: job.startedAt } } : {}),
+            AND: [
+              ELIGIBLE_FACT_WHERE,
+              {
+                assetId: { in: job.assetIds },
+                source: { in: ["active_probe", "both"] },
+                ...(job.startedAt ? { lastSeenAt: { gte: job.startedAt } } : {}),
+              },
+            ],
           },
           orderBy: [{ priorityScore: "desc" }, { lastSeenAt: "desc" }],
           include: {
@@ -56,6 +62,7 @@ export async function GET(
               select: { code: true, remediation: true },
             },
             evidences: {
+              where: RISK_EVIDENCE_WHERE,
               orderBy: [{ occurredAt: "desc" }],
               take: 1,
               select: {

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
 import { generateAgentToken } from "@/lib/auth";
+import { freshHost } from "@/lib/host-metrics";
 import { AgentModeSchema } from "@/lib/protocol";
 import {
   jsonError,
@@ -32,6 +33,7 @@ export async function GET(req: Request) {
       status: true,
       lastHeartbeatAt: true,
       statsJson: true,
+      logCollection: true,
       createdAt: true,
     },
   });
@@ -39,6 +41,7 @@ export async function GET(req: Request) {
   const nowMs = Date.now();
   const items = agents.map((agent) => ({
     ...agent,
+    hostFresh: freshHost((agent.statsJson as Record<string, unknown> | null)?.hostReceivedAt, nowMs),
     online:
       agent.status === "active" &&
       agent.lastHeartbeatAt !== null &&
@@ -79,6 +82,7 @@ export async function POST(req: Request) {
       status: true,
       lastHeartbeatAt: true,
       statsJson: true,
+      logCollection: true,
       createdAt: true,
     },
   });

@@ -76,6 +76,7 @@ export async function GET(req: Request) {
     pagination,
     nucleiAvailable: nuclei.available,
     nucleiPath: nuclei.path,
+    scannerRuntime: { platform: process.platform, arch: process.arch },
     authorizedAssetsCount: authorizedAssets.length,
     authorizedAssets,
   });

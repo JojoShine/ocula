@@ -8,13 +8,14 @@ import {
   getBatchPersistentRawEvidenceStatus,
   getPersistentRawEvidenceStatus,
   getVaultTtlDays,
+  revealBatchPersistentRawEvidence,
   revealPersistentRawEvidence,
   shredPersistentRawEvidence,
   storePersistentRawEvidence,
 } from "../ephemeral-vault";
 import { parseNucleiJsonl } from "../active-probes";
 import { SlidingWindowStore, ingestEvents } from "../ingest";
-import type { IngestEvent } from "../protocol";
+import { EphemeralRawSchema, type IngestEvent } from "../protocol";
 
 interface MockStore {
   assets: Array<Record<string, unknown>>;
@@ -66,21 +67,23 @@ function createMockDb(): { db: PrismaClient; store: MockStore } {
       }: {
         where: {
           id?: string;
-          assetId_method_normalizedPath?: {
+          assetId_method_normalizedPath_observedPort?: {
             assetId: string;
             method: string;
             normalizedPath: string;
+            observedPort: number;
           };
         };
       }) => {
-        if (where.assetId_method_normalizedPath) {
-          const k = where.assetId_method_normalizedPath;
+        if (where.assetId_method_normalizedPath_observedPort) {
+          const k = where.assetId_method_normalizedPath_observedPort;
           return (
             store.endpoints.find(
               (e) =>
                 e.assetId === k.assetId &&
                 e.method === k.method &&
-                e.normalizedPath === k.normalizedPath
+                e.normalizedPath === k.normalizedPath &&
+                e.observedPort === k.observedPort
             ) ?? null
           );
         }
@@ -371,6 +374,139 @@ describe("ephemeral-vault.ts", () => {
     expect(vault.get("ev_c")).toBeNull();
   });
 
+  it("persists full ephemeralRaw snapshots for all domains regardless of OCULA_INGEST_RAW_HOST and respects OCULA_VAULT_TTL_DAYS", async () => {
+    vi.stubEnv("OCULA_INGEST_RAW_HOST", "tbtparent.me");
+    vi.stubEnv("OCULA_VAULT_TTL_DAYS", "30");
+    try {
+      const { db, store } = createMockDb();
+      const windowStore = new SlidingWindowStore();
+      const largeBody = JSON.stringify({
+        idCard: "110101199003074514",
+        payload: "X".repeat(20_000),
+      });
+      const event = {
+        occurredAt: new Date().toISOString(),
+        method: "GET", rawPath: "/fixture?debug=1", normalizedPath: "/fixture",
+        statusCode: 200, authType: "none", responseBytes: largeBody.length,
+        sourceIp: "192.0.2.10", actorHash: "fixture-multi-domain", idTokenSample: null,
+        findings: [{
+          direction: "response_body", jsonPath: "$.idCard", dataType: "china_id_card",
+          level: "L4", matchedCount: 1, maskedSample: "[REDACTED_ID_CARD]",
+        }],
+        securitySignals: [],
+        maskedRequest: { queryKeys: ["debug"], headerKeys: ["authorization", "cookie"], maskedQuery: "debug=1", contentType: "" },
+        maskedResponseSnippet: '{"idCard":"[REDACTED_ID_CARD]"}',
+        requestKeys: [],
+        responseKeys: ["$.idCard"],
+        ephemeralRaw: {
+          requestLine: "GET /fixture?debug=1 HTTP/1.1",
+          requestHeaders: {
+            Authorization: "Bearer FullRawToken123",
+            Cookie: "session_id=raw_cookie_xyz",
+          },
+          queryString: "debug=1",
+          responseStatus: 200,
+          responseHeaders: {
+            "content-type": "application/json",
+            "set-cookie": "sid=resp_cookie_999; HttpOnly",
+          },
+          responseBody: largeBody,
+          truncated: false,
+        },
+      } satisfies Omit<IngestEvent, "host">;
+
+      await ingestEvents(
+        ["www.counttech.cloud", "tbtparent.me:443", "other.example"].map((host) => ({ ...event, host })),
+        { db, windowStore }
+      );
+
+      expect(store.factEvidences.length).toBeGreaterThanOrEqual(3);
+      expect(store.evidenceVaults.length).toBe(store.factEvidences.length);
+
+      const hostsStored = new Set(
+        store.factEvidences.map((ev) => {
+          const fact = store.riskFacts.find((item) => item.id === ev.factId);
+          return store.assets.find((item) => item.id === fact?.assetId)?.host;
+        })
+      );
+      expect(hostsStored.has("www.counttech.cloud")).toBe(true);
+      expect(hostsStored.has("tbtparent.me")).toBe(true);
+      expect(hostsStored.has("other.example")).toBe(true);
+
+      for (const vault of store.evidenceVaults) {
+        const duration = (vault.expiresAt as Date).getTime() - (vault.createdAt as Date).getTime();
+        expect(Math.round(duration / 86_400_000)).toBe(30);
+        expect(vault.ciphertext).not.toContain("110101199003074514");
+        expect(vault.ciphertext).not.toContain("FullRawToken123");
+      }
+
+      // Batch reveal returns full structured packet across all domains without masking
+      ephemeralVault.clear();
+      const allIds = store.factEvidences.map((e) => e.id as string);
+      const revealedMap = await revealBatchPersistentRawEvidence(allIds, db);
+      expect(revealedMap.size).toBe(allIds.length);
+      const firstRevealed = revealedMap.get(allIds[0]);
+      expect(firstRevealed?.storage).toBe("database_encrypted");
+      expect(firstRevealed?.raw.requestLine).toBe("GET /fixture?debug=1 HTTP/1.1");
+      expect(firstRevealed?.raw.requestHeaders?.Authorization).toBe("Bearer FullRawToken123");
+      expect(firstRevealed?.raw.requestHeaders?.Cookie).toBe("session_id=raw_cookie_xyz");
+      expect(firstRevealed?.raw.responseStatus).toBe(200);
+      expect(firstRevealed?.raw.responseHeaders?.["set-cookie"]).toBe("sid=resp_cookie_999; HttpOnly");
+      expect(firstRevealed?.raw.responseBody).toBe(largeBody);
+      expect(firstRevealed?.raw.truncated).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("persists full plaintext login credential packets in EvidenceVault while keeping FactEvidence masked", async () => {
+    const { db, store } = createMockDb();
+    const syntheticCredential = "Fixture-Only!LongPassword";
+    const loginBody = JSON.stringify({ username: "admin", password: syntheticCredential });
+    await ingestEvents([{
+      occurredAt: new Date().toISOString(), host: "www.counttech.cloud", method: "POST",
+      rawPath: "/surveys/api/auth/login", normalizedPath: "/surveys/api/auth/login",
+      statusCode: 200, authType: "none", responseBytes: 64,
+      sourceIp: "192.0.2.10", actorHash: "fixture-credential-submission",
+      findings: [{
+        direction: "response_body", jsonPath: "$.idCard", dataType: "china_id_card",
+        level: "L4", matchedCount: 1, maskedSample: "[REDACTED_ID_CARD]",
+      }],
+      securitySignals: [],
+      maskedRequest: { queryKeys: [], headerKeys: ["authorization", "cookie"], maskedQuery: "", contentType: "application/json" },
+      maskedResponseSnippet: '{"idCard":"[REDACTED_ID_CARD]"}',
+      requestKeys: ["$.password"],
+      responseKeys: ["$.idCard"],
+      ephemeralRaw: {
+        requestLine: "POST /surveys/api/auth/login HTTP/1.1",
+        requestHeaders: {
+          Authorization: "Basic YWRtaW46c2VjcmV0",
+          Cookie: "login_csrf=abc123",
+          "Content-Type": "application/json",
+        },
+        requestBody: loginBody,
+        responseStatus: 200,
+        responseHeaders: {
+          "Set-Cookie": "sid=auth_session_token; HttpOnly",
+        },
+        responseBody: '{"ok":true,"idCard":"110101199003074514"}',
+      },
+    }], { db, windowStore: new SlidingWindowStore() });
+
+    expect(store.factEvidences.length).toBeGreaterThan(0);
+    expect(store.evidenceVaults.length).toBe(store.factEvidences.length);
+
+    for (const ev of store.factEvidences) {
+      expect(JSON.stringify(ev)).not.toContain(syntheticCredential);
+    }
+    const revealed = await revealPersistentRawEvidence(store.factEvidences[0].id as string, db);
+    expect(revealed?.storage).toBe("database_encrypted");
+    expect(revealed?.raw.requestBody).toBe(loginBody);
+    expect(revealed?.raw.requestHeaders?.Authorization).toBe("Basic YWRtaW46c2VjcmV0");
+    expect(revealed?.raw.requestHeaders?.Cookie).toBe("login_csrf=abc123");
+    expect(revealed?.raw.responseHeaders?.["Set-Cookie"]).toBe("sid=auth_session_token; HttpOnly");
+  });
+
   it("keeps database FactEvidence 100% plaintext-free while ephemeralVault holds raw snippets during ingestEvents", async () => {
     const { db, store } = createMockDb();
     const windowStore = new SlidingWindowStore();
@@ -530,11 +666,33 @@ describe("ephemeral-vault.ts", () => {
     // Wrong key must also fail
     expect(() => decryptRawPayload(blob1, "wrong-secret-key")).toThrow();
 
-    // Oversized fields are truncated to <= 8192 chars
-    const huge = "A".repeat(12_000);
+    // Oversized fields (> 128 KB) are truncated to 131,072 chars, while > 16 KB bodies round-trip lossless
+    const medium24Kb = "B".repeat(24_576);
+    const fullPacket = EphemeralRawSchema.parse({
+      requestLine: "POST /api/login?next=/dashboard HTTP/1.1",
+      requestHeaders: {
+        Authorization: "Bearer FullUnmaskedJwt.Payload.Sig",
+        Cookie: "session=full_raw_cookie_value",
+      },
+      queryString: "next=/dashboard",
+      requestBody: JSON.stringify({ username: "root", password: "RawLoginPassword!2026" }),
+      responseStatus: 200,
+      responseHeaders: {
+        "Set-Cookie": "sid=server_raw_cookie; Path=/; HttpOnly",
+        "Content-Type": "application/json",
+      },
+      responseBody: medium24Kb,
+      truncated: false,
+    });
+    const fullBlob = encryptRawPayload(fullPacket, secret);
+    const fullDecrypted = decryptRawPayload(fullBlob, secret);
+    expect(fullDecrypted).toEqual(fullPacket);
+    expect(fullDecrypted.responseBody?.length).toBe(24_576);
+
+    const huge = "A".repeat(150_000);
     const hugeBlob = encryptRawPayload({ responseBody: huge }, secret);
     const hugeDecrypted = decryptRawPayload(hugeBlob, secret);
-    expect(hugeDecrypted.responseBody?.length).toBe(8_192);
+    expect(hugeDecrypted.responseBody?.length).toBe(131_072);
   });
 
   it("getVaultTtlDays defaults to 30 days and supports 0 for permanent retention", () => {
