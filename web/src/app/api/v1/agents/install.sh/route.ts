@@ -3,6 +3,7 @@ import { ZodError } from "zod";
 import { renderInstallScript } from "@/lib/agent-deploy";
 import { jsonError } from "@/lib/api-auth";
 import { appPath } from "@/lib/app-path";
+import { AgentModeSchema } from "@/lib/protocol";
 
 export const runtime = "nodejs";
 
@@ -36,7 +37,7 @@ export async function GET(req: Request) {
     const script = renderInstallScript({
       serverUrl,
       token,
-      mode: mode as "sniff" | "proxy" | "mirror" | "replay",
+      mode: AgentModeSchema.parse(mode),
       iface,
       ports,
       listen,

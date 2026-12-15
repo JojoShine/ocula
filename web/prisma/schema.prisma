@@ -26,6 +26,7 @@ model Asset {
   endpoints   ApiEndpoint[]
   riskFacts   RiskFact[]
   whitelists  IngestWhitelist[]
+  attackObservations AttackObservation[]
 
   @@index([status])
   @@index([environment, exposure])
@@ -34,6 +35,10 @@ model Asset {
 }
 
 model ApiEndpoint {
+  resourceKind      String            @default("api")
+  responseKind      String?
+  businessId       String?
+  business         BusinessSystem? @relation(fields: [businessId], references: [id], onDelete: SetNull)
   id               String            @id @default(cuid())
   assetId          String
   method           String
@@ -54,10 +59,37 @@ model ApiEndpoint {
   riskFacts        RiskFact[]
   whitelists       IngestWhitelist[]
 
+  visits           ApiVisit[]
+  firstVisitAt     DateTime?
+  lastVisitAt      DateTime?
+
   @@unique([assetId, method, normalizedPath, observedPort])
+  @@index([businessId])
   @@index([assetId, isShadow])
   @@index([authType])
   @@index([lastSeenAt])
+}
+
+model ApiVisit {
+  id           String   @id
+  endpointId   String
+  endpoint     ApiEndpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+  occurredAt   DateTime
+  agentId      String
+  fingerprint  String
+  actor        String?
+  ip           String?
+  httpStatus   Int?
+  bytes        Int
+  sensitive    Int
+  hashes       String[]
+  incomplete   Boolean
+  anonymous    Boolean
+  resumed      Boolean
+  alerts       Json
+
+  @@index([endpointId, occurredAt])
+  @@index([occurredAt])
 }
 
 model SensitiveField {
@@ -155,6 +187,8 @@ model FactEvidence {
   matchedCount          Int        @default(1)
   maskedRequestJson     Json       @default("{}")
   maskedResponseSnippet String?
+  excludedAt            DateTime?
+  attackImpact          String?
 
   fact                  RiskFact       @relation(fields: [factId], references: [id], onDelete: Cascade)
   agent                 AgentNode?     @relation(fields: [agentId], references: [id], onDelete: SetNull)
@@ -163,6 +197,30 @@ model FactEvidence {
   @@index([factId, occurredAt(sort: Desc)])
   @@index([factId, matchedCount(sort: Desc)])
   @@index([agentId])
+}
+
+model AttackObservation {
+  id                 String   @id
+  assetId            String
+  ruleCode           String
+  method             String
+  normalizedPath     String
+  observedPort       Int
+  sourceKind         String
+  sourceKey          String   @default("")
+  occurredAt         DateTime
+  httpStatus         Int
+  outcome            String
+  reason             String
+  coverage           String
+  blocked            Boolean  @default(false)
+  decisionVersion    Int      @default(1)
+  legacyEvidenceId   String?  @unique
+
+  asset Asset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@index([occurredAt(sort: Desc)])
+  @@index([assetId, ruleCode, sourceKey, occurredAt(sort: Desc)])
 }
 
 model EvidenceVault {
@@ -212,8 +270,35 @@ model AgentNode {
   createdAt       DateTime       @default(now())
 
   evidences       FactEvidence[]
+  logSourceProbe  AgentLogSourceProbe?
+  logCollection   Json?
+  logStreams      AgentLogStream[]
 
   @@index([status])
+  samples HostSample[]
+  alerts  HostAlert[]
+  businesses BusinessSystem[]
+}
+
+model AgentLogSourceProbe {
+  agentId   String    @id
+  requestId String
+  action    String
+  path      String?
+  result    Json?
+  source    Json?
+  expiresAt DateTime
+  agent     AgentNode @relation(fields: [agentId], references: [id], onDelete: Cascade)
+}
+
+model AgentLogStream {
+  agentId  String
+  streamId String
+  sequence Int       @default(0)
+  digest   String    @default("")
+  agent    AgentNode @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@id([agentId, streamId])
 }
 
 model IngestWhitelist {
@@ -291,4 +376,127 @@ model ScanSchedule {
   nextRunAt            DateTime?
   createdAt            DateTime  @default(now())
   updatedAt            DateTime  @updatedAt
+}
+
+model SshDevice {
+  id          String   @id @default(cuid())
+  name        String
+  host        String
+  port        Int
+  username    String
+  authType    String
+  fingerprint String
+  iface       String
+  disk        String
+  sealed      String
+  paused      Boolean  @default(false)
+  nextPollAt  DateTime
+  sampledAt   DateTime
+  lastError   String?
+  snapshot    Json
+  counters    Json
+
+  @@unique([host, port])
+  @@index([paused, nextPollAt])
+  samples HostSample[]
+  alerts  HostAlert[]
+  businesses BusinessSystem[]
+}
+
+model HostSample {
+  id        BigInt   @id @default(autoincrement())
+  agentId   String?
+  sshId     String?
+  at        DateTime
+  cpu       Float?
+  memory    Float?
+  disk      Float?
+  load1     Float?
+  rxBps     Float?
+  txBps     Float?
+  readBps   Float?
+  writeBps  Float?
+  tcp       Float?
+  retransPerSec Float?
+  agent     AgentNode? @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  ssh       SshDevice? @relation(fields: [sshId], references: [id], onDelete: Cascade)
+
+  @@unique([agentId, at])
+  @@unique([sshId, at])
+  @@index([at])
+}
+
+model HostAlert {
+  monitorId  String?
+  monitor    ServiceMonitor? @relation(fields: [monitorId], references: [id], onDelete: Cascade)
+  id         String   @id @default(cuid())
+  agentId    String?
+  sshId      String?
+  metric     String
+  threshold  Float
+  value      Float?
+  openedAt   DateTime
+  lastSeenAt DateTime
+  ackAt      DateTime?
+  ackBy      String?
+  resolvedAt DateTime?
+  agent      AgentNode? @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  ssh        SshDevice? @relation(fields: [sshId], references: [id], onDelete: Cascade)
+
+  @@index([resolvedAt, lastSeenAt])
+}
+
+model HostThreshold {
+  id      Int @id @default(1)
+  cpu     Int
+  memory  Int
+  disk    Int
+}
+
+model ServiceMonitor {
+  id         String   @id @default(cuid())
+  name       String
+  kind       String
+  host       String
+  port       Int
+  path       String
+  ifIndex    Int
+  sealed     String?
+  paused     Boolean  @default(false)
+  nextPollAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+  checks     ServiceCheck[]
+  alerts     HostAlert[]
+
+  @@unique([kind,host,port,path,ifIndex])
+  @@index([paused,nextPollAt])
+  businesses BusinessSystem[]
+}
+
+model ServiceCheck {
+  id        BigInt @id @default(autoincrement())
+  monitorId String
+  monitor   ServiceMonitor @relation(fields: [monitorId], references: [id], onDelete: Cascade)
+  at        DateTime
+  ok        Boolean
+  ms        Int
+  message   String
+  metrics   Json
+  @@index([monitorId,at])
+  @@index([at])
+}
+
+model BusinessSystem {
+  accessUrl    String?
+  id          String @id @default(cuid())
+  name        String @unique
+  owner       String
+  unit        String
+  environment String
+  importance  String
+  rules       Json
+  agents      AgentNode[]
+  devices     SshDevice[]
+  monitors    ServiceMonitor[]
+  overrides   ApiEndpoint[]
 }

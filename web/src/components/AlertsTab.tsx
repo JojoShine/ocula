@@ -1,0 +1,115 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { Activity, BellRing, RefreshCw, Server, ShieldAlert, SlidersHorizontal } from "lucide-react";
+import { Input } from "./ui/Input";
+import { DataTable } from "./ui/DataTable";
+import { Pagination } from "./ui/Pagination";
+import { apiFetch, formatDateTime, type Severity } from "@/lib/ui-types";
+import { labels, resources, type Limits } from "@/lib/host-history";
+
+const statuses = {active:"进行中",pending:"待确认",confirmed:"已确认",resolved:"已恢复 / 已修复"};
+const levels = {critical:"严重",high:"高危",medium:"中危",low:"低危"};
+type Row = {
+  id:string; deviceId?:string; monitorId?:string; title:string; name:string; severity:Severity; status:keyof typeof statuses;
+  openedAt?:string; lastSeenAt:string; ackBy?:string; ackAt?:string; resolvedAt?:string;
+};
+type Result = {rows:Row[]; total:number; page:number; hostCount:number; serviceCount:number; apiCount:number; limits:Limits};
+const muted = "text-xs text-slate-500 dark:text-slate-400";
+const panel = "rounded-xl border bg-white dark:bg-slate-900 ";
+const border = "border-slate-200 dark:border-slate-800";
+const button = "inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-sm hover:border-cyan-500 disabled:opacity-50 dark:border-slate-700";
+
+export function AlertsTab({onDevice,onFact,onService}:{onService:(id:string)=>void;onDevice:(id:string)=>void;onFact:(id:string)=>void}) {
+  const [source,choose] = useState("all");
+  const [status,filter] = useState("active");
+  const [page,turn] = useState(1);
+  const [size,resize] = useState(10);
+  const [revision,refresh] = useState(0);
+  const [data,setData] = useState<Result>();
+  const [busy,setBusy] = useState(false);
+  const [editing,edit] = useState(false);
+  const [error,setError] = useState("");
+  const [notice,notify] = useState("");
+  useEffect(()=>{
+    const c = new AbortController();
+    const load = async () => {
+      try {
+        const result = await apiFetch<Result>("/api/v1/alerts?source="+source+"&status="+status+"&page="+page+"&pageSize="+size,{signal:c.signal});
+        if (!c.signal.aborted) { setData(result); turn(result.page); setError(""); }
+      } catch { if(!c.signal.aborted) setError("告警更新失败，请刷新。"); }
+    };
+    void load();
+    const timer = setInterval(load,30000);
+    return ()=>{c.abort();clearInterval(timer);};
+  },[source,status,page,size,revision]);
+
+  async function submit(body:object,message:string) {
+    setBusy(true); notify("");
+    try {
+      await apiFetch("/api/v1/alerts",{method:"POST",body:JSON.stringify(body)});
+      edit(false); notify(message); refresh(n=>n+1);
+    } catch(e) { notify(e instanceof Error ? e.message : "提交失败，请重试。"); }
+    finally { setBusy(false); }
+  }
+  const counts = [
+    ["all","全部进行中",data && data.hostCount+data.apiCount+data.serviceCount,BellRing],
+    ["host","主机告警",data?.hostCount,Server],
+    ["service","服务与 SNMP",data?.serviceCount,Activity],
+    ["api","API 风险",data?.apiCount,ShieldAlert],
+  ] as const;
+  return <section className="min-w-0 space-y-4 text-sm tabular-nums">
+    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-4">{counts.map(([id,label,count,Icon])=>
+      <button key={id} aria-pressed={source===id} onClick={()=>{choose(id);turn(1);filter("active");}}
+        className={panel+" p-3 text-left sm:p-4 "+(source===id?"border-cyan-500 ring-1 ring-inset ring-cyan-500":border+" hover:border-cyan-500")}>
+        <span className={muted+" flex items-center gap-2"}><Icon size={16} className="hidden text-cyan-600 dark:text-cyan-400 sm:block"/>{label}</span>
+        <strong className="mt-2 block text-2xl">{count??"—"}</strong>
+      </button>)}</div>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center gap-1">{Object.entries(statuses).map(([id,name])=>
+        <button key={id} aria-pressed={status===id} onClick={()=>{filter(id);turn(1);}}
+          className={"rounded-lg px-2.5 py-2 text-xs "+(status===id?"bg-cyan-700 text-white":"hover:bg-slate-400/10")}>{name}</button>)}</div>
+      <div className="flex gap-2">
+        <button className={button} aria-expanded={editing} onClick={()=>{edit(!editing);notify("");}}><SlidersHorizontal size={15}/>主机阈值</button>
+        <button className={button} aria-label="刷新告警" onClick={()=>refresh(n=>n+1)}><RefreshCw size={15}/></button>
+      </div>
+    </div>
+    {editing && data && <form className={panel+border+" space-y-3 p-4"} onSubmit={e=>{
+      e.preventDefault();
+      const form = new FormData(e.currentTarget);
+      void submit({action:"limits",...Object.fromEntries(resources.map(k=>[k,Number(form.get(k))]))},"阈值已保存，从下次采样开始生效。");
+    }}>
+      <p>全部主机 · 使用率阈值</p>
+      <div className="flex flex-wrap items-center gap-4">
+        {resources.map(k=><label key={k} className="inline-flex items-center gap-1 whitespace-nowrap">{labels[k]} <Input className="max-w-20 shrink-0" type="number" name={k}
+          defaultValue={data.limits[k]} min={1} max={100} required/> %</label>)}
+        <button className="rounded-lg bg-cyan-700 px-3 py-2 text-white" disabled={busy}>保存阈值</button>
+      </div>
+      <p className={muted}>连续 3 次达到阈值触发，连续 2 次低于阈值恢复。超过 120 秒没有采样会单独告警，收到新采样后恢复。</p>
+    </form>}
+    {notice && <p role="status">{notice}</p>}
+    {error && <p role="alert" className="text-rose-500">{error}</p>}
+    {data ? <div className={panel+border+" min-w-0 p-3"}>
+      <div className={muted+" mb-3"}>上方为进行中的告警数 · 每 30 秒刷新 · 确认后仍持续监测，API 风险在风险事实中处置</div>
+      <DataTable label="告警列表" header={<><th>级别</th><th>告警与来源</th><th>状态</th><th>时间</th><th className="text-right">操作</th></>}>
+        {!data.rows.length && <tr><td colSpan={5} className="text-center"><p className={muted+" py-8"}>当前筛选下暂无告警</p></td></tr>}
+        {data.rows.map(r=><tr key={(r.deviceId||r.monitorId?"monitor":"api")+r.id}>
+          <td className={"whitespace-nowrap font-medium "+(r.severity==="critical"?"text-rose-500":r.severity==="high"?"text-amber-600 dark:text-amber-400":"")}>{levels[r.severity]??r.severity}</td>
+          <td className="min-w-48 break-all"><div className="font-medium">{r.title}</div>
+            <div className={muted+" mt-1"}>{r.deviceId?"主机":r.monitorId?"服务":"API"} · {r.name}</div></td>
+          <td className="whitespace-nowrap"><span className={r.status==="pending"?"text-amber-600 dark:text-amber-400":r.status==="confirmed"?"text-cyan-700 dark:text-cyan-300":"text-emerald-600 dark:text-emerald-400"}>
+            {r.status==="resolved"?(r.deviceId||r.monitorId?"已恢复":"已修复"):statuses[r.status]}</span>
+            {r.ackBy && <div className={muted}>{r.ackBy} · {formatDateTime(r.ackAt)}</div>}</td>
+          <td className={muted+" whitespace-nowrap"}>{r.openedAt && <div>触发 {formatDateTime(r.openedAt)}</div>}
+            {r.resolvedAt ? "恢复 "+formatDateTime(r.resolvedAt) : r.openedAt!==r.lastSeenAt && "最近 "+formatDateTime(r.lastSeenAt)}</td>
+          <td><div className="flex flex-wrap justify-end gap-2 whitespace-nowrap">
+            {(r.deviceId||r.monitorId) && r.status==="pending" && <button className={button} disabled={busy}
+              onClick={()=>void submit({action:"ack",id:r.id},"告警已确认，恢复后将自动归档。")}>确认告警</button>}
+            <button className="text-cyan-700 dark:text-cyan-300" onClick={()=>r.deviceId?onDevice(r.deviceId):r.monitorId?onService(r.monitorId):onFact(r.id)}>{r.deviceId?"查看主机":r.monitorId?"查看监控":"查看风险"}</button>
+          </div></td>
+        </tr>)}
+      </DataTable>
+      <Pagination label="告警分页" total={data.total} page={data.page} pageSize={size} onPageChange={turn} onPageSizeChange={n=>{resize(n);turn(1);}}/>
+    </div> : !error && <p>读取告警中…</p>}
+  </section>;
+}

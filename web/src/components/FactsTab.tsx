@@ -17,6 +17,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { BehaviorDetail } from "@/components/BehaviorTab";
 import { EvidenceDetailDrawer } from "@/components/EvidenceDetailDrawer";
 import { Input } from "@/components/ui/Input";
 import { Pagination } from "@/components/ui/Pagination";
@@ -647,7 +648,13 @@ export function FactsTab({
                     </div>
                     <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
                       <span>累计命中 <strong className="text-slate-800 dark:text-slate-200">{item.occurrenceCount}</strong> 次</span>
-                      <span>单次最高泄露 <strong className="text-rose-700 dark:text-rose-300">{item.maxAffectedRecords}</strong> 条</span>
+                      {item.rule.code.startsWith("BEHAVIOR_") ? (
+                        <span>触发时最高 {item.maxAffectedRecords} {item.rule.code === "BEHAVIOR_DISTINCT" ? "个高敏值" : "次"}</span>
+                      ) : item.rule.code === "PATH_TRAVERSAL_OR_LFI" && item.maxAffectedRecords === 0 ? (
+                        <span>已证实影响</span>
+                      ) : (
+                        <span>单次最高泄露 <strong className="text-rose-700 dark:text-rose-300">{item.maxAffectedRecords}</strong> 条</span>
+                      )}
                       <span className="ml-auto">{formatRelativeTime(item.lastSeenAt)}</span>
                     </div>
                   </button>
@@ -655,19 +662,18 @@ export function FactsTab({
               })}
             </div>
           )}
-          <Pagination
+          <Pagination label="风险事实分页"
             compact
             page={page}
             pageSize={pageSize}
             total={total}
             totalPages={totalPages}
-            pageSizeOptions={[10, 20, 50]}
             onPageChange={setPage}
             onPageSizeChange={(n) => {
               setPageSize(n);
               setPage(1);
             }}
-            className="shrink-0 rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-sm dark:border-slate-800 dark:bg-slate-900"
+            className="rounded-xl border bg-white px-3 dark:bg-slate-900"
           />
         </div>
 
@@ -750,6 +756,8 @@ export function FactsTab({
                   </button>
                 )}
               </div>
+
+              {detail.rule.code.startsWith("BEHAVIOR_") && <BehaviorDetail endpointId={detail.endpointId} />}
 
               <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3.5 text-sm dark:border-emerald-900 dark:bg-emerald-950/30">
                 <div className="mb-1 flex items-center gap-1.5 text-xs font-bold text-emerald-800 dark:text-emerald-300">
@@ -846,6 +854,7 @@ export function FactsTab({
                   <div className="divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-950/60">
                     {pagedEvidences.map((ev) => {
                       const isSelected = selectedEvidenceId === ev.id;
+                      const reason = (ev.maskedRequestJson as { behavior?: { reason: string } } | null)?.behavior?.reason;
                       const hop = (ev.maskedRequestJson as {
                         plaintextHttp?: { scope: "loopback" | "non_loopback"; destinationPort: number; basis?: "verified_configuration" };
                       } | null)?.plaintextHttp;
@@ -903,7 +912,7 @@ export function FactsTab({
                                 </span>
                               ))}
                               <span className="rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700 dark:bg-slate-800/80 dark:text-slate-300">
-                                命中 {ev.matchedCount} 条
+                                {reason || `命中 ${ev.matchedCount} 条`}
                               </span>
                             </div>
                             {(Boolean(ev.rawPacket) ||
@@ -935,7 +944,7 @@ export function FactsTab({
                     })}
                   </div>
                 )}
-                <Pagination
+                <Pagination label="证据时间线分页"
                   compact
                   page={safeEvidencePage}
                   pageSize={evidencePageSize}

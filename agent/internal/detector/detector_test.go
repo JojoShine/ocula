@@ -11,6 +11,54 @@ import (
 	"ocula/agent/internal/protocol"
 )
 
+func TestPhonesInTraceIdentifiers(t *testing.T) {
+	const uuid = "e0c43961-cdef-41ca-b35c-a13812345678"
+	event := BuildEvent(HTTPExchange{
+		Host: "fixture.example",
+		RequestHeaders: http.Header{
+			"X-Request-Id": {uuid, "13812345678"},
+			"X-Trace-Id":   {"abcde13812345678"},
+			"Traceparent":  {"00-0123456789abcdefabcde13812345678-0123456789abcdef-01"},
+		},
+		ResponseBody: `{"id":"` + uuid + `","note":"` + uuid + ` phone 13912345678"}`,
+	})
+	if len(event.Findings) != 2 || event.ResponseDistinctPhoneCount == nil || *event.ResponseDistinctPhoneCount != 1 {
+		t.Fatalf("unexpected phone findings: %+v", event.Findings)
+	}
+	for i, path := range []string{"$.header.x-request-id", "$.note"} {
+		if f := event.Findings[i]; f.JSONPath != path || f.MatchedCount != 1 || f.DataType != "cn_phone" {
+			t.Fatalf("expected only the independent phone at %s: %+v", path, f)
+		}
+	}
+}
+
+func TestPrivateKeyInDocumentation(t *testing.T) {
+	const example = `if (!pem.startsWith("-----BEGIN PRIVATE KEY-----") || !pem.stripTrailing().endsWith("-----END PRIVATE KEY-----")) {}
+String body = pem.replace("-----BEGIN PRIVATE KEY-----", "").replace("-----END PRIVATE KEY-----", "");`
+	preview, _ := json.Marshal(map[string]string{"content": example})
+	for _, body := range []string{example, string(preview), "-----BEGIN PRIVATE KEY-----[REDACTED]-----END PRIVATE KEY-----"} {
+		if findings, _, _ := InspectBodyText(body, "response_body", 1024); len(findings) != 0 {
+			t.Errorf("unexpected findings for PEM labels: %v", findings)
+		}
+	}
+
+	const material = "MIIEpAIBAAKCAQEA7VZnSecretMaterial"
+	for _, key := range []string{
+		"-----BEGIN RSA PRIVATE KEY-----\n" + material + "\n-----END RSA PRIVATE KEY-----",
+		"-----BEGIN OPENSSH PRIVATE KEY-----\\n" + material,
+		"[REDACTED]\n-----BEGIN EC PRIVATE KEY-----\n" + material + "\n-----END EC PRIVATE KEY-----",
+		"-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,0123\n\n" + material,
+	} {
+		findings, _, masked := InspectBodyText(example+"\n"+key, "response_body", 1024)
+		if len(findings) != 1 || findings[0].DataType != "private_key" || findings[0].MatchedCount != 1 {
+			t.Errorf("expected only the embedded private key: %v", findings)
+		}
+		if strings.Contains(masked, material) {
+			t.Error("private key material was not masked")
+		}
+	}
+}
+
 func TestChinaIDCardValidation(t *testing.T) {
 	valid := []string{
 		"110105199001010010",
@@ -459,5 +507,42 @@ func TestEphemeralRawToggleAndTruncation(t *testing.T) {
 		if strings.Contains(maskedAuditStr, secret) {
 			t.Errorf("CRITICAL REDLINE VIOLATION: Masked* fields leaked plaintext %q\nJSON: %s", secret, maskedAuditStr)
 		}
+	}
+}
+
+func TestBuildEventTreatsMirroredCacheBusterAsMetadata(t *testing.T) {
+	const synthetic = "6000000000000000004"
+	if !IsValidBankCardLuhn(synthetic) {
+		t.Fatal("test requires a Luhn-valid numeric fixture")
+	}
+	exchange := HTTPExchange{
+		Host: "fixture.example", Method: "POST", RawPath: "/", StatusCode: 404,
+		RawQuery:       "_cb=" + synthetic,
+		RequestHeaders: http.Header{"Origin": {"https://fixture.example?_cb=" + synthetic}},
+	}
+	if findings := BuildEvent(exchange).Findings; len(findings) != 0 {
+		t.Fatalf("mirrored cache buster created %v", findings)
+	}
+
+	exchange.RawQuery += "&cardNumber=" + synthetic
+	findings := BuildEvent(exchange).Findings
+	if len(findings) != 1 || findings[0].JSONPath != "$.query.cardNumber" || findings[0].DataType != protocol.DataTypeBankCard {
+		t.Fatalf("independent card field must still be detected: %v", findings)
+	}
+
+	exchange.RawQuery = "_cb=" + synthetic
+	exchange.RequestHeaders.Set("Origin", "https://other.example?_cb="+synthetic)
+	if findings := BuildEvent(exchange).Findings; len(findings) != 2 {
+		t.Fatalf("cross-host origin must not suppress either match: %v", findings)
+	}
+}
+
+func TestResponseMediaTypeExcludesParameters(t *testing.T) {
+	event := BuildEvent(HTTPExchange{
+		Host: "fixture.example", Method: "GET", RawPath: "/main", StatusCode: 200,
+		ResponseHeaders: http.Header{"Content-Type": {"Text/HTML; charset=UTF-8; boundary=sample"}},
+	})
+	if event.ResponseContentType != "text/html" {
+		t.Fatal("expected the response media type without parameters")
 	}
 }

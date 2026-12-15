@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"ocula/agent/internal/hostmetrics"
+	"ocula/agent/internal/logsource"
 	"ocula/agent/internal/protocol"
 )
 
@@ -27,16 +29,19 @@ const (
 )
 
 type Config struct {
-	ServerURL         string
-	Token             string
-	Mode              string
-	AgentVersion      string
-	QueueCapacity     int
-	BatchSize         int
-	FlushInterval     time.Duration
-	HeartbeatInterval time.Duration
-	HTTPClient        *http.Client
-	Logger            *log.Logger
+	HostSample         func() *hostmetrics.Snapshot
+	ServerURL          string
+	Token              string
+	Mode               string
+	AgentVersion       string
+	QueueCapacity      int
+	BatchSize          int
+	FlushInterval      time.Duration
+	HeartbeatInterval  time.Duration
+	HTTPClient         *http.Client
+	Logger             *log.Logger
+	OnLogCollection    func(*protocol.LogCollection)
+	LogCollectionStats func() *protocol.LogCollectionStats
 }
 
 // Reporter buffers masked IngestEvents in a bounded non-blocking channel,
@@ -128,14 +133,19 @@ func (r *Reporter) Enqueue(ev protocol.IngestEvent) bool {
 
 // Stats returns current counters for monitoring and heartbeats.
 func (r *Reporter) Stats() protocol.HeartbeatStats {
-	return protocol.HeartbeatStats{
+	stats := protocol.HeartbeatStats{
 		Queued:        len(r.queue),
 		SentEvents:    r.sentEvents.Load(),
 		SentBatches:   r.sentBatches.Load(),
 		DroppedCount:  r.droppedCount.Load(),
 		FailedBatches: r.failedBatches.Load(),
 		UptimeSec:     int64(time.Since(r.startTime).Seconds()),
+		LogSources:    true,
 	}
+	if r.cfg.LogCollectionStats != nil {
+		stats.LogCollection = r.cfg.LogCollectionStats()
+	}
+	return stats
 }
 
 // Close signals background loops to stop, drains remaining buffered events, and flushes them.
@@ -227,6 +237,24 @@ func (r *Reporter) heartbeatLoop() {
 
 // SendBatch sends a single gzip-compressed IngestBatchRequest immediately.
 func (r *Reporter) SendBatch(ctx context.Context, events []protocol.IngestEvent) error {
+	return r.sendBatch(ctx, nil, events)
+}
+
+func (r *Reporter) SendLogBatch(ctx context.Context, batch protocol.LogBatch, events []protocol.IngestEvent) error {
+	return r.sendBatch(ctx, &batch, events)
+}
+
+type logDeliveryStatus int
+
+func (status logDeliveryStatus) Error() string {
+	return fmt.Sprintf("ingest batch returned HTTP %d", status)
+}
+
+func (status logDeliveryStatus) Permanent() bool {
+	return status < 500 && status != http.StatusRequestTimeout && status != http.StatusTooManyRequests
+}
+
+func (r *Reporter) sendBatch(ctx context.Context, receipt *protocol.LogBatch, events []protocol.IngestEvent) error {
 	if len(events) == 0 {
 		return nil
 	}
@@ -238,6 +266,7 @@ func (r *Reporter) SendBatch(ctx context.Context, events []protocol.IngestEvent)
 	payload := protocol.IngestBatchRequest{
 		AgentVersion: r.cfg.AgentVersion,
 		Mode:         r.cfg.Mode,
+		LogBatch:     receipt,
 		Events:       events,
 	}
 
@@ -278,11 +307,24 @@ func (r *Reporter) SendBatch(ctx context.Context, events []protocol.IngestEvent)
 		return fmt.Errorf("post batch: %w", err)
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		r.failedBatches.Add(1)
-		return fmt.Errorf("ingest batch returned HTTP %d", resp.StatusCode)
+		return logDeliveryStatus(resp.StatusCode)
+	}
+	if receipt != nil {
+		var reply struct {
+			OK       bool               `json:"ok"`
+			Accepted int                `json:"accepted"`
+			Batch    *protocol.LogBatch `json:"logBatch"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&reply); err != nil ||
+			!reply.OK || reply.Accepted != len(events) || reply.Batch == nil || *reply.Batch != *receipt {
+			r.failedBatches.Add(1)
+			return fmt.Errorf("missing matching log batch acknowledgment")
+		}
+	} else {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	}
 
 	r.sentBatches.Add(1)
@@ -303,16 +345,31 @@ func (r *Reporter) SendHeartbeat(ctx context.Context) error {
 		Hostname:     r.hostname,
 		Stats:        r.Stats(),
 	}
+	if r.cfg.HostSample != nil {
+		payload.Stats.Host = r.cfg.HostSample()
+	}
+	probe, err := r.postHeartbeat(ctx, payload)
+	if err != nil || probe == nil {
+		return err
+	}
+	payload.LogSourceResult = logsource.Inspect(*probe)
+	if payload.LogSourceResult == nil {
+		return nil
+	}
+	_, err = r.postHeartbeat(ctx, payload)
+	return err
+}
 
+func (r *Reporter) postHeartbeat(ctx context.Context, payload protocol.HeartbeatRequest) (*protocol.LogSourceProbe, error) {
 	rawJSON, err := json.Marshal(payload)
 	if err != nil {
-		return fmt.Errorf("marshal heartbeat: %w", err)
+		return nil, fmt.Errorf("marshal heartbeat: %w", err)
 	}
 
 	endpoint := r.cfg.ServerURL + "/api/v1/agents/heartbeat"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawJSON))
 	if err != nil {
-		return fmt.Errorf("build heartbeat request: %w", err)
+		return nil, fmt.Errorf("build heartbeat request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "ocula-agent/"+r.cfg.AgentVersion)
@@ -322,13 +379,25 @@ func (r *Reporter) SendHeartbeat(ctx context.Context) error {
 
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("post heartbeat: %w", err)
+		return nil, fmt.Errorf("post heartbeat: %w", err)
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("heartbeat returned HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("heartbeat returned HTTP %d", resp.StatusCode)
 	}
-	return nil
+	var reply struct {
+		Probe      *protocol.LogSourceProbe `json:"logSourceProbe"`
+		Collection json.RawMessage          `json:"logCollection"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&reply) != nil {
+		return nil, nil
+	}
+	if r.cfg.OnLogCollection != nil && len(reply.Collection) > 0 {
+		var collection *protocol.LogCollection
+		if json.Unmarshal(reply.Collection, &collection) == nil {
+			r.cfg.OnLogCollection(collection)
+		}
+	}
+	return reply.Probe, nil
 }

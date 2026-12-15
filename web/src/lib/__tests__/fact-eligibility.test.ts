@@ -5,6 +5,7 @@ import type { PrismaClient } from "@prisma/client";
 import type { IngestEvent } from "../protocol";
 import {
   ELIGIBLE_FACT_WHERE,
+  RISK_EVIDENCE_WHERE,
   LOOPBACK_CLEARTEXT_PASSWORD_TITLE_PREFIX,
   buildFactListWhere,
   isBenignAuthCredentialShadowFlow,
@@ -111,7 +112,7 @@ describe("fact-eligibility", () => {
       excludedAt: null,
       status: { not: "false_positive" },
       asset: { inventoryExcluded: false },
-      evidences: { some: {} },
+      evidences: { some: RISK_EVIDENCE_WHERE },
     });
     for (const params of [{ status: "active" }, { status: "fixed" }, { status: "" }, { status: "false_positive" }, { factId: "fact_focus_123" }]) {
       expect(buildFactListWhere(params).AND).toEqual(expect.arrayContaining([ELIGIBLE_FACT_WHERE]));

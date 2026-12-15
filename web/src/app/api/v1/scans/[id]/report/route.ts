@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { jsonError, requireAdminSession } from "@/lib/api-auth";
 import { buildScanReportMarkdown } from "@/lib/active-scanner";
-import { ELIGIBLE_FACT_WHERE } from "@/lib/fact-eligibility";
+import { RISK_EVIDENCE_WHERE, ELIGIBLE_FACT_WHERE } from "@/lib/fact-eligibility";
 
 export async function GET(
   req: Request,
@@ -62,6 +62,7 @@ export async function GET(
               select: { code: true, remediation: true },
             },
             evidences: {
+              where: RISK_EVIDENCE_WHERE,
               orderBy: [{ occurredAt: "desc" }],
               take: 1,
               select: {

@@ -3,13 +3,21 @@
 import React, { useEffect, useState } from "react";
 import {
   Activity,
+  BellRing,
+  Boxes,
+  ChartNoAxesCombined,
+  ChartSpline,
   Layers,
   LogOut,
   Moon,
   Network,
+  Workflow,
   Radio,
+  HeartPulse,
   ScanSearch,
+  ServerCog,
   ShieldAlert,
+  ShieldCheck,
   Sun,
   User,
 } from "lucide-react";
@@ -33,6 +41,24 @@ const NAV_ITEMS: NavItemConfig[] = [
     icon: Activity,
   },
   {
+    id: "alerts",
+    label: "告警中心",
+    subtitle: "主机、服务、SNMP 与 API 风险的统一跟踪和处置",
+    icon: BellRing,
+  },
+  {
+    id: "businesses",
+    label: "业务系统",
+    subtitle: "管理业务归属、API 匹配规则、主机和服务依赖",
+    icon: Boxes,
+  },
+  {
+    id: "topology",
+    label: "业务拓扑",
+    subtitle: "查看 API 归属、业务系统和共享资源的关系",
+    icon: Workflow,
+  },
+  {
     id: "graph",
     label: "知识图谱",
     subtitle: "五层 API 资产—敏感字段—风险事实—规则交互溯源图谱",
@@ -51,6 +77,36 @@ const NAV_ITEMS: NavItemConfig[] = [
     icon: ShieldAlert,
   },
   {
+    id: "behavior",
+    label: "API 行为异常分析",
+    subtitle: "接口访问基线、来源分布与高敏数据读取趋势",
+    icon: ChartNoAxesCombined,
+  },
+  {
+    id: "devices",
+    label: "设备管理",
+    subtitle: "查看主机运行指标，管理 SSH 设备与探针",
+    icon: ServerCog,
+  },
+  {
+    id: "monitors",
+    label: "服务与 SNMP",
+    subtitle: "服务可用性、响应耗时和网络设备只读监控",
+    icon: HeartPulse,
+  },
+  {
+    id: "network",
+    label: "网络流量分析",
+    subtitle: "对照整机收发带宽、API 请求与 HTTP 错误",
+    icon: ChartSpline,
+  },
+  {
+    id: "attack-events",
+    label: "攻击事件",
+    subtitle: "查看攻击尝试、拦截与已证实影响",
+    icon: ShieldCheck,
+  },
+  {
     id: "scans",
     label: "主动自查",
     subtitle: "白名单资产受控主动自查、每周定时体检与整改清单导出",
@@ -59,7 +115,7 @@ const NAV_ITEMS: NavItemConfig[] = [
   {
     id: "collectors",
     label: "采集与规则",
-    subtitle: "流量探针节点、HAR 离线导入、检测规则与白名单管理",
+    subtitle: "流量探针节点、日志源、HAR 离线导入、检测规则与白名单管理",
     icon: Radio,
   },
 ];

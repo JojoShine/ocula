@@ -13,7 +13,7 @@ import {
   buildBaselineSignatureFromFact,
   computeExpiresAtFromTtlDays,
 } from "@/lib/governance";
-import { isFactEligible } from "@/lib/fact-eligibility";
+import { RISK_EVIDENCE_WHERE, isFactEligible } from "@/lib/fact-eligibility";
 
 const PatchFactSchema = z.object({
   status: z
@@ -51,6 +51,7 @@ export async function GET(
       },
       rule: true,
       evidences: {
+        where: RISK_EVIDENCE_WHERE,
         orderBy: [{ occurredAt: "desc" }],
         include: {
           agent: {
@@ -65,7 +66,7 @@ export async function GET(
       },
       _count: {
         select: {
-          evidences: true,
+          evidences: { where: RISK_EVIDENCE_WHERE },
         },
       },
     },
@@ -181,6 +182,7 @@ export async function PATCH(
         },
       },
       evidences: {
+        where: RISK_EVIDENCE_WHERE,
         orderBy: [{ occurredAt: "desc" }],
         take: 10,
         select: {
@@ -190,7 +192,7 @@ export async function PATCH(
       },
       _count: {
         select: {
-          evidences: true,
+          evidences: { where: RISK_EVIDENCE_WHERE },
         },
       },
     },

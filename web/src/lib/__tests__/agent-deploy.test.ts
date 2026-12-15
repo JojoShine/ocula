@@ -20,16 +20,27 @@ import {
 import { AgentModeSchema } from "../protocol";
 
 describe("AgentModeSchema", () => {
-  it("supports sniff alongside proxy, mirror, and replay", () => {
+  it("supports traffic capture, replay, and read-only logs", () => {
     expect(AgentModeSchema.parse("sniff")).toBe("sniff");
     expect(AgentModeSchema.parse("proxy")).toBe("proxy");
     expect(AgentModeSchema.parse("mirror")).toBe("mirror");
     expect(AgentModeSchema.parse("replay")).toBe("replay");
+    expect(AgentModeSchema.parse("logs")).toBe("logs");
     expect(() => AgentModeSchema.parse("invalid")).toThrow();
   });
 });
 
 describe("SSH collection services", () => {
+  it("installs log collection with independent state and read-only system access", () => {
+    const service = getSshAgentService("logs");
+    expect(service.name).toBe("ocula-agent-logs");
+    const unit = renderSystemdUnit("logs", service);
+    expect(unit).toContain("ProtectSystem=strict");
+    expect(unit).toContain("StateDirectory=ocula-agent-logs");
+    expect(unit).not.toContain("CAP_NET_RAW");
+    expect(unit).not.toContain("CAP_NET_ADMIN");
+  });
+
   it("keeps the legacy sniff service and installs proxy and mirror independently", () => {
     const sniff = getSshAgentService("sniff");
     const proxy = getSshAgentService("proxy");

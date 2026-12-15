@@ -34,7 +34,7 @@ export async function PATCH(
     );
   }
 
-  const existing = await prisma.apiEndpoint.findUnique({ where: { id } });
+  const existing = await prisma.apiEndpoint.findUnique({ where: { id, resourceKind: "api" } });
   if (!existing) {
     return jsonError("Endpoint not found", 404);
   }

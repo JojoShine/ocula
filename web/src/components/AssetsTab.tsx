@@ -17,8 +17,9 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
-import { Input } from "@/components/ui/Input";
+import { Checkbox, Input } from "@/components/ui/Input";
 import { Pagination } from "@/components/ui/Pagination";
+import { resourceLabels, type ResourceKind } from "@/lib/endpoint-kind";
 import { Select, type SelectOption } from "@/components/ui/Select";
 import { TermTooltip } from "@/components/ui/TermTooltip";
 import {
@@ -112,6 +113,7 @@ export function AssetsTab({
   const [search, setSearch] = useState("");
   const [shadowOnly, setShadowOnly] = useState(false);
   const [exposureFilter, setExposureFilter] = useState<string>("");
+  const [resourceKind, setResourceKind] = useState<ResourceKind>("api");
   const [endpointShadowOnly, setEndpointShadowOnly] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
@@ -190,6 +192,7 @@ export function AssetsTab({
 
   useEffect(() => {
     setEndpointPage(1);
+    setResourceKind("api");
   }, [selectedId]);
 
   useEffect(() => {
@@ -304,9 +307,10 @@ export function AssetsTab({
 
   const visibleEndpoints = useMemo(() => {
     if (!selectedAsset) return [];
+    if (resourceKind !== "api") return (selectedAsset.otherResources ?? []).filter(r => r.resourceKind === resourceKind);
     if (!endpointShadowOnly) return selectedAsset.endpoints;
     return selectedAsset.endpoints.filter((ep) => ep.isShadow);
-  }, [selectedAsset, endpointShadowOnly]);
+  }, [selectedAsset, endpointShadowOnly, resourceKind]);
 
   const endpointTotalPages = Math.max(
     1,
@@ -510,19 +514,18 @@ export function AssetsTab({
             })
           )}
         </div>
-        <Pagination
+        <Pagination label="资产分页"
           compact
           page={page}
           pageSize={pageSize}
           total={total}
           totalPages={totalPages}
-          pageSizeOptions={[10, 20, 50]}
           onPageChange={setPage}
           onPageSizeChange={(n) => {
             setPageSize(n);
             setPage(1);
           }}
-          className="shrink-0 border-t border-slate-200 px-3 py-2.5 dark:border-slate-800"
+          className="px-3"
         />
       </section>
 
@@ -773,32 +776,39 @@ export function AssetsTab({
                   <Globe className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />
                   <h4 className="inline-flex items-center text-sm font-semibold text-slate-900 dark:text-slate-100">
                     <span>
-                      关联 API 接口 ({visibleEndpoints.length} /{" "}
-                      {selectedAsset.endpointsCount})
+                      {resourceLabels[resourceKind]} · {visibleEndpoints.length}
                     </span>
                     <TermTooltip termKey="path_normalize" />
                   </h4>
                 </div>
-                <div className="inline-flex items-center">
+                <Select<ResourceKind> ariaLabel="资源类别" size="sm" className="w-44" value={resourceKind}
+                  onChange={kind => { setResourceKind(kind); setEndpointPage(1); setEndpointShadowOnly(false); }}
+                  options={(Object.keys(resourceLabels) as ResourceKind[]).map(value => {
+                    const count = value === "api" ? selectedAsset.endpointsCount :
+                      (selectedAsset.otherResources ?? []).filter(r => r.resourceKind === value).length;
+                    return { value, label: resourceLabels[value] + " (" + count + ")" };
+                  })}/>
+                {resourceKind === "api" && <div className="inline-flex items-center">
                   <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={endpointShadowOnly}
                       onChange={(e) => {
                         setEndpointShadowOnly(e.target.checked);
                         setEndpointPage(1);
                       }}
-                      className="h-3.5 w-3.5 rounded border-slate-300 accent-cyan-600 focus:outline-none focus:ring-2 focus:ring-cyan-500/30 dark:border-slate-600 dark:bg-slate-800"
                     />
                     <span>仅显示影子接口 ({selectedAsset.shadowEndpointsCount})</span>
                   </label>
                   <TermTooltip termKey="shadow_api" />
-                </div>
+                </div>}
               </div>
 
+              {resourceKind !== "api" && <p className="px-5 pt-3 text-xs text-slate-500 dark:text-slate-400">
+                {resourceKind === "missing" ? "仅记录到 404 或 410 响应，收到其他状态后会重新分类。" : "此类资源单独统计，保留风险检测和历史证据。"}
+              </p>}
               {visibleEndpoints.length === 0 ? (
                 <div className="px-5 py-12 text-center text-xs text-slate-500 dark:text-slate-400">
-                  该筛选条件下暂无 API 接口记录
+                  该筛选条件下暂无记录
                 </div>
               ) : (
                 <div className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -826,7 +836,7 @@ export function AssetsTab({
                               <span className="text-xs text-slate-500 dark:text-slate-400">
                                 {ep.observedPort ? `观测端口 ${ep.observedPort}` : "端口未上报"}
                               </span>
-                              {ep.isShadow && (
+                              {resourceKind === "api" && ep.isShadow && (
                                 <span className="inline-flex items-center">
                                   <span className="rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:border-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
                                     影子接口
@@ -894,7 +904,7 @@ export function AssetsTab({
                             )}
                           </div>
 
-                          <button
+                          {resourceKind === "api" && <button
                             type="button"
                             disabled={togglingEpId === ep.id}
                             onClick={() =>
@@ -910,26 +920,25 @@ export function AssetsTab({
                               : ep.isShadow
                                 ? "标记已纳管"
                                 : "标为影子"}
-                          </button>
+                          </button>}
                         </div>
                       </div>
                     );
                   })}
                 </div>
               )}
-              <Pagination
+              <Pagination label={resourceKind === "api" ? "接口分页" : "资源分页"}
                 compact
                 page={safeEndpointPage}
                 pageSize={endpointPageSize}
                 total={visibleEndpoints.length}
                 totalPages={endpointTotalPages}
-                pageSizeOptions={[10, 20, 50]}
                 onPageChange={setEndpointPage}
                 onPageSizeChange={(n) => {
                   setEndpointPageSize(n);
                   setEndpointPage(1);
                 }}
-                className="border-t border-slate-200 px-4 py-3 dark:border-slate-800"
+                className="px-3"
               />
             </div>
           </>

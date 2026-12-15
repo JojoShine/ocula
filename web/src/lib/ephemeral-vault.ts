@@ -229,7 +229,7 @@ export function decryptRawPayload(
 export async function storePersistentRawEvidence(
   evidenceId: string,
   payload: EphemeralRawPayload,
-  db: PrismaClient = prisma,
+  db: Pick<PrismaClient, "evidenceVault"> = prisma,
   ttlDays = getVaultTtlDays()
 ): Promise<void> {
   if (!evidenceId) return;

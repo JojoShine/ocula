@@ -1,3 +1,4 @@
+import { BEHAVIOR_RULES } from "../src/lib/behavior-rules";
 import { PrismaClient, type Prisma } from "@prisma/client";
 import { BUILTIN_RULE_VERSION, parseLocalOverride } from "../src/lib/governance";
 import { CLEARTEXT_PASSWORD_RULE } from "../src/lib/credential-evidence";
@@ -20,6 +21,7 @@ export interface BuiltinRiskRuleSeed {
 }
 
 export const BUILTIN_RISK_RULES: BuiltinRiskRuleSeed[] = [
+  ...BEHAVIOR_RULES.map(rule => ({ ...rule, cveId: null, enabled: true, isBuiltin: true, ruleConfigJson: {} })),
   {
     code: "UNAUTH_SENSITIVE_PLAINTEXT",
     name: "未鉴权接口返回高敏明文数据",
@@ -44,7 +46,7 @@ export const BUILTIN_RISK_RULES: BuiltinRiskRuleSeed[] = [
     code: "BULK_SENSITIVE_EXPORT",
     name: "单次响应大批量明文导出敏感数据",
     description:
-      "单次 API 响应中批量返回 20 条及以上敏感数据记录，极易被滥用于批量拖库或越权拉取。",
+      "单次响应的 L3/L4 级敏感数据达到 20 条，手机号按不同号码计数。",
     category: "data_exposure",
     severity: "high",
     owaspApiTag: "API3:2023",
@@ -108,7 +110,7 @@ export const BUILTIN_RISK_RULES: BuiltinRiskRuleSeed[] = [
     code: "SHADOW_API_SENSITIVE_FLOW",
     name: "影子接口携带高敏数据流转",
     description:
-      "未纳入资产台账管理的影子接口（isShadow=true）存在 L3/L4 级高敏数据输入或输出，缺乏安全评审与访问控制基线。",
+      "未纳管接口存在 L3/L4 数据流转。携带明确凭据的成功 GET 请求仅返回 1–4 条手机号且无其他安全信号时，默认按中危处理。",
     category: "inventory",
     severity: "high",
     owaspApiTag: "API9:2023",

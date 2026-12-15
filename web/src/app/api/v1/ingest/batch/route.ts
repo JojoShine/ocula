@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { IngestBatchRequestSchema } from "@/lib/protocol";
 import { ingestEvents } from "@/lib/ingest";
+import { ingestLogBatch } from "@/lib/ingest-log-batch";
 import { jsonError, requireAgentAuth } from "@/lib/api-auth";
 
 const MAX_COMPRESSED_BYTES = 10 * 1024 * 1024; // 10 MB
@@ -71,8 +72,28 @@ export async function POST(req: Request) {
     );
   }
 
+  const { logBatch, events, mode } = parsed.data;
+  if (logBatch || mode === "logs" || auth.agent.mode === "logs") {
+    if (!logBatch || mode !== "logs" || auth.agent.mode !== "logs") {
+      return jsonError("Access-log batches require a logs Agent and a batch receipt", 400);
+    }
+    const delivery = await ingestLogBatch(auth.agent.id, logBatch, events);
+    if (delivery.status === "invalid") return jsonError("Invalid access-log metadata", 400);
+    if (delivery.status === "out_of_order") return jsonError("Access-log batch is out of order", 409);
+    return NextResponse.json({
+      ok: true, accepted: events.length, logBatch,
+      ...(delivery.status === "saved" ? { summary: delivery.summary } : {}),
+    });
+  }
+
+  const attackAuditTrusted = (process.env.OCULA_ATTACK_AUDIT_AGENT_IDS ?? "").split(",")
+    .some((id) => id.trim() === auth.agent.id);
   const summary = await ingestEvents(parsed.data.events, {
     agentId: auth.agent.id,
+    ...(["sniff", "proxy", "mirror"].includes(auth.agent.mode) && mode === auth.agent.mode &&
+      !parsed.data.agentVersion?.startsWith("nginx-log") && events.some(e => e.trafficFingerprint)
+      ? { liveTraffic: true } : {}),
+    ...(attackAuditTrusted ? { attackAuditTrusted } : {}),
     ...(auth.agent.mode === "sniff" && (!parsed.data.mode || parsed.data.mode === "sniff")
       ? { sniffTraffic: true }
       : {}),

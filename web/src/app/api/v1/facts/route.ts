@@ -3,7 +3,7 @@ import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/api-auth";
 import { buildPaginationMeta, parsePaginationParams } from "@/lib/pagination";
-import { buildFactListWhere } from "@/lib/fact-eligibility";
+import { RISK_EVIDENCE_WHERE, buildFactListWhere } from "@/lib/fact-eligibility";
 
 export async function GET(req: Request) {
   const auth = requireAdminSession(req);
@@ -70,6 +70,7 @@ export async function GET(req: Request) {
       },
     },
     evidences: {
+      where: RISK_EVIDENCE_WHERE,
       orderBy: [{ occurredAt: "desc" as const }],
       take: 1,
       select: {

@@ -100,7 +100,8 @@ export async function GET(req: Request) {
       : initialAssets;
 
   const items = assets.map((asset) => {
-    const endpoints = asset.endpoints.map((ep) => ({
+    const rows = asset.endpoints.map((ep) => ({
+      resourceKind: ep.resourceKind,
       id: ep.id,
       assetId: ep.assetId,
       method: ep.method,
@@ -119,6 +120,7 @@ export async function GET(req: Request) {
       activeRiskFactsCount: ep._count.riskFacts,
     }));
 
+    const endpoints = rows.filter(ep => ep.resourceKind === "api");
     const shadowEndpointsCount = endpoints.filter((ep) => ep.isShadow).length;
 
     return {
@@ -140,6 +142,7 @@ export async function GET(req: Request) {
       shadowEndpointsCount,
       activeRiskFactsCount: asset._count.riskFacts,
       endpoints,
+      otherResources: rows.filter(ep => ep.resourceKind !== "api"),
     };
   });
 

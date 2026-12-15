@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/api-auth";
 import { evaluateWhitelistHealth, hasLocalOverride } from "@/lib/governance";
-import { ACTIONABLE_FACT_WHERE, ELIGIBLE_FACT_WHERE } from "@/lib/fact-eligibility";
+import { RISK_EVIDENCE_WHERE, ACTIONABLE_FACT_WHERE, ELIGIBLE_FACT_WHERE } from "@/lib/fact-eligibility";
 
 const LEVEL_WEIGHT: Record<string, number> = {
   L4: 4,
@@ -69,8 +69,8 @@ export async function GET(req: Request) {
   ] = await Promise.all([
     prisma.asset.count({ where: { inventoryExcluded: false } }),
     prisma.asset.count({ where: { inventoryExcluded: false, status: "shadow" } }),
-    prisma.apiEndpoint.count({ where: { asset: { inventoryExcluded: false } } }),
-    prisma.apiEndpoint.count({ where: { asset: { inventoryExcluded: false }, isShadow: true } }),
+    prisma.apiEndpoint.count({ where: { resourceKind: "api", asset: { inventoryExcluded: false } } }),
+    prisma.apiEndpoint.count({ where: { resourceKind: "api", asset: { inventoryExcluded: false }, isShadow: true } }),
     prisma.riskFact.count({ where: ACTIONABLE_FACT_WHERE }),
     prisma.riskFact.count({
       where: {
@@ -145,6 +145,7 @@ export async function GET(req: Request) {
     prisma.factEvidence.findMany({
       where: {
         occurredAt: { gte: sevenDaysStart },
+        ...RISK_EVIDENCE_WHERE,
         fact: ELIGIBLE_FACT_WHERE,
       },
       select: { occurredAt: true },
@@ -161,7 +162,7 @@ export async function GET(req: Request) {
     }),
     prisma.apiEndpoint.groupBy({
       by: ["authType"],
-      where: { asset: { inventoryExcluded: false } },
+      where: { resourceKind: "api", asset: { inventoryExcluded: false } },
       _count: { _all: true },
     }),
     prisma.asset.findMany({
@@ -173,6 +174,7 @@ export async function GET(req: Request) {
         status: true,
         exposure: true,
         endpoints: {
+          where: { resourceKind: "api" },
           select: {
             isShadow: true,
             _count: {

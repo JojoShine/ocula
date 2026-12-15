@@ -1,7 +1,12 @@
+import { BEHAVIOR_RULES, type BehaviorRuleCode } from "./behavior-rules";
+import { classify, responseKind } from "./endpoint-kind";
+import { recordVisit } from "./behavior";
 import { parseAssetAuthority } from "./asset-host";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { z } from "zod";
 import prisma from "./prisma";
+import { TRAVERSAL_RULE } from "./attack-outcome";
+import { recordTraversalObservation } from "./attack-observations";
 import ephemeralVault, {
   hasRawPayloadContent,
   storePersistentRawEvidence,
@@ -17,6 +22,11 @@ import type {
 } from "./protocol";
 import {
   extractPathIdTokenSample,
+  inspectBodyText,
+  isMirroredCacheBuster,
+  isPasswordPolicyFinding,
+  isReviewedPasswordPolicyResponse,
+  isTraceIdentifier,
   maskValue,
   normalizePath,
   sanitizeJsonValue,
@@ -28,6 +38,7 @@ import { sanitizeRequestBodyPreview } from "./request-packet";
 import {
   BUILTIN_RULE_VERSION,
   detectWhitelistDrift,
+  parseLocalOverride,
   toTimestampMs,
 } from "./governance";
 import {
@@ -39,9 +50,10 @@ import {
   isReviewedPrototypeMockPreviewHit,
 } from "./fact-eligibility";
 
-export type PrismaClientLike = PrismaClient;
+export type PrismaClientLike = Prisma.TransactionClient;
 
 export type BuiltinRuleCode =
+  | BehaviorRuleCode
   | "UNAUTH_SENSITIVE_PLAINTEXT"
   | "BULK_SENSITIVE_EXPORT"
   | "QUERY_SENSITIVE_LEAK"
@@ -121,6 +133,7 @@ interface BuiltinRuleDefault {
 }
 
 const BUILTIN_RULE_DEFAULTS: BuiltinRuleDefault[] = [
+  ...BEHAVIOR_RULES,
   {
     code: "UNAUTH_SENSITIVE_PLAINTEXT",
     name: "未鉴权接口返回高敏明文数据",
@@ -134,7 +147,7 @@ const BUILTIN_RULE_DEFAULTS: BuiltinRuleDefault[] = [
   {
     code: "BULK_SENSITIVE_EXPORT",
     name: "单次响应大批量明文导出敏感数据",
-    description: "单次响应返回 20 条及以上 L3/L4 级敏感数据命中。",
+    description: "单次响应的 L3/L4 级敏感数据达到 20 条，手机号按不同号码计数。",
     category: "data_exposure",
     severity: "high",
     owaspApiTag: "API3:2023",
@@ -164,7 +177,7 @@ const BUILTIN_RULE_DEFAULTS: BuiltinRuleDefault[] = [
   {
     code: "SHADOW_API_SENSITIVE_FLOW",
     name: "影子接口携带高敏数据流转",
-    description: "未纳管影子接口存在 L3/L4 级高敏数据流转。",
+    description: "未纳管接口存在 L3/L4 数据流转。携带明确凭据的成功 GET 请求仅返回 1–4 条手机号且无其他安全信号时，默认按中危处理。",
     category: "inventory",
     severity: "high",
     owaspApiTag: "API9:2023",
@@ -571,7 +584,7 @@ interface WhitelistRecord {
 }
 
 async function evaluateWhitelistExemption(
-  db: PrismaClient,
+  db: PrismaClientLike,
   whitelists: WhitelistRecord[],
   assetId: string,
   endpointId: string,
@@ -680,6 +693,8 @@ const MANAGEMENT_SIGNING_HEADERS = [
 ];
 
 const REVIEWED_SERVICE_ROUTES = new Set([
+  "tbtparent.me GET /projects/{id}",
+  "www.counttech.cloud GET /api/admins",
   "tbtparent.me POST /api/auth",
   "tbtparent.me GET /api/system/system-config",
   "tbtparent.me POST /surveys/api/auth/login",
@@ -691,20 +706,9 @@ const REVIEWED_SERVICE_ROUTES = new Set([
   "www.counttech.cloud GET /api/visitor/latest-record",
   "www.counttech.cloud GET /api/visitor/list",
 ]);
-const OWL_SYSTEM_CONFIG = "tbtparent.me GET /api/system/system-config";
 const PREVIEW_BUNDLE_PATH = /^\/task-sprite\/library\/preview-sandbox\/[\w-]+\.[\w-]+\/bundle\/.+$/;
 
 type ObservedAuthType = AuthType | "management_signature" | "signed_link";
-
-function isPasswordPolicyResponse(snippet: string | undefined): boolean {
-  if (!snippet) return false;
-  try {
-    const body = JSON.parse(snippet);
-    return ["basic", "standard", "strict"].includes(body?.data?.password_policy);
-  } catch {
-    return false;
-  }
-}
 
 function filterSignedManagementFindings(event: IngestEvent, findings: IngestFinding[]): IngestFinding[] {
   let hasNumericDuration = false;
@@ -731,6 +735,7 @@ function filterSignedManagementFindings(event: IngestEvent, findings: IngestFind
 }
 
 interface RuleHit {
+  behavior?: Prisma.InputJsonObject;
   code: BuiltinRuleCode;
   affectedRecords: number;
   matchedFindings: IngestFinding[];
@@ -778,6 +783,32 @@ function isReviewedSuccessResponse(config: unknown, event: IngestEvent, hit: Rul
       field.path === finding.jsonPath && field.type === finding.dataType
     ))
   );
+}
+
+function countBulkResponseFindings(
+  event: Pick<IngestEvent, "responseDistinctPhoneCount" | "responseBytes" | "ephemeralRaw">,
+  responseFindings: IngestFinding[],
+): number {
+  let phoneOccurrences = 0;
+  let others = 0;
+  for (const finding of responseFindings) {
+    if (finding.dataType === "cn_phone") phoneOccurrences += finding.matchedCount;
+    else others += finding.matchedCount;
+  }
+  if (phoneOccurrences === 0) return others;
+  if (event.responseDistinctPhoneCount !== undefined) {
+    return others + Math.min(phoneOccurrences, event.responseDistinctPhoneCount);
+  }
+
+  // Older Agents may provide complete evidence instead of the count. Masked samples
+  // and clipped snapshots cannot establish how many different phones were present.
+  const raw = event.ephemeralRaw;
+  const body = raw?.responseBody || raw?.responseSnippet;
+  if (!body || raw?.truncated || (event.responseBytes > 0 && Buffer.byteLength(body) < event.responseBytes)) return others;
+  const inspected = inspectBodyText(body, "response_body", 0);
+  const inspectedOccurrences = inspected.findings.reduce((total, finding) =>
+    total + (finding.dataType === "cn_phone" ? finding.matchedCount : 0), 0);
+  return others + (inspectedOccurrences === phoneOccurrences ? inspected.distinctPhoneCount : 0);
 }
 
 function evaluateBuiltinRules(
@@ -854,7 +885,7 @@ function evaluateBuiltinRules(
   }
 
   // 2. BULK_SENSITIVE_EXPORT
-  const responseHighTotal = responseHighFindings.reduce((sum, f) => sum + f.matchedCount, 0);
+  const responseHighTotal = countBulkResponseFindings(event, responseHighFindings);
   if (responseHighTotal >= 20) {
     hits.push({
       code: "BULK_SENSITIVE_EXPORT",
@@ -1046,7 +1077,7 @@ function evaluateBuiltinRules(
 }
 
 async function upsertGraphEdge(
-  db: PrismaClient,
+  db: PrismaClientLike,
   fromType: string,
   fromId: string,
   relation: "EXPOSES" | "FLOWS_DATA" | "HAS_FACT" | "REFERENCES" | "CALLED",
@@ -1084,9 +1115,9 @@ async function upsertGraphEdge(
   });
 }
 
-async function pruneFactEvidences(db: PrismaClient, factId: string): Promise<void> {
+async function pruneFactEvidences(db: PrismaClientLike, factId: string, confirmedTraversal = false): Promise<void> {
   const evidences = await db.factEvidence.findMany({
-    where: { factId },
+    where: { factId, excludedAt: null, ...(confirmedTraversal ? { attackImpact: { not: null } } : {}) },
     orderBy: { occurredAt: "desc" },
     select: { id: true, matchedCount: true },
   });
@@ -1256,7 +1287,8 @@ export class PrismaIngestStore implements IngestStore {
           occurrenceCount: nextOccurrenceCount,
           maxAffectedRecords: nextMaxAffectedRecords,
           reopenCount: nextReopenCount,
-          lastSeenAt: maxDate(existingFact.lastSeenAt, occurredAt),
+          ...(existingFact.occurrenceCount === 0 ? { firstSeenAt: occurredAt } : {}),
+          lastSeenAt: existingFact.occurrenceCount === 0 ? occurredAt : maxDate(existingFact.lastSeenAt, occurredAt),
         },
       });
       return { fact, created: false, reopened, skipped: false };
@@ -1299,8 +1331,11 @@ export class PrismaIngestStore implements IngestStore {
 }
 
 export interface IngestOptions {
+  liveTraffic?: boolean;
   agentId?: string | null;
   sniffTraffic?: boolean;
+  metadataOnly?: boolean;
+  attackAuditTrusted?: boolean;
   db?: PrismaClientLike;
   store?: IngestStore;
   windowStore?: SlidingWindowStore;
@@ -1347,36 +1382,39 @@ export async function ingestEvents(
   }
 
   // Load existing rules and ensure any missing built-in rules exist (respecting disabled rules)
-  const existingRules = await db.riskRule.findMany();
-  const ruleMap = new Map(existingRules.map((r) => [r.code, r]));
+  const ruleMap = new Map<string, Awaited<ReturnType<typeof db.riskRule.findMany>>[number]>();
+  if (!options.metadataOnly) {
+    const existingRules = await db.riskRule.findMany();
+    for (const rule of existingRules) ruleMap.set(rule.code, rule);
 
-  for (const def of BUILTIN_RULE_DEFAULTS) {
-    if (!ruleMap.has(def.code)) {
-      const created = await db.riskRule.upsert({
-        where: { code: def.code },
-        update: {},
-        create: {
-          code: def.code,
-          name: def.name,
-          description: def.description,
-          category: def.category,
-          severity: def.severity,
-          owaspApiTag: def.owaspApiTag,
-          cveId: null,
-          inTheWild: def.inTheWild,
-          enabled: true,
-          isBuiltin: true,
-          ruleVersion: BUILTIN_RULE_VERSION,
-          mode: "enforce",
-          ruleConfigJson: {},
-          remediation: def.remediation,
-        },
-      });
-      ruleMap.set(created.code, created);
+    for (const def of BUILTIN_RULE_DEFAULTS) {
+      if (!ruleMap.has(def.code)) {
+        const created = await db.riskRule.upsert({
+          where: { code: def.code },
+          update: {},
+          create: {
+            code: def.code,
+            name: def.name,
+            description: def.description,
+            category: def.category,
+            severity: def.severity,
+            owaspApiTag: def.owaspApiTag,
+            cveId: null,
+            inTheWild: def.inTheWild,
+            enabled: true,
+            isBuiltin: true,
+            ruleVersion: BUILTIN_RULE_VERSION,
+            mode: "enforce",
+            ruleConfigJson: {},
+            remediation: def.remediation,
+          },
+        });
+        ruleMap.set(created.code, created);
+      }
     }
   }
 
-  const whitelists = (await db.ingestWhitelist.findMany({
+  const whitelists = options.metadataOnly ? [] : (await db.ingestWhitelist.findMany({
     where: { status: "active" },
   })) as WhitelistRecord[];
   const nowMs = options.nowMs ?? Date.now();
@@ -1402,7 +1440,8 @@ export async function ingestEvents(
       MANAGEMENT_SIGNING_HEADERS.every((header) =>
         event.maskedRequest?.headerKeys.some((key) => key.toLowerCase() === header)
       );
-    const reviewedRoute = observedPort === 0 && event.rawPath === normalizedPath
+    const reviewedRoute = observedPort === 0 && (event.rawPath === normalizedPath ||
+      (normalizedPath === "/projects/{id}" && normalizePath(event.rawPath) === normalizedPath))
       ? `${host} ${method} ${normalizedPath}`
       : "";
     // The preview bundle handler validates the signed URL before serving any resource.
@@ -1413,13 +1452,28 @@ export async function ingestEvents(
     else if (signedPreview) eventAuthType = "signed_link";
 
     let findings = event.findings ?? [];
+    const raw = event.ephemeralRaw;
+    // Older agents can report digits from a trace ID. Require the original, complete header.
+    if (raw?.requestHeaders && !raw.truncated && findings.some(f => f.direction === "header" && f.dataType === "cn_phone")) {
+      const headers = Object.entries(raw.requestHeaders);
+      findings = findings.filter(f => {
+        if (f.direction !== "header" || f.dataType !== "cn_phone" || f.matchedCount !== 1) return true;
+        const matching = headers.filter(([key]) => f.jsonPath === "$.header." + key.toLowerCase());
+        return matching.length !== 1 || !isTraceIdentifier(matching[0][0].toLowerCase(), matching[0][1]);
+      });
+    }
+    if (raw?.queryString && raw.requestHeaders && isMirroredCacheBuster(event.host,
+      new URLSearchParams(raw.queryString).getAll("_cb"),
+      Object.entries(raw.requestHeaders).filter(([key]) => key.toLowerCase() === "origin").map(([, value]) => value))) {
+      findings = findings.filter(f => f.dataType !== "bank_card" || f.matchedCount !== 1 ||
+        !((f.direction === "query" && f.jsonPath === "$.query._cb") ||
+          (f.direction === "header" && f.jsonPath === "$.header.origin")));
+    }
     if (signedManagement) findings = filterSignedManagementFindings(event, findings);
-    if (reviewedRoute === OWL_SYSTEM_CONFIG && event.statusCode === 200 && findings.some((f) =>
-      f.direction === "response_body" && f.jsonPath === "$.data.password_policy" && f.dataType === "password"
-    ) && isPasswordPolicyResponse(event.ephemeralRaw?.responseSnippet || event.maskedResponseSnippet)) {
-      findings = findings.filter((f) =>
-        f.direction !== "response_body" || f.jsonPath !== "$.data.password_policy" || f.dataType !== "password"
-      );
+    if (observedPort === 0 && event.rawPath === normalizedPath && isReviewedPasswordPolicyResponse(
+      host, method, normalizedPath, event.statusCode, raw?.responseBody || raw?.responseSnippet || event.maskedResponseSnippet,
+    )) {
+      findings = findings.filter((finding) => !isPasswordPolicyFinding(finding));
     }
     const sanitizedFindings = sanitizeFindings(findings);
     const sanitizedSignals = sanitizeSecuritySignals(event.securitySignals);
@@ -1456,6 +1510,14 @@ export async function ingestEvents(
     });
 
     const responseBytes = Math.max(0, Math.round(event.responseBytes ?? 0));
+    const statusCodesJson = mergeStatusCodes(existingEndpoint?.statusCodesJson, event.statusCode);
+    const signal = responseKind(event);
+    const known = existingEndpoint?.responseKind;
+    const response = known === "api" ? known : signal ?? known;
+    const resourceKind = classify({
+      method, normalizedPath, statusCodesJson, responseKind: response, businessId: existingEndpoint?.businessId,
+      responseKeysJson: existingEndpoint?.responseKeysJson ?? event.responseKeys,
+    });
     const endpoint = existingEndpoint
       ? await db.apiEndpoint.update({
           where: { id: existingEndpoint.id },
@@ -1465,10 +1527,7 @@ export async function ingestEvents(
               (existingEndpoint.avgResponseBytes * existingEndpoint.hitCount + responseBytes) /
                 (existingEndpoint.hitCount + 1)
             ),
-            statusCodesJson: mergeStatusCodes(
-              existingEndpoint.statusCodesJson,
-              event.statusCode
-            ) as Prisma.InputJsonValue,
+            statusCodesJson, resourceKind, responseKind: response,
             requestKeysJson: dedupeStrings(
               existingEndpoint.requestKeysJson,
               event.requestKeys ?? []
@@ -1494,7 +1553,7 @@ export async function ingestEvents(
             isShadow: !reviewedManagementRoute && !REVIEWED_SERVICE_ROUTES.has(reviewedRoute),
             hitCount: 1,
             avgResponseBytes: responseBytes,
-            statusCodesJson: { [String(event.statusCode)]: 1 } as Prisma.InputJsonValue,
+            statusCodesJson, resourceKind, responseKind: response,
             requestKeysJson: dedupeStrings([], event.requestKeys ?? []) as Prisma.InputJsonValue,
             responseKeysJson: dedupeStrings([], event.responseKeys ?? []) as Prisma.InputJsonValue,
             firstSeenAt: safeOccurredAt,
@@ -1509,6 +1568,8 @@ export async function ingestEvents(
       normalizedPath,
     });
     result.edgesUpserted += 1;
+
+    if (options.metadataOnly) continue;
 
     // Edge: actor -> CALLED -> endpoint
     const actorIdentifier =
@@ -1602,6 +1663,17 @@ export async function ingestEvents(
       occurredAtMs,
       windowStore
     );
+    if (options.liveTraffic && agentId && !asset.inventoryExcluded && asset.exposure !== "internal") {
+      ruleHits.push(...await recordVisit({
+        endpointId: endpoint.id, agentId, event, findings: sanitizedFindings, path: normalizedPath,
+        host: observedPort ? host + ":" + observedPort : host, anonymous: eventAuthType === "none", now: nowMs,
+        enabled: code => resourceKind === "api" && !!ruleMap.get(code)?.enabled,
+      }));
+    }
+    if (options.attackAuditTrusted && event.attackRequestId && event.traversalAudit?.length &&
+        !ruleHits.some((hit) => hit.code === TRAVERSAL_RULE)) {
+      ruleHits.push({ code: TRAVERSAL_RULE, affectedRecords: 0, matchedFindings: [] });
+    }
 
     const evidencePayload = sanitizeEventEvidencePayload(
       event,
@@ -1613,6 +1685,15 @@ export async function ingestEvents(
       const rule = ruleMap.get(hit.code);
       if (!rule || !rule.enabled || isReviewedSuccessResponse(rule.ruleConfigJson, event, hit)) {
         continue;
+      }
+
+      if (hit.code === "SHADOW_API_SENSITIVE_FLOW" && rule.severity === "high" && !rule.inTheWild &&
+          !parseLocalOverride(rule.localOverrideJson)?.severity &&
+          method === "GET" && event.statusCode >= 200 && event.statusCode < 300 &&
+          ["bearer", "basic", "api_key"].includes(eventAuthType) && sanitizedSignals.length === 0 &&
+          hit.affectedRecords < 5 && hit.matchedFindings.every(f =>
+            f.direction === "response_body" && f.level === "L3" && f.dataType === "cn_phone")) {
+        hit.severityOverride = "medium";
       }
 
       const exempted = await evaluateWhitelistExemption(
@@ -1633,97 +1714,118 @@ export async function ingestEvents(
         continue;
       }
 
-      const fallbackStore = store.upsertRiskFact ? store : new PrismaIngestStore(db);
-      const upserted = await fallbackStore.upsertRiskFact!({
-        asset: {
-          id: asset.id,
-          exposure: asset.exposure,
-          environment: asset.environment,
-          inventoryExcluded: asset.inventoryExcluded,
-        },
-        endpoint: {
-          id: endpoint.id,
-          normalizedPath: endpoint.normalizedPath,
-          isShadow: endpoint.isShadow,
-        },
-        rule: {
-          id: rule.id,
-          code: rule.code,
-          name: rule.name,
-          severity: rule.severity,
-          inTheWild: rule.inTheWild,
-          mode: rule.mode,
-        },
-        method,
-        eventAuthType,
-        affectedRecords: hit.affectedRecords,
-        occurredAt: safeOccurredAt,
-        severityOverride: hit.severityOverride,
-        titleOverride: hit.titleOverride,
-      });
+      const persist = async (db: PrismaClientLike, scoped: boolean) => {
+        const traversalImpact = scoped ? await recordTraversalObservation(db, event, {
+          assetId: asset.id, agentId, service: `${asset.id}:${observedPort}`, method, path: normalizedPath,
+          port: observedPort, occurredAt: safeOccurredAt, trustedAudit: !!options.attackAuditTrusted,
+          requestHit: hit.matchedSignals?.some((signal) => signal.signalType === "path_traversal") ?? false,
+        }) : null;
+        if (scoped && !traversalImpact) return;
+        const occurredAt = traversalImpact?.occurredAt ?? safeOccurredAt;
+        const affectedRecords = scoped ? Number(traversalImpact?.reason === "file_disclosed") : hit.affectedRecords;
+        const fallbackStore = scoped && !options.store ? new PrismaIngestStore(db)
+          : store.upsertRiskFact ? store : new PrismaIngestStore(db);
+        const upserted = await fallbackStore.upsertRiskFact!({
+          asset: {
+            id: asset.id,
+            exposure: asset.exposure,
+            environment: asset.environment,
+            inventoryExcluded: asset.inventoryExcluded,
+          },
+          endpoint: {
+            id: endpoint.id,
+            normalizedPath: endpoint.normalizedPath,
+            isShadow: endpoint.isShadow,
+          },
+          rule: {
+            id: rule.id,
+            code: rule.code,
+            name: rule.name,
+            severity: rule.severity,
+            inTheWild: rule.inTheWild,
+            mode: rule.mode,
+          },
+          method,
+          eventAuthType,
+          affectedRecords,
+          occurredAt,
+          severityOverride: hit.severityOverride,
+          titleOverride: scoped ? `路径穿越已证实影响 (${method} ${normalizedPath})` : hit.titleOverride,
+        });
 
-      if (upserted.skipped || !upserted.fact) {
-        continue;
+        if (upserted.skipped || !upserted.fact) {
+          return;
+        }
+
+        const fact = upserted.fact;
+        result.factsTriggered += 1;
+        if (upserted.created) {
+          result.factsCreated += 1;
+        }
+        if (upserted.reopened) {
+          result.factsReopened += 1;
+        }
+
+        // 5. Write FactEvidence (defense-in-depth sanitized) and retain recent 20 + peak
+        const matchedDataTypes = Array.from(
+          new Set([
+            ...hit.matchedFindings.map((f) => f.dataType),
+            ...(hit.matchedSignals ?? []).map((s) => s.signalType),
+          ])
+        );
+        const matchedPaths = Array.from(
+          new Set([
+            ...hit.matchedFindings.map((f) => f.jsonPath),
+            ...(hit.matchedSignals ?? []).map((s) => s.location),
+          ])
+        );
+
+        const createdEvidence = await db.factEvidence.create({
+          data: {
+            factId: fact.id,
+            occurredAt,
+            agentId,
+            sourceIp: event.sourceIp ? sanitizeText(event.sourceIp) : null,
+            actorHash: event.actorHash ? sanitizeText(event.actorHash) : null,
+            httpStatus: traversalImpact?.httpStatus ?? event.statusCode,
+            authType: eventAuthType,
+            matchedDataTypes,
+            matchedPaths,
+            matchedCount: scoped ? 1 : hit.affectedRecords,
+            maskedRequestJson: hit.behavior ? { behavior: hit.behavior } : traversalImpact ? { attackOutcome: traversalImpact.reason } : hit.code === CLEARTEXT_PASSWORD_RULE.code && plaintextHttp
+              ? { ...evidencePayload.maskedRequestJson, plaintextHttp }
+              : evidencePayload.maskedRequestJson,
+            maskedResponseSnippet: scoped || hit.behavior ? null : evidencePayload.maskedResponseSnippet,
+            ...(traversalImpact ? { attackImpact: traversalImpact.reason } : {}),
+          },
+        });
+        if (!scoped && !hit.behavior && event.ephemeralRaw && hasRawPayloadContent(event.ephemeralRaw)) {
+          ephemeralVault.put(createdEvidence.id, event.ephemeralRaw);
+          await store.saveEncryptedRawEvidence?.(createdEvidence.id, event.ephemeralRaw);
+        }
+        result.evidencesCreated += 1;
+
+        await pruneFactEvidences(db, fact.id, scoped);
+
+        // 6. Graph edges: endpoint -> HAS_FACT -> fact -> REFERENCES -> rule
+        await upsertGraphEdge(db, "endpoint", endpoint.id, "HAS_FACT", "fact", fact.id, occurredAt, {
+          ruleCode: rule.code,
+          severity: fact.severity ?? hit.severityOverride ?? rule.severity,
+        });
+        await upsertGraphEdge(db, "fact", fact.id, "REFERENCES", "rule", rule.id, occurredAt, {
+          ruleCode: rule.code,
+        });
+        result.edgesUpserted += 2;
+      };
+      if (hit.code === TRAVERSAL_RULE && !options.db) {
+        await prisma.$transaction(async (tx) => {
+          const lockKey = `traversal:${endpoint.id}`;
+          await tx.$queryRaw`SELECT 1::int FROM pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+          await persist(tx, true);
+        });
+      } else {
+        await persist(db, hit.code === TRAVERSAL_RULE);
       }
-
-      const fact = upserted.fact;
-      result.factsTriggered += 1;
-      if (upserted.created) {
-        result.factsCreated += 1;
-      }
-      if (upserted.reopened) {
-        result.factsReopened += 1;
-      }
-
-      // 5. Write FactEvidence (defense-in-depth sanitized) and retain recent 20 + peak
-      const matchedDataTypes = Array.from(
-        new Set([
-          ...hit.matchedFindings.map((f) => f.dataType),
-          ...(hit.matchedSignals ?? []).map((s) => s.signalType),
-        ])
-      );
-      const matchedPaths = Array.from(
-        new Set([
-          ...hit.matchedFindings.map((f) => f.jsonPath),
-          ...(hit.matchedSignals ?? []).map((s) => s.location),
-        ])
-      );
-
-      const createdEvidence = await db.factEvidence.create({
-        data: {
-          factId: fact.id,
-          occurredAt: safeOccurredAt,
-          agentId,
-          sourceIp: event.sourceIp ? sanitizeText(event.sourceIp) : null,
-          actorHash: event.actorHash ? sanitizeText(event.actorHash) : null,
-          httpStatus: event.statusCode,
-          authType: eventAuthType,
-          matchedDataTypes,
-          matchedPaths,
-          matchedCount: hit.affectedRecords,
-          maskedRequestJson: hit.code === CLEARTEXT_PASSWORD_RULE.code && plaintextHttp
-            ? { ...evidencePayload.maskedRequestJson, plaintextHttp }
-            : evidencePayload.maskedRequestJson,
-          maskedResponseSnippet: evidencePayload.maskedResponseSnippet,
-        },
-      });
-      if (event.ephemeralRaw && hasRawPayloadContent(event.ephemeralRaw)) {
-        ephemeralVault.put(createdEvidence.id, event.ephemeralRaw);
-        await store.saveEncryptedRawEvidence?.(createdEvidence.id, event.ephemeralRaw);
-      }
-      result.evidencesCreated += 1;
-
-      await pruneFactEvidences(db, fact.id);
-
-      // 6. Graph edges: endpoint -> HAS_FACT -> fact -> REFERENCES -> rule
-      await upsertGraphEdge(db, "endpoint", endpoint.id, "HAS_FACT", "fact", fact.id, safeOccurredAt, {
-        ruleCode: rule.code,
-        severity: fact.severity ?? hit.severityOverride ?? rule.severity,
-      });
-      await upsertGraphEdge(db, "fact", fact.id, "REFERENCES", "rule", rule.id, safeOccurredAt, {
-        ruleCode: rule.code,
-      });
-      result.edgesUpserted += 2;
     }
   }
 

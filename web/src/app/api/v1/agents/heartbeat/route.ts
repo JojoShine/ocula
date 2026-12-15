@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
+import { logCollection, logSourceResult, supportsLogSources } from "@/lib/agent-log-sources";
+import { recordHost } from "@/lib/host-history";
+import { stampHost } from "@/lib/host-metrics";
 import { AgentModeSchema } from "@/lib/protocol";
 import { jsonError, parseJsonBody, requireAgentAuth } from "@/lib/api-auth";
 
@@ -10,6 +13,7 @@ const HeartbeatBodySchema = z.object({
   mode: AgentModeSchema.optional(),
   statsJson: z.record(z.unknown()).optional(),
   stats: z.record(z.unknown()).optional(),
+  logSourceResult: logSourceResult.optional(),
 });
 
 export async function POST(req: Request) {
@@ -40,21 +44,61 @@ export async function POST(req: Request) {
     return jsonError("Invalid heartbeat payload", 400, parsed.error.flatten());
   }
 
-  const nextStats = parsed.data.statsJson ?? parsed.data.stats;
+  if (parsed.data.mode && (parsed.data.mode === "logs") !== (auth.agent.mode === "logs")) {
+    return jsonError("Agent token does not match logs mode", 403);
+  }
+  const at = new Date();
+  const nextStats = stampHost(parsed.data.statsJson ?? parsed.data.stats, +at);
 
-  await prisma.agentNode.update({
+  const update = {
     where: { id: auth.agent.id },
     data: {
-      lastHeartbeatAt: new Date(),
-      ...(parsed.data.version !== undefined
-        ? { version: parsed.data.version }
-        : {}),
+      lastHeartbeatAt: at,
+      ...(parsed.data.version !== undefined ? { version: parsed.data.version } : {}),
       ...(parsed.data.mode !== undefined ? { mode: parsed.data.mode } : {}),
-      ...(nextStats !== undefined
-        ? { statsJson: nextStats as Prisma.InputJsonValue }
-        : {}),
+      ...(nextStats !== undefined ? { statsJson: nextStats as Prisma.InputJsonValue } : {}),
     },
-  });
+  };
+  if (nextStats?.host) {
+    await prisma.$transaction(async tx => {
+      await tx.agentNode.update(update);
+      await recordHost(tx, {agentId:auth.agent.id}, at, nextStats.host);
+    });
+  } else {
+    await prisma.agentNode.update(update);
+  }
 
-  return NextResponse.json({ ok: true });
+  const result = parsed.data.logSourceResult;
+  const config = logCollection.safeParse(auth.agent.logCollection);
+  const desired = auth.agent.mode === "logs"
+    ? { logCollection: config.success ? config.data : null }
+    : {};
+  if (result) {
+    await prisma.agentLogSourceProbe.updateMany({
+      where: {
+        agentId: auth.agent.id,
+        requestId: result.id,
+        action: result.action,
+        expiresAt: { gt: new Date() },
+        result: { equals: Prisma.DbNull },
+      },
+      data: { result },
+    });
+  } else if (supportsLogSources(nextStats)) {
+    const probe = await prisma.agentLogSourceProbe.findUnique({ where: { agentId: auth.agent.id } });
+    if (probe && probe.result === null && probe.expiresAt.getTime() > Date.now()) {
+      const source = logCollection.safeParse(probe.source);
+      return NextResponse.json({
+        ok: true,
+        ...desired,
+        logSourceProbe: {
+          id: probe.requestId, action: probe.action,
+          ...(probe.path ? { path: probe.path } : {}),
+          ...(source.success ? { source: source.data } : {}),
+        },
+      });
+    }
+  }
+
+  return NextResponse.json(result ? { ok: true } : { ok: true, ...desired });
 }

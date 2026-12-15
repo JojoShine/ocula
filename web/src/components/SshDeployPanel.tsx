@@ -9,6 +9,7 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Input, Textarea } from "@/components/ui/Input";
 import { Select, type SelectOption } from "@/components/ui/Select";
 import { TermTooltip } from "@/components/ui/TermTooltip";
@@ -104,6 +105,7 @@ export function SshDeployPanel({
   const [serverUrl, setServerUrl] = useState(defaultServerUrl);
   const [uninstallAgentId, setUninstallAgentId] = useState<string>("");
 
+  const [confirmUninstall, setConfirmUninstall] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [steps, setSteps] = useState<SshDeployStepDTO[]>([]);
   const [resultOk, setResultOk] = useState<boolean | null>(null);
@@ -184,8 +186,7 @@ export function SshDeployPanel({
     }
   }
 
-  async function handleUninstall(e: FormEvent) {
-    e.preventDefault();
+  async function handleUninstall() {
     if (!host.trim()) return;
     setSubmitting(true);
     setSteps([]);
@@ -275,7 +276,10 @@ export function SshDeployPanel({
       </div>
 
       <form
-        onSubmit={panelMode === "deploy" ? handleDeploy : handleUninstall}
+        onSubmit={panelMode === "deploy" ? handleDeploy : e => {
+          e.preventDefault();
+          if (host.trim() && !submitting) setConfirmUninstall(true);
+        }}
         className="min-w-0 space-y-3"
       >
         {panelMode === "deploy" ? (
@@ -544,6 +548,11 @@ export function SshDeployPanel({
           </button>
         </div>
       </form>
+      {confirmUninstall && <ConfirmDialog title="远程卸载探针？" target={host.trim()+":"+(Number(port)||22)+" · "+uninstallMode}
+        description={"将通过 SSH 卸载该模式的采集服务，清理配置与程序文件。" + (uninstallAgentId
+          ? "同时吊销关联探针 "+(agents.find(a=>a.id===uninstallAgentId)?.name ?? uninstallAgentId)+" 的凭据。"
+          : "控制台中的探针凭据会保留。")}
+        confirmLabel="卸载探针" onDismiss={()=>setConfirmUninstall(false)} onConfirm={()=>void handleUninstall()}/>}
 
       {(submitting || steps.length > 0 || resultError) && (
         <div className="mt-4 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-800 dark:bg-slate-950/60">

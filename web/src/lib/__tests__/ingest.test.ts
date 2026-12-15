@@ -370,6 +370,65 @@ describe("ingest.ts", () => {
     windowStore = new SlidingWindowStore();
   });
 
+  const phones = {
+    direction: "response_body", jsonPath: "$.data.items[*].phone_number", dataType: "cn_phone",
+    level: "L3", matchedCount: 3, maskedSample: "138****5678",
+  } as const;
+
+  it("checks the original trace header before discarding an older agent's phone match", async () => {
+    const event = makeEvent({ authType: "none", findings: [{
+      ...phones, direction: "header", jsonPath: "$.header.x-request-id", matchedCount: 1,
+    }] });
+    const withId = (value: string) => ({ ...event, ephemeralRaw: { requestHeaders: { "X-Request-ID": value } } });
+    await ingestEvents([withId("e0c43961-cdef-41ca-b35c-a13812345678")], { db, windowStore });
+    expect(store.sensitiveFields).toHaveLength(0);
+    expect(store.riskFacts).toHaveLength(0);
+    await ingestEvents([event, withId("13812345678")], { db, windowStore });
+    expect(store.sensitiveFields).toMatchObject([{ hitCount: 2 }]);
+  });
+
+  it("keeps reviewed routes in inventory while retaining independent exposure rules", async () => {
+    const admin = makeEvent({ host: "www.counttech.cloud", rawPath: "/api/admins", normalizedPath: "/api/admins", findings: [phones] });
+    const project = makeEvent({ host: "tbtparent.me", rawPath: "/projects/42", normalizedPath: "/projects/{id}" });
+    await ingestEvents([admin, project], { db, windowStore });
+    expect(store.endpoints.map(ep => ep.isShadow)).toEqual([false, false]);
+    expect(store.riskFacts).toHaveLength(0);
+    expect(store.sensitiveFields).toMatchObject([{ dataType: "cn_phone", maxBatchCount: 3 }]);
+    await ingestEvents([{ ...admin, authType: "none" }, { ...admin, findings: [{ ...phones, matchedCount: 20 }], responseDistinctPhoneCount: 20 }], { db, windowStore });
+    expect(store.riskFacts.map(f => store.riskRules.find(r => r.id === f.ruleId)?.code))
+      .toEqual(["UNAUTH_SENSITIVE_PLAINTEXT", "BULK_SENSITIVE_EXPORT"]);
+    store.assets[0].status = "registered";
+    await ingestEvents([{ ...admin, rawPath: "/api/new", normalizedPath: "/api/new" },
+      { ...admin, host: "www.counttech.cloud:6002" }, { ...project, method: "POST" }], { db, windowStore });
+    expect(store.endpoints.slice(2).map(ep => ep.isShadow)).toEqual([true, true, true]);
+  });
+
+  it("lowers only small authenticated phone reads and preserves a higher risk on repeat", async () => {
+    const event = makeEvent({ findings: [phones] });
+    await ingestEvents([event], { db, windowStore });
+    expect(store.riskFacts).toMatchObject([{ severity: "medium", priorityScore: 38, maxAffectedRecords: 3 }]);
+    await ingestEvents([{ ...event, findings: [{ ...phones, matchedCount: 5 }] }, event], { db, windowStore });
+    expect(store.riskFacts).toMatchObject([{ severity: "high", maxAffectedRecords: 5 }]);
+  });
+
+  it("honors a locally enforced high shadow severity for small reads", async () => {
+    await ingestEvents([makeEvent()], { db, windowStore });
+    const rule = store.riskRules.find(r => r.code === "SHADOW_API_SENSITIVE_FLOW")!;
+    rule.localOverrideJson = { severity: "high" };
+    await ingestEvents([makeEvent({ findings: [phones] })], { db, windowStore });
+    expect(store.riskFacts).toMatchObject([{ severity: "high" }]);
+  });
+
+  it.each([
+    { authType: "none" }, { authType: "cookie" }, { statusCode: 403 }, { method: "POST" },
+    { findings: [{ ...phones, direction: "query" }] },
+    { findings: [phones, { ...phones, dataType: "private_key", level: "L4" }] },
+  ] satisfies Partial<IngestEvent>[])("keeps higher-risk shadow flow at high for %j", async (overrides) => {
+    await ingestEvents([makeEvent({ findings: [phones], ...overrides })], { db, windowStore });
+    const rule = store.riskRules.find(r => r.code === "SHADOW_API_SENSITIVE_FLOW");
+    expect(store.riskFacts.find(f => f.ruleId === rule?.id)?.severity).toBe("high");
+  });
+
   it("uses domain or non-loopback IP as the asset and keeps explicit ports on interfaces", async () => {
     const hosts = [
       " Example.COM. ", "example.com:6002", "example.com:6002", "example.com:3001",
@@ -505,6 +564,58 @@ describe("ingest.ts", () => {
     ]);
   });
 
+  it("keeps the reviewed PUT password policy out of risk facts and still reports separate secrets", async () => {
+    const path = "/api/system/system-config";
+    const policy = {
+      direction: "response_body", jsonPath: "$.data.password_policy", dataType: "password",
+      level: "L4", matchedCount: 1, maskedSample: "[REDACTED_PASSWORD]",
+    } as const;
+    const event = makeEvent({
+      host: "tbtparent.me", method: "PUT", rawPath: path, normalizedPath: path, authType: "bearer",
+      findings: [policy], maskedResponseSnippet: '{"data":{"password_policy":"[REDACTED_PASSWORD]"}}',
+      ephemeralRaw: { responseBody: '{"data":{"password_policy":"standard"}}' },
+    });
+    const result = await ingestEvents([event], { db, windowStore });
+    expect(result.factsTriggered).toBe(0);
+    expect(store.sensitiveFields).toHaveLength(0);
+
+    await ingestEvents([{ ...event, findings: [policy, { ...policy, jsonPath: "$.data.client_secret", dataType: "secret_key" }] }], { db, windowStore });
+    const leakRule = store.riskRules.find(rule => rule.code === "SECRET_KEY_RESPONSE_LEAK");
+    expect(store.riskFacts).toContainEqual(expect.objectContaining({ ruleId: leakRule?.id, occurrenceCount: 1 }));
+    expect(store.factEvidences.every(row => !(row.matchedPaths as string[]).includes(policy.jsonPath))).toBe(true);
+
+    await ingestEvents([{ ...event, ephemeralRaw: { responseBody: '{"data":{"password_policy":"unexpected"}}' } }], { db, windowStore });
+    expect(store.riskFacts).toContainEqual(expect.objectContaining({ ruleId: leakRule?.id, occurrenceCount: 2 }));
+  });
+
+  it("counts unique phones across response fields and requires evidence from legacy Agents", async () => {
+    const rows = Array.from({ length: 20 }, () => ({ userPhone: "19900000000", visitorPhone: "19900000000" }));
+    const responseBody = JSON.stringify({ records: rows });
+    const event = makeEvent({
+      authType: "bearer", responseBytes: Buffer.byteLength(responseBody),
+      findings: ["$.records[*].userPhone", "$.records[*].visitorPhone"].map(jsonPath => ({
+        direction: "response_body", jsonPath, dataType: "cn_phone", level: "L3", matchedCount: 20,
+        maskedSample: "199****0000",
+      })),
+    });
+    const options = { db, windowStore };
+    const bulkFacts = () => store.riskFacts.filter(fact => fact.ruleId === store.riskRules.find(rule => rule.code === "BULK_SENSITIVE_EXPORT")?.id);
+    await ingestEvents([
+      { ...event, responseDistinctPhoneCount: 1 },
+      { ...event, ephemeralRaw: { responseBody } },
+      { ...event, ephemeralRaw: { responseSnippet: responseBody.slice(0, 110), truncated: true } },
+      event,
+    ], options);
+    expect(bulkFacts()).toHaveLength(0);
+    await ingestEvents([{ ...event, responseDistinctPhoneCount: 20 }], options);
+    expect(bulkFacts()).toEqual([expect.objectContaining({ occurrenceCount: 1, maxAffectedRecords: 20 })]);
+
+    const secret = { direction: "response_body", dataType: "secret_key", level: "L4", matchedCount: 19,
+      jsonPath: "$.secrets[*]", maskedSample: "[REDACTED]" } as const;
+    await ingestEvents([{ ...event, findings: [...event.findings, secret], responseDistinctPhoneCount: 1 }], options);
+    expect(bulkFacts()).toEqual([expect.objectContaining({ occurrenceCount: 2, maxAffectedRecords: 20 })]);
+  });
+
   it("closes only reviewed response fields on the expected successful route", async () => {
     const token = {
       direction: "response_body", jsonPath: "$.data.token", dataType: "jwt",
@@ -624,6 +735,7 @@ describe("ingest.ts", () => {
         makeEvent({
           occurredAt: new Date(baseMs).toISOString(),
           authType: "none",
+          responseDistinctPhoneCount: 10,
           findings: [
             {
               direction: "response_body",
@@ -1035,4 +1147,34 @@ describe("ingest.ts", () => {
     expect(serializedEvidences).not.toContain(rawAk);
     expect(serializedEvidences).not.toContain(rawPassword);
   });
+});
+
+it("filters an older Agent's mirrored cache-buster matches before creating risk facts", async () => {
+  const { db, store } = createMockDb();
+  const number = "6000000000000000004";
+  const event: IngestEvent = {
+    occurredAt: new Date().toISOString(), host: "fixture.example", method: "POST",
+    rawPath: "/", normalizedPath: "/", statusCode: 404, authType: "none",
+    responseBytes: 0, sourceIp: "", actorHash: "",
+    maskedResponseSnippet: "", requestKeys: [], responseKeys: [],
+    maskedRequest: { queryKeys: ["_cb"], headerKeys: ["origin"], maskedQuery: "", contentType: "" },
+    securitySignals: [],
+    findings: [
+      { direction: "query", jsonPath: "$.query._cb", dataType: "bank_card", level: "L4", matchedCount: 1, maskedSample: "" },
+      { direction: "header", jsonPath: "$.header.origin", dataType: "bank_card", level: "L4", matchedCount: 1, maskedSample: "" },
+    ],
+    ephemeralRaw: { queryString: `_cb=${number}`, requestHeaders: { Origin: `https://fixture.example?_cb=${number}` } },
+  };
+  await ingestEvents([event], { db });
+  expect(store.riskFacts).toEqual([]);
+  expect(store.sensitiveFields).toEqual([]);
+
+  await ingestEvents([{
+    ...event,
+    findings: [{ direction: "query", jsonPath: "$.query.cardNumber", dataType: "bank_card",
+      level: "L4", matchedCount: 1, maskedSample: "" }],
+    ephemeralRaw: undefined,
+  }], { db });
+  expect(store.riskFacts.length).toBeGreaterThan(0);
+  expect(store.sensitiveFields.map(field => field.jsonPath)).toEqual(["$.query.cardNumber"]);
 });

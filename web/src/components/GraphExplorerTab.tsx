@@ -15,6 +15,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { Checkbox } from "@/components/ui/Input";
 import { Select, type SelectOption } from "@/components/ui/Select";
 import { TermTooltip } from "@/components/ui/TermTooltip";
 import {
@@ -326,11 +327,9 @@ export default function GraphExplorerTab({
 
         <div className="inline-flex items-center">
           <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs text-slate-700 select-none hover:border-slate-300 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-slate-600">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={shadowOnly}
               onChange={(e) => setShadowOnly(e.target.checked)}
-              className="h-3.5 w-3.5 rounded accent-cyan-600 focus:outline-none focus:ring-2 focus:ring-cyan-500/30"
             />
             仅看影子
           </label>

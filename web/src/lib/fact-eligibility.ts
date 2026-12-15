@@ -1,13 +1,23 @@
 import type { Prisma } from "@prisma/client";
 import { ACTIVE_FACT_STATUSES } from "./governance";
+import { TRAVERSAL_RULE } from "./attack-outcome";
 
 export { ACTIVE_FACT_STATUSES };
+
+export const RISK_EVIDENCE_WHERE: Prisma.FactEvidenceWhereInput = {
+  excludedAt: null,
+  OR: [
+    { attackImpact: { not: null } },
+    { fact: { rule: { code: { not: TRAVERSAL_RULE } } } },
+    { fact: { source: { not: "passive_traffic" } } },
+  ],
+};
 
 export const ELIGIBLE_FACT_WHERE: Prisma.RiskFactWhereInput = {
   excludedAt: null,
   status: { not: "false_positive" },
   asset: { inventoryExcluded: false },
-  evidences: { some: {} },
+  evidences: { some: RISK_EVIDENCE_WHERE },
 };
 
 export const ACTIONABLE_FACT_WHERE: Prisma.RiskFactWhereInput = {

@@ -3,10 +3,18 @@ import { appPath } from "./app-path";
 export type { PaginationMeta } from "./pagination";
 
 export type NavTabId =
+  | "alerts"
   | "overview"
   | "graph"
+  | "businesses"
+  | "topology"
   | "assets"
   | "facts"
+  | "behavior"
+  | "monitors"
+  | "devices"
+  | "network"
+  | "attack-events"
   | "scans"
   | "collectors";
 
@@ -241,6 +249,7 @@ export interface AssetSensitiveFieldDTO {
 }
 
 export interface AssetEndpointDTO {
+  resourceKind: import("./endpoint-kind").ResourceKind;
   id: string;
   assetId: string;
   method: string;
@@ -278,6 +287,7 @@ export interface AssetItemDTO {
   shadowEndpointsCount: number;
   activeRiskFactsCount: number;
   endpoints: AssetEndpointDTO[];
+  otherResources: AssetEndpointDTO[];
 }
 
 export interface AssetsListResponse {
@@ -438,6 +448,8 @@ export interface AgentNodeDTO {
   status: string;
   lastHeartbeatAt: string | null;
   statsJson: Record<string, unknown> | null;
+  hostFresh?: boolean;
+  logCollection?: { path: string } | null;
   createdAt: string;
   online: boolean;
 }

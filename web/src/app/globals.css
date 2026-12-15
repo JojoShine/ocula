@@ -48,3 +48,18 @@
     scrollbar-color: var(--scrollbar-thumb) transparent;
   }
 }
+
+/* Side panels can be narrow even on desktop. */
+.ocula-pages { container: pages / inline-size; }
+.ocula-page-position { display: none; }
+@container pages (max-width: 26rem) {
+  .ocula-page-numbers { display: none; }
+  .ocula-page-position { display: inline; }
+}
+
+.business-topology { container: topology / inline-size; }
+.topology-list { display: none; }
+@container topology (max-width: 720px) {
+  .topology-graph, .topology-selection { display: none; }
+  .topology-list { display: block; }
+}

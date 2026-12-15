@@ -20,7 +20,7 @@ export type AuthType = z.infer<typeof AuthTypeSchema>;
 export const SensitivityLevelSchema = z.enum(["L1", "L2", "L3", "L4"]);
 export type SensitivityLevel = z.infer<typeof SensitivityLevelSchema>;
 
-export const AgentModeSchema = z.enum(["sniff", "proxy", "mirror", "replay"]);
+export const AgentModeSchema = z.enum(["sniff", "proxy", "mirror", "replay", "logs"]);
 export type AgentMode = z.infer<typeof AgentModeSchema>;
 
 export const IngestFindingSchema = z.object({
@@ -108,10 +108,21 @@ export const IngestEventSchema = z.object({
   authType: AuthTypeSchema,
   sourceIp: z.string().trim().max(64).default(""),
   actorHash: z.string().trim().max(128).default(""),
+  responseContentType: z.string().max(128).optional(),
   responseBytes: z.number().int().min(0).default(0),
+  trafficFingerprint: z.string().regex(/^[a-f0-9]{32}$/).optional(),
+  responseValueHashes: z.array(z.string().regex(/^[a-f0-9]{32}$/)).max(256).optional(),
+  responseValuesIncomplete: z.boolean().optional(),
+  responseDistinctPhoneCount: z.number().int().nonnegative().optional(),
   idTokenSample: z.string().trim().max(128).nullable().optional(),
   findings: z.array(IngestFindingSchema).max(500).default([]),
   securitySignals: z.array(SecuritySignalSchema).max(50).optional().default([]),
+  attackRequestId: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/).optional(),
+  traversalResponse: z.object({
+    coverage: z.enum(["full", "missing", "truncated"]),
+    fileDisclosed: z.boolean(),
+  }).optional(),
+  traversalAudit: z.array(z.enum(["gateway_denied", "unauthorized_read"])).max(2).optional(),
   maskedRequest: MaskedRequestSchema.default({
     queryKeys: [],
     headerKeys: [],
@@ -129,9 +140,15 @@ export const IngestEventSchema = z.object({
 });
 export type IngestEvent = z.infer<typeof IngestEventSchema>;
 
+export const LogBatchSchema = z.object({
+  streamId: z.string().regex(/^[0-9a-f]{32}$/),
+  sequence: z.number().int().min(1).max(2_147_483_647),
+}).strict();
+
 export const IngestBatchRequestSchema = z.object({
   agentVersion: z.string().trim().max(64).optional(),
   mode: AgentModeSchema.optional(),
+  logBatch: LogBatchSchema.optional(),
   events: z.array(IngestEventSchema).min(1).max(500),
 });
 export type IngestBatchRequest = z.infer<typeof IngestBatchRequestSchema>;

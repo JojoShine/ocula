@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Download, ExternalLink, FileText, Loader2, Play, RefreshCw, ShieldCheck, Square, Terminal } from "lucide-react";
 import { ScanScheduleCard } from "@/components/ScanScheduleCard";
+import { Checkbox } from "@/components/ui/Input";
 import { Pagination } from "@/components/ui/Pagination";
 import { TermTooltip } from "@/components/ui/TermTooltip";
 import { appPath } from "@/lib/app-path";
@@ -193,7 +194,7 @@ export function ActiveScanTab({ onNavigateTab, onScanCompleted }: ActiveScanTabP
                 const checked = selectedAssets.includes(asset.id);
                 return (
                   <label key={asset.id} className={`flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-2 text-xs transition-colors ${checked ? "border-cyan-300 bg-cyan-50/70 dark:border-cyan-800 dark:bg-cyan-950/40" : "border-slate-200 bg-slate-50/60 dark:border-slate-800 dark:bg-slate-950/40"}`}>
-                    <input type="checkbox" checked={checked} onChange={() => setSelectedAssets((p) => (p.includes(asset.id) ? p.filter((x) => x !== asset.id) : [...p, asset.id]))} className="h-3.5 w-3.5 accent-cyan-600" />
+                    <Checkbox checked={checked} onChange={() => setSelectedAssets((p) => (p.includes(asset.id) ? p.filter((x) => x !== asset.id) : [...p, asset.id]))} />
                     <div className="min-w-0 flex-1"><div className="truncate font-mono font-medium text-slate-900 dark:text-slate-100">{asset.host}</div><div className="truncate text-[11px] text-slate-500 dark:text-slate-400">{asset.serviceName || asset.scanTargetUrl || "默认目标"}</div></div>
                   </label>
                 );
@@ -265,18 +266,17 @@ export function ActiveScanTab({ onNavigateTab, onScanCompleted }: ActiveScanTabP
             })}
           </div>
         )}
-        <Pagination
+        <Pagination label="自查任务分页"
           page={page}
           pageSize={pageSize}
           total={total}
           totalPages={totalPages}
-          pageSizeOptions={[10, 20, 50]}
           onPageChange={setPage}
           onPageSizeChange={(n) => {
             setPageSize(n);
             setPage(1);
           }}
-          className="mt-3 border-t border-slate-200 pt-3 dark:border-slate-800"
+          className="mt-3"
         />
       </section>
     </div>

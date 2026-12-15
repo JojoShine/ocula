@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useEffect, useId, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Check, ChevronDown } from "lucide-react";
 
 export interface SelectOption<T extends string = string> {
@@ -35,6 +36,7 @@ export function Select<T extends string = string>({
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const menuRef = useRef<HTMLDivElement>(null);
   const listboxId = useId();
 
   const selectedIndex = useMemo(
@@ -43,37 +45,53 @@ export function Select<T extends string = string>({
   );
   const selectedOption = selectedIndex >= 0 ? options[selectedIndex] : undefined;
 
-  useEffect(() => {
+  // The trigger can be inside a scrollable table, drawer or pagination footer.
+  useLayoutEffect(() => {
     if (!open) return;
-
-    const handlePointerDown = (event: MouseEvent | TouchEvent) => {
-      const target = event.target as Node | null;
-      if (containerRef.current && target && !containerRef.current.contains(target)) {
+    const menu = menuRef.current;
+    const trigger = triggerRef.current;
+    if (!menu || !trigger) return;
+    const place = () => {
+      const r = trigger.getBoundingClientRect();
+      const w = document.documentElement.clientWidth;
+      const h = window.innerHeight;
+      if (r.bottom <= 0 || r.top >= h || r.right <= 0 || r.left >= w) {
         setOpen(false);
+        return;
       }
+      const width = Math.min(w - 16, Math.max(160, r.width));
+      const above = r.top - 14, below = h - r.bottom - 14;
+      const flip = below < Math.min(256, menu.scrollHeight + 2) && above > below;
+      Object.assign(menu.style, {
+        width: width + "px",
+        left: Math.max(8, Math.min(r.left, w - width - 8)) + "px",
+        maxHeight: Math.max(0, Math.min(256, flip ? above : below)) + "px",
+        top: flip ? "auto" : r.bottom + 6 + "px",
+        bottom: flip ? h - r.top + 6 + "px" : "auto",
+      });
     };
-
-    const handleWindowKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setOpen(false);
-        triggerRef.current?.focus();
-      }
+    place();
+    const outside = (event: Event) => {
+      const target = event.target as Node;
+      if (!containerRef.current?.contains(target) && !menu.contains(target)) setOpen(false);
     };
-
-    document.addEventListener("mousedown", handlePointerDown);
-    document.addEventListener("touchstart", handlePointerDown);
-    window.addEventListener("keydown", handleWindowKeyDown);
+    const scroll = (event: Event) => {
+      if (!menu.contains(event.target as Node)) place();
+    };
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("scroll", scroll, true);
+    window.addEventListener("resize", place);
     return () => {
-      document.removeEventListener("mousedown", handlePointerDown);
-      document.removeEventListener("touchstart", handlePointerDown);
-      window.removeEventListener("keydown", handleWindowKeyDown);
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("focusin", outside);
+      document.removeEventListener("scroll", scroll, true);
+      window.removeEventListener("resize", place);
     };
-  }, [open]);
+  }, [open, options.length]);
 
   useEffect(() => {
-    if (!open || activeIndex < 0) return;
-    optionRefs.current[activeIndex]?.scrollIntoView({ block: "nearest" });
+    if (open && activeIndex >= 0) optionRefs.current[activeIndex]?.scrollIntoView({block:"nearest"});
   }, [open, activeIndex]);
 
   const openMenu = (initialIndex?: number) => {
@@ -143,6 +161,7 @@ export function Select<T extends string = string>({
         break;
       }
       case "Escape": {
+        event.stopPropagation();
         event.preventDefault();
         setOpen(false);
         break;
@@ -172,9 +191,10 @@ export function Select<T extends string = string>({
         role="combobox"
         aria-expanded={open}
         aria-haspopup="listbox"
-        aria-controls={listboxId}
+        aria-controls={open ? listboxId : undefined}
+        aria-activedescendant={open && activeIndex >= 0 ? listboxId + "-" + activeIndex : undefined}
         aria-label={ariaLabel}
-        disabled={disabled}
+        disabled={disabled || !options.length}
         onClick={() => {
           if (open) setOpen(false);
           else openMenu();
@@ -202,12 +222,13 @@ export function Select<T extends string = string>({
         />
       </button>
 
-      {open && (
+      {open && createPortal(
         <div
+          ref={menuRef}
           id={listboxId}
           role="listbox"
           aria-label={ariaLabel}
-          className="absolute left-0 right-0 z-50 mt-1.5 max-h-64 min-w-[160px] overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-xl shadow-slate-900/10 ring-1 ring-slate-950/5 dark:border-slate-700/80 dark:bg-slate-900 dark:shadow-black/50 dark:ring-white/5"
+          className="fixed z-[200] overflow-y-auto overscroll-contain rounded-xl border border-slate-200 bg-white p-1 shadow-xl shadow-slate-900/10 ring-1 ring-slate-950/5 dark:border-slate-700/80 dark:bg-slate-900 dark:shadow-black/50 dark:ring-white/5"
         >
           {options.map((option, index) => {
             const isSelected = option.value === value;
@@ -220,6 +241,9 @@ export function Select<T extends string = string>({
                 }}
                 type="button"
                 role="option"
+                id={listboxId + "-" + index}
+                tabIndex={-1}
+                title={option.label}
                 aria-selected={isSelected}
                 onMouseEnter={() => setActiveIndex(index)}
                 onMouseDown={(e) => e.preventDefault()}
@@ -246,7 +270,8 @@ export function Select<T extends string = string>({
               </button>
             );
           })}
-        </div>
+        </div>,
+        triggerRef.current?.closest("dialog") ?? document.body
       )}
     </div>
   );

@@ -9,7 +9,9 @@ const { mockPrisma, mockIngestEvents } = vi.hoisted(() => ({
       update: vi.fn(),
     },
     riskFact: { count: vi.fn(), findMany: vi.fn(), findUnique: vi.fn() },
-    apiEndpoint: { findMany: vi.fn() },
+    $transaction: vi.fn(),
+    asset: { findUnique: vi.fn(), update: vi.fn(), findUniqueOrThrow: vi.fn() },
+    apiEndpoint: { findMany: vi.fn(), updateMany: vi.fn() },
     factEvidence: { findFirst: vi.fn() },
     evidenceVault: { findUnique: vi.fn(), findMany: vi.fn(), deleteMany: vi.fn() },
     sensitiveField: { findMany: vi.fn() },
@@ -39,6 +41,7 @@ import { POST as ingestHarPost } from "../ingest/har/route";
 import { GET as overviewGet } from "../overview/route";
 import { GET as graphGet } from "../graph/route";
 import { GET as assetsGet } from "../assets/route";
+import { PATCH as patchAsset } from "../assets/[id]/route";
 import { GET as factsGet } from "../facts/route";
 import { GET as factDetailGet } from "../facts/[id]/route";
 import {
@@ -63,6 +66,20 @@ describe("Ocula /api/v1 Route Handlers", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
+  });
+
+  it("keeps unreviewed endpoints shadowed when editing a registered asset", async () => {
+    const session = createSessionToken(getAdminCredentials().username);
+    const asset = { id: "asset_1", status: "registered", endpoints: [{ isShadow: true }] };
+    mockPrisma.asset.findUnique.mockResolvedValue(asset);
+    mockPrisma.asset.update.mockResolvedValue(asset);
+    mockPrisma.$transaction.mockImplementationOnce(run => run(mockPrisma));
+    const response = await patchAsset(new Request("http://localhost/api/v1/assets/asset_1", {
+      method: "PATCH", headers: { cookie: `${SESSION_COOKIE_NAME}=${session}`, "content-type": "application/json" },
+      body: JSON.stringify({ status: "registered", owner: "changed" }),
+    }), { params: Promise.resolve({ id: asset.id }) });
+    expect(response.status).toBe(200);
+    expect(mockPrisma.apiEndpoint.updateMany).not.toHaveBeenCalled();
   });
 
   it("reveals full login credential packets without 403 and supports shredding", async () => {

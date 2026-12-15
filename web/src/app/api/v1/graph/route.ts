@@ -407,6 +407,7 @@ export async function GET(req: Request) {
 
   const endpoints = await prisma.apiEndpoint.findMany({
     where: {
+      resourceKind: "api",
       asset: { inventoryExcluded: false },
       ...(assetId ? { assetId } : {}),
       ...(shadowOnly ? { isShadow: true } : {}),

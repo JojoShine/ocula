@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { ELIGIBLE_FACT_WHERE } from "@/lib/fact-eligibility";
+import { RISK_EVIDENCE_WHERE, ELIGIBLE_FACT_WHERE } from "@/lib/fact-eligibility";
 import {
   revealPersistentRawEvidence,
   shredPersistentRawEvidence,
@@ -79,6 +79,7 @@ export async function POST(
     where: {
       id: evidenceId,
       factId,
+      ...RISK_EVIDENCE_WHERE,
       fact: ELIGIBLE_FACT_WHERE,
     },
     select: {

@@ -2,7 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
 import { Check, Copy, Terminal } from "lucide-react";
+import { DataTable } from "@/components/ui/DataTable";
+import { ConfirmButton } from "@/components/ui/ConfirmDialog";
 import { AgentPackagesCard } from "@/components/AgentPackagesCard";
+import { LogSourcesPanel } from "@/components/LogSourcesPanel";
 import { SshDeployPanel } from "@/components/SshDeployPanel";
 import { RulesWhitelistsPanel } from "@/components/RulesWhitelistsPanel";
 import { Input } from "@/components/ui/Input";
@@ -19,7 +22,7 @@ export interface CollectorsTabProps {
   onDataImported?: () => void;
 }
 
-type SubTab = "agents" | "har" | "rules";
+type SubTab = "agents" | "log-sources" | "har" | "rules";
 
 interface HarImportResult { ok: boolean; parsedEvents: number; summary?: Record<string, unknown>; }
 
@@ -30,13 +33,14 @@ const SUMMARY_LABELS: Record<string, string> = {
 };
 const CARD_CLS = "min-w-0 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900";
 
-type ManualAgentMode = "sniff" | "proxy" | "mirror" | "replay";
+type ManualAgentMode = "sniff" | "proxy" | "mirror" | "replay" | "logs";
 
 const AGENT_MODE_OPTIONS: SelectOption<ManualAgentMode>[] = [
   { value: "sniff", label: "sniff（零侵入旁路抓包 · 推荐）" },
   { value: "proxy", label: "proxy（代理）" },
   { value: "mirror", label: "mirror（镜像）" },
   { value: "replay", label: "replay（回放）" },
+  { value: "logs", label: "logs（只读访问日志）" },
 ];
 
 export function CollectorsTab({ onDataImported }: CollectorsTabProps) {
@@ -71,7 +75,7 @@ export function CollectorsTab({ onDataImported }: CollectorsTabProps) {
   }, []);
 
   useEffect(() => {
-    if (subTab === "agents") void loadAgents();
+    if (subTab === "agents" || subTab === "log-sources") void loadAgents();
   }, [subTab, loadAgents]);
 
   async function handleCreateAgent(e: FormEvent) {
@@ -146,7 +150,7 @@ export function CollectorsTab({ onDataImported }: CollectorsTabProps) {
   return (
     <div className="w-full min-w-0 space-y-4">
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
-        {([["agents", "采集 Agent"], ["har", "HAR 离线导入"], ["rules", "规则库与白名单"]] as const).map(([id, label]) => (
+        {([["agents", "采集 Agent"], ["log-sources", "日志源"], ["har", "HAR 离线导入"], ["rules", "规则库与白名单"]] as const).map(([id, label]) => (
           <button key={id} type="button" onClick={() => { setSubTab(id); setError(null); }}
             className={`rounded-lg px-3.5 py-1.5 text-sm font-medium transition ${subTab === id ? "bg-cyan-600 text-white shadow-sm hover:bg-cyan-500 active:bg-cyan-700 dark:bg-cyan-600 dark:text-white dark:hover:bg-cyan-500" : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"}`}>
             {label}
@@ -276,7 +280,7 @@ export function CollectorsTab({ onDataImported }: CollectorsTabProps) {
                         查看手动前台运行命令
                       </summary>
                       <pre className="mt-1.5 overflow-x-auto rounded-lg bg-slate-900 p-2.5 text-xs text-slate-100">
-{`ocula-agent --mode sniff --server ${serverUrl} --token ${createdToken} --iface ${manualIface.trim() || "lo"} --ports ${manualPorts.trim() || "auto"}
+{createdMode === "logs" ? `ocula-agent --mode logs --server ${serverUrl} --token ${createdToken}` : `ocula-agent --mode sniff --server ${serverUrl} --token ${createdToken} --iface ${manualIface.trim() || "lo"} --ports ${manualPorts.trim() || "auto"}
 ocula-agent --mode proxy --server ${serverUrl} --token ${createdToken} --listen :18080 --target http://127.0.0.1:8080`}
                       </pre>
                     </details>
@@ -289,69 +293,63 @@ ocula-agent --mode proxy --server ${serverUrl} --token ${createdToken} --listen 
           <AgentPackagesCard serverUrl={serverUrl} token={createdToken ?? undefined} />
 
           <div className={CARD_CLS}>
-            <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b border-slate-200 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                <tr>
-                  <th className="py-2 pr-3">名称</th><th className="py-2 pr-3">前缀</th><th className="py-2 pr-3"><span className="inline-flex items-center">模式<TermTooltip termKey="agent_modes" /></span></th>
-                  <th className="py-2 pr-3">在线 / 心跳时间</th><th className="py-2 pr-3">状态</th><th className="py-2 text-right">操作</th>
+            <DataTable label="采集探针" header={<>
+              <th>名称</th><th>前缀</th><th><span className="inline-flex items-center">模式<TermTooltip termKey="agent_modes" /></span></th>
+              <th>在线 / 心跳时间</th><th>状态</th><th className="text-right">操作</th>
+            </>}>
+              {agents.length === 0 ? (
+                <tr><td colSpan={6} className="text-center text-slate-500 dark:text-slate-400">{loading ? "加载中..." : "暂无采集 Agent"}</td></tr>
+              ) : pagedAgents.map((a) => (
+                <tr key={a.id}>
+                  <td className="font-medium">{a.name}</td>
+                  <td className="font-mono text-xs">{a.tokenPrefix}</td>
+                  <td className="text-xs uppercase">{a.mode}</td>
+                  <td className="text-xs">
+                    <span className={`mr-1.5 inline-block h-2 w-2 rounded-full ${a.online ? "bg-emerald-500" : "bg-slate-400"}`} />
+                    {a.online ? "在线" : "离线"} · {formatRelativeTime(a.lastHeartbeatAt)}
+                  </td>
+                  <td className="text-xs">
+                    <span className={`rounded-full px-2 py-0.5 font-medium ${a.status === "active" ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300" : "bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400"}`}>
+                      {a.status === "active" ? "有效" : "已吊销"}
+                    </span>
+                  </td>
+                  <td className="text-right">
+                    {a.status === "active" && (
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setUninstallTargetId(a.id)}
+                          className="rounded-md border border-slate-300 px-2.5 py-1 text-xs text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                        >
+                          SSH 卸载
+                        </button>
+                        <ConfirmButton compact title="吊销探针凭据？" target={a.name+" · "+a.tokenPrefix}
+                          description="吊销后，探针将无法继续使用该凭据上报心跳和采集数据。目标机上的服务会保留。"
+                          confirmLabel="吊销凭据" onConfirm={()=>void handleRevokeAgent(a.id)}>吊销</ConfirmButton>
+                      </div>
+                    )}
+                  </td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {agents.length === 0 ? (
-                  <tr><td colSpan={6} className="py-6 text-center text-slate-500 dark:text-slate-400">{loading ? "加载中..." : "暂无采集 Agent"}</td></tr>
-                ) : pagedAgents.map((a) => (
-                  <tr key={a.id} className="text-slate-800 dark:text-slate-200">
-                    <td className="py-2.5 pr-3 font-medium">{a.name}</td>
-                    <td className="py-2.5 pr-3 font-mono text-xs">{a.tokenPrefix}</td>
-                    <td className="py-2.5 pr-3 text-xs uppercase">{a.mode}</td>
-                    <td className="py-2.5 pr-3 text-xs">
-                      <span className={`mr-1.5 inline-block h-2 w-2 rounded-full ${a.online ? "bg-emerald-500" : "bg-slate-400"}`} />
-                      {a.online ? "在线" : "离线"} · {formatRelativeTime(a.lastHeartbeatAt)}
-                    </td>
-                    <td className="py-2.5 pr-3 text-xs">
-                      <span className={`rounded-full px-2 py-0.5 font-medium ${a.status === "active" ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300" : "bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400"}`}>
-                        {a.status === "active" ? "有效" : "已吊销"}
-                      </span>
-                    </td>
-                    <td className="py-2.5 text-right">
-                      {a.status === "active" && (
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setUninstallTargetId(a.id)}
-                            className="rounded-md border border-slate-300 px-2.5 py-1 text-xs text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                          >
-                            SSH 卸载
-                          </button>
-                          <button type="button" onClick={() => handleRevokeAgent(a.id)} className="rounded-md border border-rose-300 px-2.5 py-1 text-xs text-rose-700 hover:bg-rose-50 dark:border-rose-800 dark:text-rose-300 dark:hover:bg-rose-950/50">
-                            吊销
-                          </button>
-                        </div>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            </div>
-            <Pagination
+              ))}
+            </DataTable>
+            <Pagination label="采集探针分页"
               compact
               page={safeAgentPage}
               pageSize={agentPageSize}
               total={agents.length}
               totalPages={agentTotalPages}
-              pageSizeOptions={[10, 20, 50]}
               onPageChange={setAgentPage}
               onPageSizeChange={(n) => {
                 setAgentPageSize(n);
                 setAgentPage(1);
               }}
-              className="mt-3 border-t border-slate-200 pt-3 dark:border-slate-800"
+              className="mt-3"
             />
           </div>
         </div>
       )}
+
+      {subTab === "log-sources" && <LogSourcesPanel agents={agents} loading={loading} onRefresh={loadAgents} />}
 
       {subTab === "har" && (
         <div className="space-y-4">

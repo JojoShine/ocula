@@ -39,7 +39,7 @@ RUN npx prisma generate && pnpm build
 # ==============================================================================
 FROM node:22-alpine AS runner
 
-RUN apk add --no-cache openssl ca-certificates curl && \
+RUN apk add --no-cache openssl ca-certificates curl iputils-ping && \
     corepack enable && corepack prepare pnpm@8.9.2 --activate
 
 WORKDIR /app/web

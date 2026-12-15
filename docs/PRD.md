@@ -41,7 +41,7 @@ Agent 通过 Bearer Token（`ocula_agt_*`）鉴权，仅存储其 SHA-256 哈希
 | `BULK_SENSITIVE_EXPORT` | 大批量敏感数据明文导出 | high | API3:2023 | 单次响应命中的敏感记录数 ≥ 20 条 |
 | `QUERY_SENSITIVE_LEAK` | URL Query 明文传输敏感信息 | high | API3:2023 | 请求 Query 参数包含敏感 PII 或凭据/令牌 |
 | `SECRET_KEY_RESPONSE_LEAK` | 响应泄露密钥/私钥/密码 | critical | API3:2023 | 响应体包含 AK/SK、PEM 私钥、JWT 或密码字段明文 |
-| `SHADOW_API_SENSITIVE_FLOW` | 影子接口携带高敏数据流转 | high | API9:2023 | `isShadow = true` 且涉及 L3/L4 敏感数据流转 |
+| `SHADOW_API_SENSITIVE_FLOW` | 影子接口携带高敏数据流转 | high / medium | API9:2023 | 未纳管接口涉及 L3/L4 数据流转。携带 Bearer、Basic 或 API Key 的 GET 请求返回 2xx，高敏命中仅限响应中的 1–4 条手机号且无其他安全信号时，默认降为中危。已纳管接口仍记录敏感字段并执行其他规则。 |
 | `EXCESSIVE_PII_EXPOSURE` | 接口过度暴露多类高敏字段 | medium | API3:2023 | 单接口同时暴露 ≥ 3 类 L3/L4 高敏数据类型 |
 | `IDOR_TRAVERSAL_BURST` | 疑似 IDOR 高频遍历攻击 | high | API1:2023 | 60 秒内同一主体对含 `{id}`/`{uuid}` 的敏感接口遍历 ≥ 30 个不同 ID 样本 |
 | `AUTOMATED_REDTEAM_BURST` | 自动化红队扫描与爆破行为 | medium | API4:2023 | 短时间内对大量 404/401 路径高频探测或集中凭证试探（含 ARTEX 类工具，`inTheWild: true`） |

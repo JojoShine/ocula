@@ -1,0 +1,169 @@
+import { Prisma } from "@prisma/client";
+import { z } from "zod";
+import { jsonError, parseJsonBody, requireAdminSession, writeAuditLog } from "@/lib/api-auth";
+import { assignEndpoint, businessRule, type ApiGroup, type Business, type BusinessRule, type Inventory, type Resource } from "@/lib/business";
+import { ACTIONABLE_FACT_WHERE } from "@/lib/fact-eligibility";
+import { freshHost } from "@/lib/host-metrics";
+import { allowedHosts } from "@/lib/service-check";
+import { parseEntry } from "@/lib/business-setup";
+import { kinds, monitorInput } from "@/lib/availability";
+import { parsePaginationParams } from "@/lib/pagination";
+import prisma from "@/lib/prisma";
+
+const ids = {select:{id:true}};
+const activeAlerts = {select:{alerts:{where:{resolvedAt:null}}}};
+async function inventory(now:number):Promise<Resource[]> {
+  const [agents,devices,monitors,counts] = await Promise.all([
+    prisma.agentNode.findMany({where:{status:"active"},select:{id:true,name:true,statsJson:true,_count:activeAlerts}}),
+    prisma.sshDevice.findMany({select:{id:true,name:true,host:true,paused:true,sampledAt:true,lastError:true,_count:activeAlerts}}),
+    prisma.serviceMonitor.findMany({select:{id:true,name:true,kind:true,host:true,port:true,path:true,paused:true,_count:activeAlerts,
+      checks:{orderBy:{at:"desc"},take:1,select:{at:true,ok:true}}}}),
+    prisma.$queryRaw<{id:string;total:number;success:number}[]>`
+      SELECT "monitorId" id, count(*)::int total, count(*) FILTER(WHERE ok)::int success
+      FROM "ServiceCheck" WHERE "at">=${new Date(now-86400000)} GROUP BY "monitorId"`,
+  ]);
+  const resources:Resource[] = [];
+  for (const a of agents) {
+    const info = a.statsJson as Record<string,unknown>|null;
+    if (!info?.host) continue;
+    resources.push({key:"agent:"+a.id,type:"探针",name:a.name,host:a.name.trim().toLowerCase(),alerts:a._count.alerts,
+      state:freshHost(info.hostReceivedAt,now)?"正常":"采样过期"});
+  }
+  for (const d of devices) resources.push({key:"ssh:"+d.id,name:d.name+" · "+d.host,type:"SSH",host:d.host.toLowerCase(),paused:d.paused,
+    alerts:d.paused&&!d.lastError?0:d._count.alerts,
+    state:d.lastError?"采集失败":d.paused?"已暂停":freshHost(+d.sampledAt,now)?"正常":"采样过期"});
+  for (const m of monitors) {
+    const last = m.checks[0];
+    const stats = counts.find(c=>c.id===m.id);
+    resources.push({key:"monitor:"+m.id,name:m.name+" · "+m.host+(m.port?":"+m.port:"")+m.path,
+      label:m.name,host:m.host,port:m.port,path:m.path,paused:m.paused,
+      type:kinds[m.kind as keyof typeof kinds],alerts:m.paused?0:m._count.alerts,
+      state:m.paused?"已暂停":!last?"待采样":now- +last.at>120000?"采样过期":last.ok?"正常":"异常",
+      total:stats?.total??0,success:stats?.success??0});
+  }
+  return resources;
+}
+
+export async function GET(req:Request) {
+  const auth = requireAdminSession(req);
+  if (!auth.ok) return auth.response;
+  const params = new URL(req.url).searchParams;
+  const {page,pageSize} = parsePaginationParams(params,{defaultPageSize:10,maxPageSize:50});
+  const scope = params.get("scope");
+  const search = (params.get("q")??"").trim().toLowerCase().slice(0,200);
+  const [groups,resources,endpoints,risks] = await Promise.all([
+    prisma.businessSystem.findMany({orderBy:{name:"asc"},include:{agents:ids,devices:ids,monitors:ids}}),
+    inventory(Date.now()),
+    prisma.$queryRaw<{id:string;host:string;method:string;normalizedPath:string;observedPort:number;businessId:string|null;hitCount:number}[]>`
+      SELECT e.id,a.host,e.method,e."normalizedPath",e."observedPort",e."businessId",e."hitCount"
+      FROM "ApiEndpoint" e JOIN "Asset" a ON e."assetId"=a.id WHERE NOT a."inventoryExcluded" AND e."resourceKind"='api'
+      ORDER BY e."lastSeenAt" DESC,e.id`,
+    prisma.riskFact.groupBy({by:["endpointId"],where:ACTIONABLE_FACT_WHERE,_count:{id:true}}),
+  ]);
+  const systems:Business[] = groups.map(({agents,devices,monitors,rules,...g})=>{
+    const keys = [...agents.map(a=>"agent:"+a.id),...devices.map(d=>"ssh:"+d.id),...monitors.map(m=>"monitor:"+m.id)];
+    const linked = resources.filter(r=>keys.includes(r.key));
+    const web = linked.filter(r=>["HTTP","HTTPS"].includes(r.type) && r.state!=="已暂停");
+    const alerts = linked.reduce((n,r)=>n+r.alerts,0);
+    const missing = linked.some(r=>r.state!=="正常") || linked.length<keys.length;
+    const state = alerts || linked.some(r=>["异常","采集失败"].includes(r.state)) ? "资源异常"
+      : missing || !web.length ? "数据不足" : "监控正常";
+    return {...g,rules:rules as BusinessRule[],resources:keys,apis:0,risks:0,state,alerts,
+      total:web.reduce((n,r)=>n+(r.total??0),0),success:web.reduce((n,r)=>n+(r.success??0),0)};
+  });
+  const riskCounts = new Map(risks.map(r=>[r.endpointId,r._count.id]));
+  const byId = new Map(systems.map(g=>[g.id,g]));
+  const matches:Inventory["rows"] = [];
+  const topology = params.get("topology")==="1";
+  const apiGroups = new Map<string,ApiGroup>();
+  let unassigned=0,conflicts=0;
+  for (const e of endpoints) {
+    const {id,reason} = assignEndpoint(e,systems);
+    const target = id && byId.get(id);
+    const count = riskCounts.get(e.id)??0;
+    if (target) {
+      target.apis++;
+      target.risks+=count;
+      if (topology) {
+        const key = [target.id,e.host,e.observedPort].join("|");
+        const group = apiGroups.get(key) ?? {businessId:target.id,host:e.host,port:e.observedPort,count:0,risks:0};
+        group.count++;
+        group.risks+=count;
+        apiGroups.set(key,group);
+      }
+    } else {unassigned++;if(reason==="规则冲突")conflicts++;}
+    if (!scope || !(scope==="all" || scope===id || scope==="unassigned"&&!id || scope==="conflicts"&&reason==="规则冲突")) continue;
+    if (search && !(e.method+" "+e.host+(e.observedPort?":"+e.observedPort:"")+e.normalizedPath).toLowerCase().includes(search)) continue;
+    matches.push({...e,assigned:id,reason,risks:count});
+  }
+  const current = Math.min(page,Math.max(1,Math.ceil(matches.length/pageSize)));
+  return Response.json({systems,resources,monitorHosts:allowedHosts(),apiGroups:[...apiGroups.values()],count:endpoints.length,unassigned,conflicts,total:matches.length,page:current,
+    rows:matches.slice((current-1)*pageSize,current*pageSize)} satisfies Inventory,{headers:{"Cache-Control":"no-store"}});
+}
+
+const id = z.string().min(1).max(64);
+const input = z.discriminatedUnion("action",[
+  z.object({action:z.literal("save"),id:id.optional(),name:z.string().trim().min(1).max(100),
+    accessUrl:z.string().max(2048).nullable().optional(),createCheck:z.boolean().optional(),
+    owner:z.string().trim().max(100).default(""),unit:z.string().trim().max(100).default(""),
+    environment:z.enum(["生产","测试","开发","其他"]),importance:z.enum(["核心","重要","一般"]),
+    rules:z.array(businessRule).max(50),resources:z.array(z.string().regex(/^(agent|ssh|monitor):[\w-]{1,64}$/)).max(500)}).strict(),
+  z.object({action:z.literal("remove"),id}).strict(),
+  z.object({action:z.literal("assign"),endpointId:id,businessId:id.nullable()}).strict(),
+]);
+
+export async function POST(req:Request) {
+  const auth = requireAdminSession(req);
+  if (!auth.ok) return auth.response;
+  if (req.headers.get("sec-fetch-site")==="cross-site" || !req.headers.get("content-type")?.startsWith("application/json")) return jsonError("请从管理控制台操作。",403);
+  const body = await parseJsonBody(req);
+  if (!body.ok) return body.response;
+  const parsed = input.safeParse(body.data);
+  if (!parsed.success) return jsonError("请检查系统名称和匹配规则。域名或 IP 不含协议和端口，路径以 / 开头，每条规则至少填写一项。");
+  const data = parsed.data;
+  let targetId:string;
+  try {
+    if (data.action==="save") {
+      const {id:systemId,action,resources,accessUrl,createCheck,...fields} = data;
+      const entry = accessUrl && parseEntry(accessUrl);
+      if ((accessUrl || createCheck) && !entry) return jsonError("请填写不含账号、参数和片段的 HTTP(S) 地址。");
+      const check = createCheck && entry ? monitorInput.safeParse({
+        name:fields.name.slice(0,92)+" 可用性",kind:entry.kind,host:entry.host,port:entry.port,path:entry.path,
+      }) : null;
+      if (check && !check.success) return jsonError("该地址不支持可用性检查。");
+      if (check?.success && !allowedHosts().includes(check.data.host)) return jsonError("目标未获监控授权。",403);
+      const saved = await prisma.$transaction(async tx=>{
+        const keys = [...resources];
+        if (check?.success) {
+          const monitor=await tx.serviceMonitor.create({data:check.data,select:{id:true}});
+          keys.push("monitor:"+monitor.id);
+        }
+        const links = (kind:string)=>{
+          const refs = keys.filter(k=>k.startsWith(kind+":")).map(k=>({id:k.split(":")[1]}));
+          return systemId?{set:refs}:{connect:refs};
+        };
+        const values = {...fields,accessUrl:entry?entry.url:accessUrl,agents:links("agent"),devices:links("ssh"),monitors:links("monitor")};
+        return systemId ? tx.businessSystem.update({where:{id:systemId},data:values,select:{id:true}})
+          : tx.businessSystem.create({data:values,select:{id:true}});
+      });
+      targetId = saved.id;
+    } else if (data.action==="assign") {
+      const changed = await prisma.apiEndpoint.updateMany({where:{id:data.endpointId,resourceKind:"api",asset:{inventoryExcluded:false}},data:{businessId:data.businessId}});
+      if (!changed.count) return jsonError("接口不存在",404);
+      targetId = data.endpointId;
+    } else {
+      await prisma.businessSystem.delete({where:{id:data.id}});
+      targetId = data.id;
+    }
+  } catch(e) {
+    if (e instanceof Prisma.PrismaClientKnownRequestError) {
+      if (e.code==="P2002") return jsonError(e.meta?.modelName==="ServiceMonitor"
+        ? "该检查已存在，请刷新后关联现有检查。" : "业务系统名称已存在",409);
+      if (["P2025","P2003","P2018"].includes(e.code)) return jsonError("系统或资源已变更，请刷新后重试",409);
+    }
+    throw e;
+  }
+  await writeAuditLog({actor:auth.username,action:"business."+data.action,targetType:data.action==="assign"?"apiEndpoint":"businessSystem",
+    targetId,detailJson:data.action==="assign"?{businessId:data.businessId}:data.action==="save"?{createCheck:!!data.createCheck}:{}});
+  return Response.json({ok:true,id:targetId});
+}

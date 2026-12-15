@@ -11,6 +11,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { ConfirmButton } from "@/components/ui/ConfirmDialog";
 import { TermTooltip } from "@/components/ui/TermTooltip";
 import { RequestPacketView } from "@/components/RequestPacketView";
 import { hasRawHttpPacket } from "@/lib/request-packet";
@@ -267,15 +268,13 @@ export function EvidenceDetailDrawer({
                 </span>
               </div>
 
-              <button
-                type="button"
-                disabled={shredding}
-                onClick={() => void handleShred()}
-                className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-800 dark:bg-rose-950/70 dark:text-rose-200 dark:hover:bg-rose-900/80"
-              >
+              <ConfirmButton compact key={evidence.id} disabled={shredding} title="销毁原始快照？"
+                target={requestMethod+" "+requestPath+" · "+formatDateTime(evidence.occurredAt)}
+                description="加密快照将永久删除，之后只能查看脱敏摘要，无法恢复完整报文。"
+                confirmLabel="销毁快照" onConfirm={()=>void handleShred()}>
                 <Trash2 className="h-3 w-3" />
                 {shredding ? "销毁中..." : "销毁原始快照"}
-              </button>
+              </ConfirmButton>
             </div>
           ) : (
             <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-100/80 px-3.5 py-2.5 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-950/80 dark:text-slate-300">

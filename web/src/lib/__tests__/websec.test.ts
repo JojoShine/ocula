@@ -27,6 +27,7 @@ interface MockStore {
   riskFacts: Array<Record<string, unknown>>;
   factEvidences: Array<Record<string, unknown>>;
   graphEdges: Array<Record<string, unknown>>;
+  attackObservations: Array<Record<string, unknown>>;
   whitelists: Array<Record<string, unknown>>;
 }
 
@@ -42,10 +43,19 @@ function createMockDb(): { db: PrismaClient; store: MockStore } {
     riskFacts: [],
     factEvidences: [],
     graphEdges: [],
+    attackObservations: [],
     whitelists: [],
   };
 
   const mock = {
+    attackObservation: {
+      upsert: async ({ where, create }: { where: { id: string }; create: Record<string, unknown> }) => {
+        const current = store.attackObservations.find((row) => row.id === where.id);
+        if (current) return current;
+        store.attackObservations.push(create);
+        return create;
+      },
+    },
     asset: {
       findUnique: async ({ where }: { where: { host?: string; id?: string } }) =>
         store.assets.find((a) => (where.host ? a.host === where.host : a.id === where.id)) ??
@@ -304,11 +314,12 @@ describe("Ocula V1.1 Web Security Rules & Signals", () => {
     windowStore = new SlidingWindowStore();
   });
 
-  it("exposes 27 built-in risk rules and valid protocol schemas", () => {
-    expect(BUILTIN_RISK_RULES).toHaveLength(27);
+  it("exposes 32 built-in risk rules and valid protocol schemas", () => {
+    expect(BUILTIN_RISK_RULES).toHaveLength(32);
     expect(WEAK_PASSWORD_SET.size).toBeGreaterThanOrEqual(100);
 
     const expectedNewCodes = [
+      "BEHAVIOR_SURGE", "BEHAVIOR_RATE", "BEHAVIOR_DISTINCT", "BEHAVIOR_DORMANT", "BEHAVIOR_ANON",
       "WEAK_PASSWORD_LOGIN",
       "CLEARTEXT_BASIC_AUTH",
       "CLEARTEXT_PASSWORD_TRANSPORT",
@@ -566,12 +577,12 @@ describe("Ocula V1.1 Web Security Rules & Signals", () => {
     expect(codes).toContain("SQL_ERROR_RESPONSE_LEAK");
   });
 
-  it("8. PATH_TRAVERSAL_OR_LFI: detects ../, URL-encoded traversal and /etc/passwd", async () => {
+  it("8. PATH_TRAVERSAL_OR_LFI: keeps a traversal attempt out of risk facts", async () => {
     const signals = detectWebSecuritySignals({
       method: "GET",
       rawPath: "/api/v1/files/download",
       query: [{ name: "file", value: "%2e%2e%2f%2e%2e%2fetc%2fpasswd" }],
-      statusCode: 200,
+      statusCode: 404,
     });
 
     expect(signals.map((s) => s.signalType)).toContain("path_traversal");
@@ -582,13 +593,15 @@ describe("Ocula V1.1 Web Security Rules & Signals", () => {
           method: "GET",
           rawPath: "/api/v1/files/download",
           normalizedPath: "/api/v1/files/download",
+          statusCode: 404,
           securitySignals: signals,
         }),
       ],
       { db, windowStore }
     );
 
-    expect(getTriggeredRuleCodes(store)).toContain("PATH_TRAVERSAL_OR_LFI");
+    expect(getTriggeredRuleCodes(store)).not.toContain("PATH_TRAVERSAL_OR_LFI");
+    expect(store.attackObservations).toMatchObject([{ outcome: "attempt", httpStatus: 404 }]);
   });
 
   it("9. CMD_INJECTION_OR_SSRF: detects JNDI, cloud metadata SSRF, and command injection", async () => {

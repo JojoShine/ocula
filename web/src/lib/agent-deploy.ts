@@ -382,7 +382,7 @@ export function buildAgentConfigObject(params: ParsedInstallScriptParams): Recor
     mode: params.mode,
     server: params.serverUrl,
     token: params.token,
-    includeEphemeralRaw: true,
+    includeEphemeralRaw: params.mode !== "logs",
   };
 
   if (params.mode === "sniff") {
@@ -400,7 +400,7 @@ export function buildAgentConfigObject(params: ParsedInstallScriptParams): Recor
 }
 
 export function getSshAgentService(mode: AgentMode) {
-  const suffix = mode === "proxy" || mode === "mirror" ? `-${mode}` : "";
+  const suffix = mode === "proxy" || mode === "mirror" || mode === "logs" ? `-${mode}` : "";
   const name = `ocula-agent${suffix}`;
   return { name, binary: `/usr/local/bin/${name}`, config: `/etc/ocula/agent${suffix}.json` };
 }
@@ -426,6 +426,14 @@ export function renderSystemdUnit(mode: AgentMode, service = getSshAgentService(
     "Restart=always",
     "RestartSec=3",
     ...capLines,
+    ...(mode === "logs" ? [
+      "ProtectSystem=strict",
+      "ProtectHome=read-only",
+      "PrivateDevices=true",
+      "CapabilityBoundingSet=CAP_DAC_READ_SEARCH",
+      "StateDirectory=ocula-agent-logs",
+      "StateDirectoryMode=0700",
+    ] : []),
     "NoNewPrivileges=true",
     "",
     "[Install]",
