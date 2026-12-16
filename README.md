@@ -12,6 +12,30 @@ Ocula 是一款面向企业与研发团队的 **API 资产倒推、敏感数据�
 - **Web 控制台与检测引擎 (`web/`)**：Next.js 15 App Router + TypeScript + Tailwind CSS + Prisma + PostgreSQL 16。
 - **风险事实知识图谱 (`PostgreSQL`)**：通过 `Asset`、`ApiEndpoint`、`SensitiveField`、`RiskRule`、`RiskFact`、`FactEvidence`、`GraphEdge` 构建可追溯的实体与关系网络。
 
+## 新服务器一键部署
+
+### 单个 Docker 容器
+
+在已安装 Docker 的 Linux amd64 服务器上执行以下命令，即可从公开仓库拉取镜像。首次启动会初始化 PostgreSQL 16、控制台及一个 `logs` 节点。
+
+```bash
+docker run -d --name ocula --restart unless-stopped --stop-timeout 35 \
+  -p 127.0.0.1:3200:3200 -v ocula-data:/var/lib/postgresql/data \
+  ghcr.io/jojoshine/ocula:standalone
+```
+
+等 `docker ps` 显示 `healthy`，打开 `http://127.0.0.1:3200`。账号为 `admin`，在私密终端运行 `docker exec ocula cat /var/lib/postgresql/data/admin-password` 查看密码。采集宿主机日志时需增加只读挂载并在控制台确认。详见[单镜像部署、构建和日志挂载](docs/Migration-Deployment.md#单镜像部署)。
+
+### Compose 和主机 Agent
+
+新建独立环境时，将 [install.sh](deploy/install.sh) 单独复制到新服务器的临时目录，或在项目根目录执行以下命令。默认使用 Linux amd64 镜像、全新 PostgreSQL 数据库和独立密钥。
+
+```bash
+sudo bash deploy/install.sh --with-logs
+```
+
+单独复制脚本时执行 `sudo bash install.sh --with-logs`。只安装控制台和数据库可省略 `--with-logs`。默认仅监听 `127.0.0.1:3200`。登录后在「Agent 管理 → 日志源」确认要采集的文件。详见[一键部署与访问方式](docs/Migration-Deployment.md#一键部署)。
+
 ## 本地快速启动
 
 ### 1. 启动 PostgreSQL 16

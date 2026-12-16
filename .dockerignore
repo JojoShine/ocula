@@ -22,6 +22,7 @@ agent/dist
 # Environment & runtime data
 deploy/.env
 deploy/pgdata
+deploy/dist
 **/.env
 **/.env.*
 !**/.env.example

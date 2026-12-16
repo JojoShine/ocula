@@ -3,7 +3,7 @@
 # ==============================================================================
 # Stage 1: Cross-compile static Ocula Agent binaries for 4 target platforms
 # ==============================================================================
-FROM golang:1.22-alpine AS agent-builder
+FROM --platform=$BUILDPLATFORM golang:1.22-alpine AS agent-builder
 
 WORKDIR /src/agent
 COPY agent/ ./
@@ -72,3 +72,25 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=3 \
     CMD curl -fsS "http://127.0.0.1:3200${NEXT_PUBLIC_OCULA_BASE_PATH}/api/v1/health" >/dev/null || exit 1
 
 ENTRYPOINT ["/app/docker-entrypoint.sh"]
+
+# Optional single-host edition. Keep the standard Web image as the default.
+FROM postgres:16-alpine AS standalone
+
+RUN apk add --no-cache ca-certificates curl iputils-ping libstdc++ openssl tini && \
+    adduser -D ocula && adduser -D ocula-logs
+COPY --from=runner /usr/local/bin/node /usr/local/bin/node
+COPY --from=runner /app /app
+WORKDIR /app/web
+ARG NEXT_PUBLIC_OCULA_BASE_PATH=""
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 \
+    NEXT_PUBLIC_OCULA_BASE_PATH=${NEXT_PUBLIC_OCULA_BASE_PATH} \
+    OCULA_AGENT_DIST_DIR=/app/agent/dist PORT=3200
+COPY deploy/standalone.sh deploy/standalone-agent.cjs /app/
+EXPOSE 3200
+STOPSIGNAL SIGTERM
+HEALTHCHECK --interval=10s --timeout=5s --start-period=120s --retries=3 \
+    CMD test -f /run/ocula-ready && su-exec postgres pg_isready -q -d ocula && \
+        curl -fsS "http://127.0.0.1:3200${NEXT_PUBLIC_OCULA_BASE_PATH}/api/v1/health" >/dev/null || exit 1
+ENTRYPOINT ["/sbin/tini", "--", "/bin/bash", "/app/standalone.sh"]
+
+FROM runner AS production

@@ -1,6 +1,134 @@
-# Ocula 迁移部署与回滚手册
+# Ocula 全新部署、迁移与回滚手册
 
-适用于把现有 Ocula 迁到一台新 Linux 主机，沿用 PostgreSQL 16 和 Docker Compose。建议保留原域名和访问路径，先演练恢复，再安排停写切换。**全新安装**可以跳过旧库备份和恢复，直接使用空数据库启动。
+## 全新部署，只采集新环境数据
+
+新环境独立运行，旧环境可以照常使用。无需复制旧数据库、日志、采集断点、Agent Token、旧密钥或自定义采集脚本。
+
+### 单镜像部署
+
+适用于单机部署。服务器只需 Docker，镜像已包含 Web、PostgreSQL 16、数据库迁移、内置规则和 Agent。任选一种方式取得镜像。
+
+- **仓库拉取**　执行 `image=ghcr.io/jojoshine/ocula:standalone` 和 `docker pull "$image"` 获取 Linux amd64 版。固定版本可使用对应提交的 `standalone-sha-<短提交号>` 标签。`latest` 用于外接数据库的 Web 版。
+- **离线导入**　在 Linux amd64 目标机执行 `docker load -i ocula-standalone-linux-amd64.tar.gz`，然后设置 `image=ocula:standalone-amd64`。
+- **源码构建**　在项目根目录运行 `docker build --target standalone -t ocula:standalone .`，然后设置 `image=ocula:standalone`。支持原生 amd64 和 arm64。需要子路径时，在构建时增加 `--build-arg NEXT_PUBLIC_OCULA_BASE_PATH=/ocula`。
+
+在同一个终端启动。下面的例子会发现本机 Nginx 访问日志。如果没有该目录或暂时只需要控制台，去掉 `--mount` 所在行。
+
+```bash
+docker run -d --name ocula --restart unless-stopped --stop-timeout 35 \
+  -p 127.0.0.1:3200:3200 \
+  -v ocula-data:/var/lib/postgresql/data \
+  --mount type=bind,src=/var/log/nginx,dst=/var/log/nginx,readonly \
+  "$image"
+docker ps --filter name=ocula
+```
+
+等状态变为 `healthy` 后访问 `http://127.0.0.1:3200`，账号为 `admin`。在服务器私密终端执行 `docker exec ocula cat /var/lib/postgresql/data/admin-password` 读取随机密码。远程访问可在自己电脑上运行 `ssh -N -L 3200:127.0.0.1:3200 用户名@服务器地址`，也可另配 HTTPS 反向代理。邮件提醒按需通过 `--env-file` 注入下文的 SMTP 和通知设置，凭据文件请限制为仅所有者可读写。
+
+**日志范围**　内置节点「容器日志发现」只能发现容器内可见、可读的文件。在「Agent 管理 → 日志源」确认候选文件后才开始采集，建议保留只读挂载和仅采集新增日志。可用 `docker exec -u ocula-logs ocula test -r /var/log/nginx/access.log` 检查权限。没有访问权限时，仅向对应用户授予必要的目录遍历和日志读取权限。需按宿主机进程、服务配置做全面发现，或采集其他机器时，在相应主机安装独立 Agent。撤销内置节点后，重启不会自动注册新节点。
+
+**数据卷**　首次运行使用一个新的命名卷，不要挂载原 Compose 的 `pgdata`。卷中包含数据库、登录及加密密钥、节点配置与采集断点，请按敏感数据保护。数据库只监听容器内 Unix 套接字。更换镜像或追加挂载时先执行 `docker stop -t 35 ocula`、`docker rm ocula`，保留卷并用同一卷名重新启动。全新独立环境使用新的卷名。不要让多个容器共用一个运行中的卷。
+
+在 Linux amd64 构建机上可用以下命令制作离线包。传输后用 `sha256sum -c ocula-standalone-linux-amd64.tar.gz.sha256` 校验。
+
+```bash
+docker build --target standalone -t ocula:standalone-amd64 .
+bash deploy/test-standalone.sh ocula:standalone-amd64
+mkdir -p deploy/dist
+cd deploy/dist
+docker save ocula:standalone-amd64 | gzip -1 > ocula-standalone-linux-amd64.tar.gz
+sha256sum ocula-standalone-linux-amd64.tar.gz > ocula-standalone-linux-amd64.tar.gz.sha256
+```
+
+### 一键部署
+
+把 [install.sh](../deploy/install.sh) 复制到新服务器的临时目录，在脚本所在目录执行以下命令。默认安装到 `/opt/ocula`，首次运行请使用全新目录。脚本可以单独运行，会下载并校验对应版本的 Compose 文件。若服务器无法访问 GitHub 原始文件，可将配套的 [docker-compose.prod.yml](../deploy/docker-compose.prod.yml) 放在脚本旁。
+
+```bash
+sudo bash install.sh --with-logs
+```
+
+默认镜像适用于 Linux amd64。需能获取 GHCR 的 Ocula 镜像及 Docker Hub 的 PostgreSQL 16 镜像。准备 Bash、Docker Engine、支持 `--wait-timeout` 的 Compose v2、curl 和 OpenSSL。以 root 运行且有 APT 时，脚本会尝试从已有软件源补齐缺少的依赖。软件源不提供 Compose v2 时，需预装 Docker 和 Compose 插件。
+
+| 选项 | 用途 |
+| --- | --- |
+| 无选项 | 安装控制台与数据库，生成随机密码和独立密钥，等待健康检查通过。 |
+| `--with-logs` | 使用 systemd 安装本机日志节点，注册、开机自启并验证首次心跳和发现结果。可在安装控制台之后追加此选项。 |
+| `--port 8200` | 更换主机端口，默认 3200。 |
+| `--public` | 监听所有 IPv4 地址，需自行限制网络访问范围。 |
+| `--https` | 在已有 HTTPS 反向代理后启用 Secure Cookie。域名、证书和代理需自行配置。 |
+| `--dir /srv/ocula` | 指定安装目录，重复执行时使用同一路径。 |
+| `--image 镜像名` | 使用可信的兼容镜像，例如本机预先构建的 ARM64 或子路径版本。 |
+
+**首次访问**　默认仅本机可访问。远程管理时在自己电脑上运行 `ssh -N -L 3200:127.0.0.1:3200 用户名@服务器地址`，保持连接并打开 `http://127.0.0.1:3200`。用户名为 `admin`。在服务器私密终端执行 `sudo grep '^OCULA_ADMIN_PASSWORD=' /opt/ocula/.env` 查看密码。自定义目录、端口或子路径时相应调整。
+
+**开始采集**　已使用 `--with-logs` 时，直接在「Agent 管理 → 日志源」选择「本机日志发现」，验证并确认目标文件，保留「首次接入只采集新增日志」。日志在其他服务器时，请在对应主机部署节点，并提供该主机可访问的控制台地址。
+
+**重复执行**　脚本复用原配置和数据库，拒绝覆盖其他部署。保持原参数重试即可。修改 SMTP 等配置后可重新执行脚本应用变更。若安装异常中断留下 `.install-lock`，先确认没有安装任务运行，再检查该目录。不要删除 `.env`、`pgdata` 或 `.logs-node`。一键安装成功后可跳过下面的手动部署和旧库迁移步骤。
+
+### 手动部署
+
+### 1. 启动控制台和空数据库
+
+在新 Linux 主机上准备 Docker Engine 和 Compose v2。使用同一版本的 [生产 Compose 文件](../deploy/docker-compose.prod.yml) 和 [配置模板](../deploy/.env.example)。以下示例在仓库根目录执行，适用于 Linux amd64、独立域名根路径和本机 HTTPS 反向代理。
+
+```bash
+cd deploy
+umask 077
+test ! -e .env && test ! -e pgdata && cp .env.example .env
+```
+
+如果已有 `.env` 或 `pgdata`，先换到全新部署目录，避免连接已有数据库。编辑新建的 `.env`，替换模板占位值。
+
+- 分别设置新的 `POSTGRES_PASSWORD`、`OCULA_ADMIN_PASSWORD`、`OCULA_SESSION_SECRET` 和 `OCULA_VAULT_KEY`。可分别用 `openssl rand -hex 32` 生成，独立保管。
+- 选择对应版本的 `OCULA_IMAGE`，例如 `ghcr.io/jojoshine/ocula:sha-4884e5a`。本机反向代理使用 `OCULA_PORT=127.0.0.1:3200` 和 `OCULA_COOKIE_SECURE=true`。若入口带 `/ocula`，请按下文「访问路径和镜像」构建相应镜像。
+- 邮件提醒、设备监控和旁路采集按需开启。只采集访问日志时，可跳过 SMTP、SSH/SNMP 监控和旁路探针配置。
+
+```bash
+docker compose --env-file .env -f docker-compose.prod.yml config --quiet
+docker compose --env-file .env -f docker-compose.prod.yml up -d --wait --wait-timeout 180
+docker compose --env-file .env -f docker-compose.prod.yml ps
+curl -fsS http://127.0.0.1:3200/api/v1/health
+```
+
+Compose 会启动 PostgreSQL 16 和控制台，应用首次启动自动建表并初始化内置规则。子路径部署的健康检查地址为 `http://127.0.0.1:3200/ocula/api/v1/health`。配置新环境的 HTTPS 入口，确认管理员可以登录，目标主机也能访问该入口。
+
+### 2. 只采集接入后新增的日志
+
+1. 在新控制台「Agent 管理 → 部署与维护」为每台日志所在的 Linux 主机部署 `logs（只读访问日志）` 节点，使用新节点凭据和新控制台地址。业务与控制台同机时也要部署这个服务。可用 SSH 部署，或从「安装包下载」获取程序后手动安装。
+2. 在「日志源」选择在线节点，等待自动发现或点击「发现日志」。确认 Agent 能读取目标文件。只有容器标准输出或 journal 时，需先将访问日志写入可读文件。
+3. 选择文件，保持勾选「首次接入只采集新增日志」，验证并确认采集。验证会在本机抽样，首次采集从实际启动时的文件末尾开始。空文件需先产生可验证的请求。已接入过的来源会按已有断点续读。
+4. 等到状态变为「采集中」后发起一次测试请求，检查已确认行数是否增长。业务归属规则在新环境按需新建。
+
+## 保留原数据时的迁移流程
+
+以下章节仅用于延续已有数据和节点身份的迁移。建议保留原域名和访问路径，先演练恢复，再安排停写切换。
+
+### 先确定迁移范围
+
+| 场景 | 需要迁移或配置的内容 |
+| --- | --- |
+| 新建一个空系统 | Web 镜像、PostgreSQL、生产环境变量和 HTTPS 入口。需要采集的主机单独安装 Agent。 |
+| 只换控制台，采集目标仍在原机 | 恢复原库或连接原库，带上 Compose 配置、密钥及挂载，切换入口。保留原机 Agent。逐个检查回连地址，尤其是指向本机的地址。 |
+| 整机迁走并下线原机 | 完成上一行的工作，再迁移业务服务、日志、采集器和本机监控。日志发现只能看到 Agent 所在主机可读的文件。 |
+
+**当前部署注意事项（Agent 0.3.0）**
+
+- 现网在 `/opt/ocula` 使用 `docker-compose.yml`、`docker-compose.override.yml` 和 `.env`。覆盖文件指定了实际镜像和挂载。先在该目录用 `docker compose config --images` 和 `docker compose ps` 核对，单看 `OCULA_IMAGE` 可能得到旧版本。控制台入口带 `/ocula`，要保留相同构建前缀和反向代理规则。迁移时可用 `docker image save` 和 `docker image load` 转移现用镜像，或按第 2 节重建。
+- 数据库保存节点身份、已确认的采集配置和发现结果。**最终备份必须包含新注册的日志节点**。上线前的回滚备份缺少该节点，直接恢复后原 Token 无法通过认证。节点上的 Token 配置、日志和断点需另行保留。
+- `ocula-agent` 旁路探针与 `ocula-agent-logs` 日志节点使用独立配置和凭据。两者通过域名连接控制台。保留域名、子路径、数据库和原采集主机时，通常无需重装。独立日志节点首次巡检只建立候选清单，需在「Agent 管理 → 日志源」验证并确认才采集文件。
+- 另有自定义 `ocula-nginx-log` 服务从 systemd journal 读取 Nginx 访问记录，当前通过回环地址上报。只换控制台时，需调整该服务的 `OCULA_API_BASE` 或保留旧机本地转发，并验证上报。切换到文件采集前核对流量范围，避免同一批访问记录重复入库。
+- 本机网络采样通过只读目录挂载给控制台。控制台移走后，旧机采样文件不会自动同步到新机。迁移时要决定监控哪台主机，重新核对采样位置、网卡和关联的节点 ID。
+
+### 整机迁移时的宿主机清单
+
+| 服务 | 需要保留或重建的内容 |
+| --- | --- |
+| 旁路与日志 Agent | 对应的 systemd 单元、安装程序、`/etc/ocula/agent.json`、`/etc/ocula/agent-logs.json`。配置文件仅允许所有者读写。日志节点还需 `/var/lib/ocula-agent-logs/` 中的检查点、待确认批次、原日志及轮转文件。 |
+| 自定义 Nginx 采集器 | `ocula-nginx-log.service`、`/usr/local/lib/ocula/ocula_nginx_access.py`、`/etc/ocula/nginx-log.token`、`/var/lib/ocula-nginx-log/`，以及 Nginx 到 journal 的日志规则。新机 journal 可能无法识别旧游标，应记录最后上报时间并核对切换边界。 |
+| 监控与清理任务 | `ocula-network` 的服务和定时器、`/opt/ocula-network/`、`/var/lib/ocula-network/`，`ocula-snmp` 服务及其配置和状态，证据过期清理脚本及已启用的定时器实例。按需恢复并验证。 |
+
+同一节点迁到新机器时，先停旧服务再复制状态，每份 Token 同时只运行一个实例。换机器或复制文件可能改变文件标识。即使路径相同，也要核对最后确认位置、是否出现断点缺失及重复上报。仅做日志发现、尚未确认文件的节点无需迁移历史采集进度。
 
 ## 1. 迁移前准备
 
@@ -73,14 +201,21 @@ docker build --build-arg NEXT_PUBLIC_OCULA_BASE_PATH=/ocula \
 
 ## 3. 停写、备份与恢复
 
-以下命令适用于两端均为生产 Compose 的情况。两台主机都在各自的 `deploy/` 目录中运行 Bash，先定义函数。源机若已有其他覆盖文件或项目名，沿用实际启动参数。备份应放在仓库之外的受保护目录。
+以下命令在各自的 Compose 目录中用 Bash 执行。源机进入 `/opt/ocula`，采用仓库模板的目标机进入 `deploy/`。如使用其他覆盖文件或项目名，沿用实际启动参数。备份应放在仓库之外的受保护目录。
 
 ```bash
 set -euo pipefail
 umask 077
 ocula_compose() {
   local files=(-f docker-compose.prod.yml)
-  if test -f compose.local; then files+=(-f compose.local); fi
+  if test -f docker-compose.prod.yml; then
+    if test -f compose.local; then files+=(-f compose.local); fi
+  elif test -f docker-compose.yml && test -f docker-compose.override.yml; then
+    files=(-f docker-compose.yml -f docker-compose.override.yml)
+  else
+    echo "未找到已知的生产 Compose 文件，请核对当前目录" >&2
+    return 1
+  fi
   docker compose --env-file .env "${files[@]}" "$@"
 }
 ocula_db() {
@@ -93,7 +228,8 @@ ocula_compose config --images
 **目标机预检。** 先确认镜像可用，目标数据目录为空且没有同名容器。只启动数据库，避免应用启动时提前建表。下文的 `YYYYMMDD-HHMM` 替换为实际迁移批次，两端保持一致。
 
 ```bash
-ocula_compose pull postgres ocula
+ocula_compose pull postgres
+# 仅在使用仓库镜像且尚未导入本地镜像时执行 ocula_compose pull ocula
 ocula_compose up -d --wait postgres
 ocula_db psql -X -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM pg_tables WHERE schemaname='public'"
 ```
@@ -147,7 +283,7 @@ ocula_compose exec -T ocula npx prisma migrate status
 ocula_compose exec -T ocula sh -c 'curl -fsS "http://127.0.0.1:3200${NEXT_PUBLIC_OCULA_BASE_PATH}/api/v1/health"'
 ```
 
-核对运行容器的镜像引用和镜像 ID，确认与本次发布匹配。检查迁移状态为最新。此版本应包含 `business_incidents`、`operations`、`incident_workflow`、`incident_email` 四批迁移。建议用独立数据库的 `public` schema。多 schema 共库时需额外核对 `EvidenceVault_evidenceId_fkey`，旧迁移按约束名全库查重，可能跳过该外键。
+核对运行容器的镜像引用和镜像 ID，确认与本次发布匹配。检查迁移状态为最新。Agent 0.3.0 对应的控制台共有 31 批迁移，最后一批为 `20261216070000_log_discovery`。建议用独立数据库的 `public` schema。多 schema 共库时需额外核对 `EvidenceVault_evidenceId_fkey`，旧迁移按约束名全库查重，可能跳过该外键。
 
 若启动失败，先在目标机查看 `ocula_compose logs --tail 100 ocula` 和 `ocula_compose ps`，检查数据库、迁移、密钥挂载和健康检查路径。日志对外分享前请脱敏。迁移失败时保持旧库可回退，先在新的演练库中定位问题。
 

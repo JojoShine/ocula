@@ -33,6 +33,7 @@ agent/ocula-agent
 
 # Local deployment runtime data
 deploy/pgdata/
+deploy/dist/
 
 # Logs & OS files
 *.log
