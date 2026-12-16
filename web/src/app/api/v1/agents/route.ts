@@ -1,3 +1,5 @@
+import { agentFilters, nodeStatus } from "@/lib/agent-management";
+import { buildPaginationMeta, parsePaginationParams } from "@/lib/pagination";
 import { collections } from "@/lib/agent-log-sources";
 import { discovery } from "@/lib/log-discovery";
 import { releaseVersion } from "@/lib/agent-deploy";
@@ -26,7 +28,7 @@ export async function GET(req: Request) {
   if (!auth.ok) return auth.response;
 
   const agents = await prisma.agentNode.findMany({
-    orderBy: [{ createdAt: "desc" }],
+    orderBy: [{ createdAt: "desc" }, { id: "asc" }],
     select: {
       id: true,
       name: true,
@@ -55,7 +57,27 @@ export async function GET(req: Request) {
       nowMs - agent.lastHeartbeatAt.getTime() <= ONLINE_WINDOW_MS,
   }));
 
-  return NextResponse.json({ agents: items, total: items.length, release:await releaseVersion() });
+  const release = await releaseVersion();
+  const params = new URL(req.url).searchParams;
+  if (params.get("view") === "nodes") {
+    const {page, pageSize} = parsePaginationParams(params, {defaultPageSize: 10, maxPageSize: 50});
+    const query = (params.get("q") ?? "").trim().toLowerCase();
+    const filter = params.get("filter") || agentFilters[0];
+    const counts: Record<string, number> = Object.fromEntries(agentFilters.map(label => [label, 0]));
+    let changes = 0;
+    const matched = items.filter(a => {
+      const statsJson = a.statsJson && typeof a.statsJson === "object" && !Array.isArray(a.statsJson) ? a.statsJson : null;
+      const {tags} = nodeStatus({...a, statsJson}, release, nowMs);
+      for (const tag of tags) counts[tag]++;
+      if (a.status === "active") changes += a.logChanges;
+      return tags.includes(filter) && [a.name,a.tokenPrefix,a.mode,a.version].join(" ").toLowerCase().includes(query);
+    });
+    const pagination = buildPaginationMeta(matched.length, page, pageSize);
+    const start = (pagination.page - 1) * pageSize;
+    return NextResponse.json({ agents: matched.slice(start, start + pageSize), release, total: matched.length,
+      summary: {counts, changes, at: nowMs, page: pagination.page, total: matched.length} });
+  }
+  return NextResponse.json({ agents: items, total: items.length, release });
 }
 
 export async function POST(req: Request) {

@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Activity, ArrowUpRight, HeartPulse, Radio, Workflow, ArrowRight, Boxes, ChartNoAxesColumn, CheckCircle2, ChevronDown, CircleHelp, RefreshCw, TriangleAlert } from "lucide-react";
-import { summarizeTraffic, thresholds, windowCount, windowMs, type BusinessHealth, type HealthState } from "@/lib/business-health";
+import { thresholds, windowCount, windowMs, type HealthPage, type HealthState } from "@/lib/business-health";
 import { WorkbenchSignal } from "./WorkbenchSignal";
 import { apiFetch, type NavTabId } from "@/lib/ui-types";
 import { Input } from "./ui/Input";
@@ -24,8 +24,7 @@ const filters = [
   {name:"数据不足",icon:CircleHelp,color:"text-slate-500 dark:text-slate-400"},
   {name:"监控正常",icon:CheckCircle2,color:"text-emerald-600 dark:text-emerald-400"},
 ] as const;
-type Row = BusinessHealth["systems"][number];
-const group = (s:Row)=>s.state==="数据不足" || s.state==="监控正常" ? s.state : "需处理";
+type Row = HealthPage["systems"][number];
 const percent = (n:number|null)=>n===null ? "—" : n.toFixed(2)+"%";
 const count = (n:number)=>n.toLocaleString("zh-CN");
 const minutes = windowMs/60000;
@@ -48,7 +47,8 @@ function Details({row,onOpen,onIncidents}:Actions & {row:Row}) {
       </strong>}
       {current.known ? <>已记录 {count(current.known)} 次响应状态，5xx 占比 {percent(current.rate)}，前一窗口 {percent(previousRate)}。</>
         : current.requests ? "请求均缺少状态码，无法判断错误率。" : "未采集到实时 API 请求，无法判断业务是否空闲。"}
-      {current.known>0 && current.known<thresholds.known && "状态码样本不足，暂不判断异常。"}
+      {current.known<thresholds.known && `近 ${minutes} 分钟需至少 ${thresholds.known} 条带状态码的实时 API 请求，样本较少时不判定 5xx 异常。`}
+      {row.resourceState==="数据不足" && "请在业务详情中检查 HTTP(S) 监控是否启用，关联资源是否已暂停或采样过期。"}
     </p>
     {paths.length>0 && <div className="space-y-2">
       <p className={muted}>5xx 最多的接口（最多 5 个）</p>
@@ -61,11 +61,11 @@ function Details({row,onOpen,onIncidents}:Actions & {row:Row}) {
   </div>;
 }
 
-function HealthSummary({systems, onOpen}: {systems: Row[]; onOpen: Actions["onOpen"]}) {
-  const traffic = summarizeTraffic(systems);
-  const urgent = systems.filter(s=>group(s)==="需处理").length;
-  const missing = systems.filter(s=>s.state==="数据不足").length;
-  const headline = !systems.length ? "接入第一个业务系统" : urgent ? `${urgent} 个业务需要处理`
+function HealthSummary({data, onOpen}: {data: HealthPage; onOpen: Actions["onOpen"]}) {
+  const {traffic, counts} = data;
+  const urgent = counts["需处理"];
+  const missing = counts["数据不足"];
+  const headline = !counts["全部业务"] ? "接入第一个业务系统" : urgent ? `${urgent} 个业务需要处理`
     : missing ? `${missing} 个业务数据不足` : "全部业务监控正常";
   const metrics = [
     {label: `${minutes} 分钟请求`, value: traffic.requests ? count(traffic.requests) : "—"},
@@ -83,7 +83,7 @@ function HealthSummary({systems, onOpen}: {systems: Row[]; onOpen: Actions["onOp
         <h2 className="mt-3 text-2xl font-semibold tracking-tight sm:text-3xl">
           {headline}
         </h2>
-        {systems.length ? (
+        {counts["全部业务"] ? (
           <dl className="mt-6 flex flex-wrap gap-x-6 gap-y-3 xl:gap-x-10">
             {metrics.map(metric=><div key={metric.label}>
               <dt className={muted}>{metric.label}</dt>
@@ -111,7 +111,10 @@ const shortcuts = [
 ] as const;
 
 export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab}:Actions & {onNavigateTab:(tab:NavTabId)=>void}) {
-  const [data,setData] = useState<BusinessHealth>();
+  const [data,setData] = useState<HealthPage>();
+  const snapshot = useRef(0);
+  const refreshAt = useRef(0);
+  const [loaded,setLoaded] = useState("");
   const [error,setError] = useState(false);
   const [version,refresh] = useState(0);
   const [filter,setFilter] = useState<string>("全部业务");
@@ -119,27 +122,32 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab}:Actions & {
   const [expanded,expand] = useState("");
   const [page,turn] = useState(1);
   const [size,resize] = useState(10);
+  const request = new URLSearchParams({health:"1", view:"list", filter, q:query.trim(), page:String(page), pageSize:String(size)}).toString();
   useEffect(()=>{
     const controller = new AbortController();
     const {signal} = controller;
     let timer:ReturnType<typeof setTimeout>;
     async function load() {
       try {
-        const result = await apiFetch<BusinessHealth>("/api/v1/businesses?health=1",{signal});
-        if (!signal.aborted) {setData(result);setError(false);}
+        const result = await apiFetch<HealthPage>("/api/v1/businesses?"+request+"&at="+snapshot.current,{signal});
+        if (signal.aborted) return;
+        if (snapshot.current !== result.at) refreshAt.current = Date.now() + 60000;
+        snapshot.current = result.at;
+        setData(result);
+        setLoaded(request);
+        setError(false);
+        if (result.pagination.page !== page) turn(result.pagination.page);
       } catch {
-        if (!signal.aborted) setError(true);
+        if (!signal.aborted) { setError(true); refreshAt.current = Date.now() + 60000; }
       }
-      if (!signal.aborted) timer=setTimeout(load,60000);
+      if (!signal.aborted) timer=setTimeout(() => { snapshot.current = 0; void load(); }, Math.max(0, refreshAt.current - Date.now()));
     }
-    void load();
-    return ()=>{controller.abort();clearTimeout(timer);};
-  },[version]);
+    const start = setTimeout(load,query.trim()?220:0);
+    return ()=>{controller.abort();clearTimeout(start);clearTimeout(timer);};
+  },[version,request,page,query]);
 
-  const systems = data?.systems??[];
-  const matches = systems.filter(s=>(filter==="全部业务" || group(s)===filter) &&
-    (s.name+" "+s.owner).toLowerCase().includes(query.trim().toLowerCase()));
-  const current = Math.max(1,Math.min(page,Math.ceil(matches.length/size)));
+  const hasSystems = !!data?.counts["全部业务"];
+  const ready = loaded === request;
   return <section className="min-w-0 space-y-4 text-sm tabular-nums">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="text-base font-semibold">业务健康状态</h2>
@@ -149,7 +157,7 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab}:Actions & {
           {new Date(data.at).toLocaleTimeString("zh-CN")}
           <span className="hidden sm:inline"> · 每分钟刷新</span>
         </span>}
-        <button className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800" onClick={()=>refresh(n=>n+1)}>
+        <button className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800" onClick={()=>{snapshot.current=0;refresh(n=>n+1);}}>
           <RefreshCw size={14}/>刷新
         </button>
       </div>
@@ -157,10 +165,10 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab}:Actions & {
     {error && <p role="alert" className="text-rose-600 dark:text-rose-300">业务指标读取失败，{data?"当前显示上次结果。":"请刷新重试。"}</p>}
     {!data && !error && <div role="status" className={panel+" flex h-56 items-center justify-center motion-safe:animate-pulse "+muted}>正在读取业务指标…</div>}
     {data && <div className={panel+" overflow-hidden"}>
-      <HealthSummary systems={systems} onOpen={onOpen}/>
-      {!!systems.length && <div className="grid grid-cols-2 gap-px border-t border-slate-200 bg-slate-200 dark:border-slate-800 dark:bg-slate-800 md:grid-cols-4">
+      <HealthSummary data={data} onOpen={onOpen}/>
+      {hasSystems && <div className="grid grid-cols-2 gap-px border-t border-slate-200 bg-slate-200 dark:border-slate-800 dark:bg-slate-800 md:grid-cols-4">
         {filters.map(({name,icon:Icon,color})=>{
-          const value = name==="全部业务" ? systems.length : systems.filter(s=>group(s)===name).length;
+          const value = data.counts[name];
           return <button key={name} aria-pressed={filter===name}
             onClick={()=>{setFilter(name);turn(1);expand("");}}
             className="flex flex-wrap items-center gap-x-2 gap-y-1 bg-white px-4 py-4 text-left text-slate-600 transition-colors hover:bg-slate-50 aria-pressed:bg-cyan-50 aria-pressed:text-cyan-800 aria-pressed:shadow-[inset_0_-2px_#06b6d4] dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:aria-pressed:bg-cyan-950 dark:aria-pressed:text-cyan-300 xl:px-6">
@@ -170,7 +178,7 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab}:Actions & {
         })}
       </div>}
     </div>}
-    {data && !systems.length && <section>
+    {data && !hasSystems && <section>
       <h2 className="mb-3 mt-6 font-semibold">常用入口</h2>
       <div className="grid gap-3 md:grid-cols-3">
         {shortcuts.map(({id,label,description,icon:Icon})=><button key={id} onClick={()=>onNavigateTab(id)}
@@ -184,17 +192,18 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab}:Actions & {
         </button>)}
       </div>
     </section>}
-    {!!systems.length && <>
+    {data && hasSystems && <>
       <div className={panel+" overflow-hidden"}>
         <div className="flex flex-wrap items-center justify-between gap-3 p-4">
           <div><h2 className="font-semibold">{filter}</h2>
             <p className={muted+" mt-1"}>按异常类型、业务重要性和失败请求数排序。展开查看异常接口和监控详情。</p>
           </div>
-          <Input aria-label="搜索业务或负责人" className="w-full sm:w-56" placeholder="搜索业务或负责人" value={query}
-            onChange={e=>{search(e.target.value);turn(1);}}/>
+          <Input aria-label="搜索业务或负责人" className="w-full sm:w-56" placeholder="搜索业务或负责人" value={query} maxLength={200}
+            onChange={e=>{search(e.target.value);turn(1);expand("");}}/>
         </div>
-        {!matches.length && <p className="p-6 text-center">没有符合条件的业务</p>}
-        {matches.slice((current-1)*size,current*size).map(row=>{
+        {!ready && !error && <p className="p-6 text-center" role="status">正在加载业务…</p>}
+        {ready && !data.systems.length && <p className="p-6 text-center">没有符合条件的业务</p>}
+        {ready && data.systems.map(row=>{
           const {id,state,importance,environment,owner,current:c} = row;
           const open = expanded===id;
           return <article key={id} className="border-t border-slate-200 dark:border-slate-800">
@@ -203,6 +212,7 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab}:Actions & {
               <span className="flex min-w-0 items-center justify-between gap-3">
                 <span className="min-w-0"><strong className="block break-all">{row.name}</strong>
                   <span className={muted+" mt-1 block break-all"}>{importance} · {environment} · {owner||"未指定负责人"}</span>
+                  {state==="数据不足" && <span className={muted+" mt-1 block leading-5"}>{row.reasons.join(" · ")}</span>}
                 </span>
                 <span className={"shrink-0 rounded-full px-2.5 py-1 text-xs "+tone[state]}>{state}</span>
               </span>
@@ -222,7 +232,7 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab}:Actions & {
             {open && <Details row={row} onOpen={onOpen} onIncidents={onIncidents}/>}
           </article>;
         })}
-        <Pagination className="px-4" page={current} total={matches.length} pageSize={size} onPageChange={turn}
+        <Pagination className="px-4" page={data.pagination.page} total={data.pagination.total} pageSize={size} onPageChange={n=>{turn(n);expand("");}}
           onPageSizeChange={n=>{resize(n);turn(1);}}/>
       </div>
       <details className={muted+" leading-6"}>

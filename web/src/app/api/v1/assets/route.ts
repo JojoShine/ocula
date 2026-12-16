@@ -2,7 +2,8 @@ import { isIP } from "node:net";
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
-import { requireAdminSession } from "@/lib/api-auth";
+import { resourceLabels } from "@/lib/endpoint-kind";
+import { jsonError, requireAdminSession } from "@/lib/api-auth";
 import { buildPaginationMeta, parsePaginationParams } from "@/lib/pagination";
 import { ACTIONABLE_FACT_WHERE } from "@/lib/fact-eligibility";
 
@@ -41,31 +42,80 @@ export async function GET(req: Request) {
       : {}),
   };
 
+  const view = searchParams.get("view");
+  if (view === "endpoint-options") {
+    const endpoints = await prisma.apiEndpoint.findMany({
+      where: { resourceKind: "api", asset: { inventoryExcluded: false },
+        ...(search ? { OR: [
+          { normalizedPath: { contains: search, mode: "insensitive" } },
+          { asset: { host: { contains: search, mode: "insensitive" } } },
+        ] } : {}),
+      },
+      orderBy: [{ lastSeenAt: "desc" }, { id: "asc" }], skip, take,
+      select: { id: true, method: true, normalizedPath: true, asset: { select: { host: true } } },
+    });
+    return NextResponse.json({ endpoints });
+  }
+  if (view === "options") {
+    const assets = await prisma.asset.findMany({
+      where, orderBy: [{ lastSeenAt: "desc" }, { id: "asc" }], skip, take,
+      select: { id: true, serviceName: true, host: true },
+    });
+    return NextResponse.json({ assets });
+  }
+  const details = {
+    sensitiveFields: {
+      orderBy: [{ level: "desc" as const }, { hitCount: "desc" as const }],
+      select: {
+        id: true,
+        direction: true,
+        jsonPath: true,
+        dataType: true,
+        level: true,
+        maxBatchCount: true,
+        hitCount: true,
+        lastSeenAt: true,
+      },
+    },
+    _count: {
+      select: {
+        riskFacts: {
+          where: ACTIONABLE_FACT_WHERE,
+        },
+      },
+    },
+  } satisfies Prisma.ApiEndpointInclude;
+
+  if (view === "resources") {
+    const assetId = searchParams.get("assetId");
+    const resourceKind = searchParams.get("kind") ?? "api";
+    if (!assetId || assetId.length > 128 || !Object.hasOwn(resourceLabels, resourceKind)) {
+      return jsonError("无效的资产或资源类别");
+    }
+    const filter = {
+      assetId, resourceKind, asset: { inventoryExcluded: false },
+      ...(resourceKind === "api" && searchParams.get("shadow") === "1" ? { isShadow: true } : {}),
+    };
+    const total = await prisma.apiEndpoint.count({ where: filter });
+    const pagination = buildPaginationMeta(total, page, pageSize);
+    const rows = total ? await prisma.apiEndpoint.findMany({
+      where: filter, orderBy: [{ lastSeenAt: "desc" }, { id: "asc" }],
+      skip: (pagination.page - 1) * pageSize, take,
+      select: {
+        id: true, method: true, normalizedPath: true, observedPort: true, authType: true,
+        isShadow: true, hitCount: true, lastSeenAt: true, ...details,
+      },
+    }) : [];
+    return NextResponse.json({ pagination, rows: rows.map(({_count, ...row}) => ({
+      ...row, activeRiskFactsCount: _count.riskFacts,
+    })) });
+  }
+
+  const summary = view === "summary";
   const assetInclude = {
     endpoints: {
       orderBy: [{ lastSeenAt: "desc" as const }],
-      include: {
-        sensitiveFields: {
-          orderBy: [{ level: "desc" as const }, { hitCount: "desc" as const }],
-          select: {
-            id: true,
-            direction: true,
-            jsonPath: true,
-            dataType: true,
-            level: true,
-            maxBatchCount: true,
-            hitCount: true,
-            lastSeenAt: true,
-          },
-        },
-        _count: {
-          select: {
-            riskFacts: {
-              where: ACTIONABLE_FACT_WHERE,
-            },
-          },
-        },
-      },
+      include: details,
     },
     _count: {
       select: {
@@ -76,28 +126,34 @@ export async function GET(req: Request) {
     },
   } satisfies Prisma.AssetInclude;
 
-  const [total, initialAssets] = await Promise.all([
-    prisma.asset.count({ where }),
-    prisma.asset.findMany({
-      where,
-      orderBy: [{ lastSeenAt: "desc" }],
-      skip,
-      take,
-      include: assetInclude,
-    }),
-  ]);
-
+  const loadPage = async (offset: number) => {
+    const query = { where, orderBy: [{ lastSeenAt: "desc" }, { id: "asc" }], skip: offset, take } satisfies Prisma.AssetFindManyArgs;
+    if (summary) {
+      const list = await prisma.asset.findMany({ ...query, include: { _count: assetInclude._count } });
+      return list.map(asset => ({ ...asset, endpoints: [] }));
+    }
+    return prisma.asset.findMany({ ...query, include: assetInclude });
+  };
+  const [total, initialAssets] = await Promise.all([prisma.asset.count({ where }), loadPage(skip)]);
   const pagination = buildPaginationMeta(total, page, pageSize);
-  const assets =
-    total > 0 && page > pagination.totalPages
-      ? await prisma.asset.findMany({
-          where,
-          orderBy: [{ lastSeenAt: "desc" }],
-          skip: (pagination.page - 1) * pagination.pageSize,
-          take: pagination.pageSize,
-          include: assetInclude,
-        })
-      : initialAssets;
+  const assets = total > 0 && page > pagination.totalPages
+    ? await loadPage((pagination.page - 1) * pagination.pageSize)
+    : initialAssets;
+
+  const counts = new Map<string, Record<string, number>>();
+  if (summary && assets.length) {
+    const groups = await prisma.apiEndpoint.groupBy({
+      by: ["assetId", "resourceKind", "isShadow"],
+      where: { assetId: { in: assets.map(a => a.id) } },
+      _count: { id: true },
+    });
+    for (const group of groups) {
+      const entry = counts.get(group.assetId) ?? {};
+      entry[group.resourceKind] = (entry[group.resourceKind] ?? 0) + group._count.id;
+      if (group.resourceKind === "api" && group.isShadow) entry.shadow = group._count.id;
+      counts.set(group.assetId, entry);
+    }
+  }
 
   const items = assets.map((asset) => {
     const rows = asset.endpoints.map((ep) => ({
@@ -120,6 +176,7 @@ export async function GET(req: Request) {
       activeRiskFactsCount: ep._count.riskFacts,
     }));
 
+    const resourceCounts = counts.get(asset.id) ?? {};
     const endpoints = rows.filter(ep => ep.resourceKind === "api");
     const shadowEndpointsCount = endpoints.filter((ep) => ep.isShadow).length;
 
@@ -138,8 +195,9 @@ export async function GET(req: Request) {
       lastScannedAt: asset.lastScannedAt,
       firstSeenAt: asset.firstSeenAt,
       lastSeenAt: asset.lastSeenAt,
-      endpointsCount: endpoints.length,
-      shadowEndpointsCount,
+      endpointsCount: summary ? resourceCounts.api ?? 0 : endpoints.length,
+      shadowEndpointsCount: summary ? resourceCounts.shadow ?? 0 : shadowEndpointsCount,
+      ...(summary ? { resourceCounts } : {}),
       activeRiskFactsCount: asset._count.riskFacts,
       endpoints,
       otherResources: rows.filter(ep => ep.resourceKind !== "api"),

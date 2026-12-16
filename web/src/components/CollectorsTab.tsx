@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from "react";
+import { agentFilters, type NodeQuery, type NodeSummary } from "@/lib/agent-management";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { Check, Copy, Terminal } from "lucide-react";
 import { AgentNodes } from "./AgentNodes";
 import { AgentPackagesCard } from "@/components/AgentPackagesCard";
@@ -48,6 +49,9 @@ export function CollectorsTab({ onDataImported, management=false, onAgents }: Co
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
+  const [params, setParams] = useState<NodeQuery>({filter:agentFilters[0],query:"",page:1,size:10});
+  const [summary, setSummary] = useState<NodeSummary>();
+  const agentRequest = useRef<AbortController | null>(null);
   const [agents, setAgents] = useState<AgentNodeDTO[]>([]);
   const [release,setRelease]=useState<string|null>(null);
   const [upgrade,setUpgrade]=useState<{id:string;release:string}>();
@@ -65,24 +69,30 @@ export function CollectorsTab({ onDataImported, management=false, onAgents }: Co
   const [harResult, setHarResult] = useState<HarImportResult | null>(null);
   const [uploading, setUploading] = useState(false);
 
+  const nodeQuery = subTab==="agents" ? "?" + new URLSearchParams({
+    view:"nodes", filter:params.filter, q:params.query, page:String(params.page), pageSize:String(params.size),
+  }) : "";
   const loadAgents = useCallback(async () => {
+    agentRequest.current?.abort();
+    const controller = new AbortController();
+    agentRequest.current = controller;
     setLoading(true); setError(null);
     try {
-      const data = await apiFetch<AgentsListResponse>("/api/v1/agents");
+      const data = await apiFetch<AgentsListResponse & {summary?:NodeSummary}>("/api/v1/agents"+nodeQuery,{signal:controller.signal});
+      if (controller.signal.aborted) return;
+      setSummary(data.summary);
       setAgents(data.agents ?? []);
       setRelease(data.release??null);
-    } catch (e) { setError(e instanceof Error ? e.message : "加载采集 Agent 失败"); }
-    finally { setLoading(false); }
-  }, []);
+    } catch (e) { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "加载采集 Agent 失败"); }
+    finally { if (!controller.signal.aborted) setLoading(false); }
+  }, [nodeQuery]);
 
   useEffect(() => {
     if (subTab==="har" || subTab==="rules" || subTab==="packages") return;
-    void loadAgents();
-    if (subTab==="agents" || subTab==="log-sources") {
-      const timer=setInterval(loadAgents,30000);
-      return ()=>clearInterval(timer);
-    }
-  }, [subTab, loadAgents]);
+    const start=setTimeout(loadAgents,subTab==="agents" && params.query ? 220 : 0);
+    const timer=subTab==="deploy" ? undefined : setInterval(loadAgents,30000);
+    return ()=>{clearTimeout(start);clearInterval(timer);agentRequest.current?.abort();};
+  }, [subTab, loadAgents, params.query]);
 
   async function handleCreateAgent(e: FormEvent) {
     e.preventDefault();
@@ -148,7 +158,7 @@ export function CollectorsTab({ onDataImported, management=false, onAgents }: Co
   const serverUrl = `${origin}${appPath()}`;
   const tabs=management ? [["agents","节点与健康"],["deploy","部署与维护"],["packages","安装包下载"],["log-sources","日志源"]] as const :
     [["log-sources","日志源"],["har","HAR 离线导入"],["rules","规则库与白名单"]] as const;
-  const changes=agents.reduce((count,a)=>count+(a.status==="active"?a.logChanges??0:0),0);
+  const changes=summary?.changes??agents.reduce((count,a)=>count+(a.status==="active"?a.logChanges??0:0),0);
   function clearTarget() {setUpgrade(undefined);setUninstallTargetId(null);}
   return (
     <div className="w-full min-w-0 space-y-4">
@@ -168,7 +178,7 @@ export function CollectorsTab({ onDataImported, management=false, onAgents }: Co
         </div>
       )}
 
-      {subTab==="agents" && <AgentNodes agents={agents} loading={loading} release={release} refresh={loadAgents}
+      {subTab==="agents" && <AgentNodes params={params} change={setParams} summary={summary} agents={summary?agents:[]} loading={loading} release={release} refresh={loadAgents}
         revoke={handleRevokeAgent} download={()=>setSubTab("packages")} manage={(id,update)=>{
           clearTarget();
           if (id && update && release) setUpgrade({id,release});

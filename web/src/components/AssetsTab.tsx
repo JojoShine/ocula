@@ -17,6 +17,7 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
+import { MethodBadge } from "@/components/ui/MethodBadge";
 import { Checkbox, Input } from "@/components/ui/Input";
 import { Pagination } from "@/components/ui/Pagination";
 import { resourceLabels, type ResourceKind } from "@/lib/endpoint-kind";
@@ -35,6 +36,8 @@ import {
   type AssetEnvironment,
   type AssetExposure,
   type AssetItemDTO,
+  type AssetEndpointDTO,
+  type PaginationMeta,
   type AssetsListResponse,
   type AssetStatus,
   type PatchAssetPayload,
@@ -44,14 +47,6 @@ export interface AssetsTabProps {
   initialAssetId?: string;
   onInspectInGraph?: (assetId: string) => void;
 }
-
-const METHOD_BADGE_CLASS: Record<string, string> = {
-  GET: "bg-sky-100 text-sky-800 border-sky-300 dark:bg-sky-950/70 dark:text-sky-300 dark:border-sky-800",
-  POST: "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800",
-  PUT: "bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-800",
-  PATCH: "bg-violet-100 text-violet-800 border-violet-300 dark:bg-violet-950/70 dark:text-violet-300 dark:border-violet-800",
-  DELETE: "bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/70 dark:text-rose-300 dark:border-rose-800",
-};
 
 const ASSET_STATUS_CLASS: Record<string, string> = {
   shadow:
@@ -139,11 +134,15 @@ export function AssetsTab({
     text: string;
   } | null>(null);
 
+  const listRequest = React.useRef<AbortController | null>(null);
   const loadAssets = useCallback(async () => {
+    listRequest.current?.abort();
+    const controller = new AbortController();
+    listRequest.current = controller;
     setLoading(true);
     setError(null);
     try {
-      const params = new URLSearchParams();
+      const params = new URLSearchParams({ view: "summary" });
       params.set("page", String(page));
       params.set("pageSize", String(pageSize));
       if (search.trim()) params.set("search", search.trim());
@@ -151,8 +150,9 @@ export function AssetsTab({
       if (exposureFilter) params.set("exposure", exposureFilter);
       const qs = params.toString();
       const res = await apiFetch<AssetsListResponse>(
-        `/api/v1/assets${qs ? `?${qs}` : ""}`
+        `/api/v1/assets?${qs}`, {signal: controller.signal}
       );
+      if (controller.signal.aborted) return;
       setAssets(res.assets);
       const nextTotal = res.pagination?.total ?? res.total ?? res.assets.length;
       const nextTotalPages =
@@ -172,9 +172,9 @@ export function AssetsTab({
         return res.assets[0]?.id ?? null;
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "加载资产台账失败");
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "加载资产台账失败");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [search, shadowOnly, exposureFilter, page, pageSize, initialAssetId]);
 
@@ -182,7 +182,7 @@ export function AssetsTab({
     const timer = window.setTimeout(() => {
       void loadAssets();
     }, 180);
-    return () => window.clearTimeout(timer);
+    return () => { window.clearTimeout(timer); listRequest.current?.abort(); };
   }, [loadAssets]);
 
   const selectedAsset = useMemo(
@@ -305,25 +305,36 @@ export function AssetsTab({
     }
   };
 
-  const visibleEndpoints = useMemo(() => {
-    if (!selectedAsset) return [];
-    if (resourceKind !== "api") return (selectedAsset.otherResources ?? []).filter(r => r.resourceKind === resourceKind);
-    if (!endpointShadowOnly) return selectedAsset.endpoints;
-    return selectedAsset.endpoints.filter((ep) => ep.isShadow);
-  }, [selectedAsset, endpointShadowOnly, resourceKind]);
+  type ResourcePage = {
+    pagination: PaginationMeta;
+    rows: Pick<AssetEndpointDTO, "id" | "method" | "normalizedPath" | "observedPort" | "authType" |
+      "isShadow" | "hitCount" | "lastSeenAt" | "sensitiveFields" | "activeRiskFactsCount">[];
+  };
+  const [resources, setResources] = useState<{ key: string; data?: ResourcePage; error?: string }>();
+  const resourceQuery = new URLSearchParams({
+    view: "resources", assetId: selectedAsset?.id ?? "", kind: resourceKind, shadow: endpointShadowOnly ? "1" : "0",
+    page: String(endpointPage), pageSize: String(endpointPageSize),
+  }).toString();
+  useEffect(() => {
+    if (!selectedAsset) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      apiFetch<ResourcePage>("/api/v1/assets?" + resourceQuery, {signal: controller.signal})
+        .then(data => {
+          if (controller.signal.aborted) return;
+          setResources({ key: resourceQuery, data });
+          if (data.pagination.page !== endpointPage) setEndpointPage(data.pagination.page);
+        })
+        .catch(error => {
+          if (!controller.signal.aborted) setResources({key: resourceQuery, error: error instanceof Error ? error.message : "读取接口失败"});
+        });
+    }, 0);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [selectedAsset, resourceQuery, endpointPage]);
 
-  const endpointTotalPages = Math.max(
-    1,
-    Math.ceil(visibleEndpoints.length / endpointPageSize)
-  );
-  const safeEndpointPage = Math.min(
-    Math.max(1, endpointPage),
-    endpointTotalPages
-  );
-  const pagedEndpoints = useMemo(() => {
-    const start = (safeEndpointPage - 1) * endpointPageSize;
-    return visibleEndpoints.slice(start, start + endpointPageSize);
-  }, [visibleEndpoints, safeEndpointPage, endpointPageSize]);
+  const resourcePage = resources?.key === resourceQuery ? resources : undefined;
+  const pagedEndpoints = resourcePage?.data?.rows ?? [];
+  const endpointTotal = resourcePage?.data?.pagination.total ?? 0;
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col gap-4 lg:flex-row">
@@ -776,7 +787,7 @@ export function AssetsTab({
                   <Globe className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />
                   <h4 className="inline-flex items-center text-sm font-semibold text-slate-900 dark:text-slate-100">
                     <span>
-                      {resourceLabels[resourceKind]} · {visibleEndpoints.length}
+                      {resourceLabels[resourceKind]} · {resourcePage?.data ? endpointTotal : "—"}
                     </span>
                     <TermTooltip termKey="path_normalize" />
                   </h4>
@@ -784,8 +795,7 @@ export function AssetsTab({
                 <Select<ResourceKind> ariaLabel="资源类别" size="sm" className="w-44" value={resourceKind}
                   onChange={kind => { setResourceKind(kind); setEndpointPage(1); setEndpointShadowOnly(false); }}
                   options={(Object.keys(resourceLabels) as ResourceKind[]).map(value => {
-                    const count = value === "api" ? selectedAsset.endpointsCount :
-                      (selectedAsset.otherResources ?? []).filter(r => r.resourceKind === value).length;
+                    const count = selectedAsset.resourceCounts?.[value] ?? 0;
                     return { value, label: resourceLabels[value] + " (" + count + ")" };
                   })}/>
                 {resourceKind === "api" && <div className="inline-flex items-center">
@@ -806,7 +816,11 @@ export function AssetsTab({
               {resourceKind !== "api" && <p className="px-5 pt-3 text-xs text-slate-500 dark:text-slate-400">
                 {resourceKind === "missing" ? "仅记录到 404 或 410 响应，收到其他状态后会重新分类。" : "此类资源单独统计，保留风险检测和历史证据。"}
               </p>}
-              {visibleEndpoints.length === 0 ? (
+              {!resourcePage?.data ? (
+                <div role="status" className="px-5 py-12 text-center text-xs text-slate-500 dark:text-slate-400">
+                  {resourcePage?.error ?? "正在读取资源…"}
+                </div>
+              ) : endpointTotal === 0 ? (
                 <div className="px-5 py-12 text-center text-xs text-slate-500 dark:text-slate-400">
                   该筛选条件下暂无记录
                 </div>
@@ -822,14 +836,7 @@ export function AssetsTab({
                         <div className="flex flex-wrap items-start justify-between gap-3">
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-2">
-                              <span
-                                className={`rounded border px-1.5 py-0.5 font-mono text-[11px] font-bold ${
-                                  METHOD_BADGE_CLASS[ep.method.toUpperCase()] ??
-                                  "bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700"
-                                }`}
-                              >
-                                {ep.method}
-                              </span>
+                              <MethodBadge method={ep.method} />
                               <span className="break-all font-mono text-sm font-medium text-slate-900 dark:text-slate-100">
                                 {ep.normalizedPath}
                               </span>
@@ -929,10 +936,9 @@ export function AssetsTab({
               )}
               <Pagination label={resourceKind === "api" ? "接口分页" : "资源分页"}
                 compact
-                page={safeEndpointPage}
+                page={endpointPage}
                 pageSize={endpointPageSize}
-                total={visibleEndpoints.length}
-                totalPages={endpointTotalPages}
+                total={endpointTotal}
                 onPageChange={setEndpointPage}
                 onPageSizeChange={(n) => {
                   setEndpointPageSize(n);

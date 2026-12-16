@@ -2,7 +2,7 @@
 
 import type { Devices } from "@/lib/ssh-device";
 import { ArrowDown, ArrowUp, ChevronRight, Cpu, HardDrive, MemoryStick, Server, type LucideIcon } from "lucide-react";
-import type { AgentsListResponse } from "@/lib/ui-types";
+import type { AgentNodeDTO, PaginationMeta } from "@/lib/ui-types";
 import { hostSnapshot, usage } from "@/lib/host-metrics";
 
 const panel = "rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900";
@@ -43,14 +43,20 @@ function Readings({ title, rows }: { title: string; rows: [string, string][] }) 
 function SummaryMeter({ title, pct, color }: { title: string; pct?: number; color: string }) {
   return <span className="min-w-0">
     <span className={"block " + muted}>{title}</span>
-    <span className="my-1.5 block text-base font-semibold sm:text-xl">{value(pct, "%")}</span>
+    <span className="my-2 block text-base font-semibold sm:text-xl">{value(pct, "%")}</span>
     <span className="block h-1.5 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
       {pct !== undefined && <span className={"block h-full rounded-full " + color} style={{ width: pct + "%" }} />}
     </span>
   </span>;
 }
 
-export function monitoredHosts(data: Devices & AgentsListResponse) {
+export type HostPage = Devices & {
+  agents: Pick<AgentNodeDTO, "id" | "name" | "status" | "version" | "online" | "hostFresh" | "statsJson">[];
+  sshCount: number;
+  pagination: PaginationMeta;
+};
+
+export function monitoredHosts(data: HostPage) {
   return [
     ...data.devices.map(d => ({
       device:d, id:"ssh-"+d.id, name:d.name, source:"SSH · " + d.host, received:Date.parse(d.sampledAt),

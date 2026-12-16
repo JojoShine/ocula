@@ -555,7 +555,7 @@ export function FactsTab({
       )}
 
       <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row">
-        <div className="flex max-h-[420px] w-full shrink-0 flex-col gap-2 lg:h-full lg:max-h-none lg:min-h-0 lg:w-[380px] xl:w-[420px]">
+        <div className="risk-list">
           <div className="flex shrink-0 items-center justify-between px-1 text-xs font-medium text-slate-500 dark:text-slate-400">
             <span className="inline-flex items-center">
               {focusFactId
@@ -595,7 +595,7 @@ export function FactsTab({
               </div>
             )
           ) : (
-            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
+            <div className="risk-list-scroll">
               {facts.map((item) => {
                 const active = item.id === selectedId;
                 const reopened = item.status === "reopened" || (item.reopenCount ?? 0) > 0;
@@ -607,11 +607,8 @@ export function FactsTab({
                       setSelectedId(item.id);
                       setFeedback(null);
                     }}
-                    className={`w-full rounded-xl border p-3.5 text-left transition ${
-                      active
-                        ? "border-cyan-500 bg-cyan-50/60 ring-1 ring-cyan-500 dark:border-cyan-500 dark:bg-cyan-950/30"
-                        : "border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700"
-                    }`}
+                    aria-pressed={active}
+                    className="risk-list-item"
                   >
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className={`rounded border px-1.5 py-0.5 text-[11px] font-semibold ${SEVERITY_BADGE_CLASS[item.severity] ?? ""}`}>

@@ -1,25 +1,12 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import { Loader2 } from "lucide-react";
-import { ActiveScanTab } from "@/components/ActiveScanTab";
-import { AlertsTab } from "@/components/AlertsTab";
-import { BusinessTab } from "@/components/BusinessTab";
 import { BusinessHealthTab } from "@/components/BusinessHealthTab";
-import { IncidentInbox, IncidentMembers } from "@/components/IncidentTeam";
-import { IncidentsTab } from "@/components/IncidentsTab";
 import { AppShell } from "@/components/AppShell";
-import { AssetsTab } from "@/components/AssetsTab";
-import { CollectorsTab } from "@/components/CollectorsTab";
-import { FactsTab } from "@/components/FactsTab";
-import { DevicesTab, type DeviceView } from "@/components/DevicesTab";
-import { MonitorsTab } from "@/components/MonitorsTab";
-import { NetworkTab } from "@/components/NetworkTab";
-import { BehaviorTab } from "@/components/BehaviorTab";
-import { AttackEventsTab } from "@/components/AttackEventsTab";
-import GraphExplorerTab from "@/components/GraphExplorerTab";
+import type { DeviceView } from "@/components/DevicesTab";
 import { LoginView } from "@/components/LoginView";
-import { OverviewTab } from "@/components/OverviewTab";
 import { OculaLogo } from "@/components/ui/OculaLogo";
 import {
   apiFetch,
@@ -27,6 +14,27 @@ import {
   type NavTabId,
   type OverviewResponse,
 } from "@/lib/ui-types";
+
+function TabLoading() {
+  return <p role="status" className="p-5 text-sm text-slate-500 dark:text-slate-400">正在加载页面…</p>;
+}
+
+const ActiveScanTab = dynamic(() => import("@/components/ActiveScanTab").then(m => m.ActiveScanTab), { loading: TabLoading });
+const AlertsTab = dynamic(() => import("@/components/AlertsTab").then(m => m.AlertsTab), { loading: TabLoading });
+const BusinessTab = dynamic(() => import("@/components/BusinessTab").then(m => m.BusinessTab), { loading: TabLoading });
+const IncidentInbox = dynamic(() => import("@/components/IncidentTeam").then(m => m.IncidentInbox), { loading: TabLoading });
+const IncidentMembers = dynamic(() => import("@/components/IncidentTeam").then(m => m.IncidentMembers), { loading: TabLoading });
+const IncidentsTab = dynamic(() => import("@/components/IncidentsTab").then(m => m.IncidentsTab), { loading: TabLoading });
+const AssetsTab = dynamic(() => import("@/components/AssetsTab").then(m => m.AssetsTab), { loading: TabLoading });
+const CollectorsTab = dynamic(() => import("@/components/CollectorsTab").then(m => m.CollectorsTab), { loading: TabLoading });
+const FactsTab = dynamic(() => import("@/components/FactsTab").then(m => m.FactsTab), { loading: TabLoading });
+const DevicesTab = dynamic(() => import("@/components/DevicesTab").then(m => m.DevicesTab), { loading: TabLoading });
+const MonitorsTab = dynamic(() => import("@/components/MonitorsTab").then(m => m.MonitorsTab), { loading: TabLoading });
+const NetworkTab = dynamic(() => import("@/components/NetworkTab").then(m => m.NetworkTab), { loading: TabLoading });
+const BehaviorTab = dynamic(() => import("@/components/BehaviorTab").then(m => m.BehaviorTab), { loading: TabLoading });
+const AttackEventsTab = dynamic(() => import("@/components/AttackEventsTab").then(m => m.AttackEventsTab), { loading: TabLoading });
+const GraphExplorerTab = dynamic(() => import("@/components/GraphExplorerTab"), { loading: TabLoading });
+const OverviewTab = dynamic(() => import("@/components/OverviewTab").then(m => m.OverviewTab), { loading: TabLoading });
 
 interface FactNavigation {
   factId?: string;
@@ -84,24 +92,23 @@ export default function HomePage() {
     void checkAuth();
   }, [checkAuth]);
 
-  const loadBadges = useCallback(async () => {
-    if (!authenticated || role) return;
-    try {
-      const overview = await apiFetch<OverviewResponse>("/api/v1/overview");
-      setBadges(prev=>({...prev,
-        facts: overview.kpi.openFactsTotal,
-        assets: overview.kpi.shadowAssets,
-      }));
-    } catch {
-      // Ignore badge refresh errors
-    }
-  }, [authenticated,role]);
-
   useEffect(() => {
-    if (authenticated) {
-      void loadBadges();
-    }
-  }, [authenticated, refreshKey, activeTab, loadBadges]);
+    if (!authenticated || role) return;
+    const controller = new AbortController();
+    const load = async () => {
+      try {
+        const { kpi } = await apiFetch<{ kpi: Pick<OverviewResponse["kpi"], "openFactsTotal" | "shadowAssets"> }>(
+          "/api/v1/overview?summary=1", { signal: controller.signal }
+        );
+        if (!controller.signal.aborted) setBadges(prev => ({ ...prev, facts: kpi.openFactsTotal, assets: kpi.shadowAssets }));
+      } catch (e) {
+        if (!controller.signal.aborted && e instanceof Error && "status" in e && e.status === 401) setAuthenticated(false);
+      }
+    };
+    void load();
+    const timer = setInterval(load, 30000);
+    return () => { controller.abort(); clearInterval(timer); };
+  }, [authenticated, refreshKey, role]);
 
   useEffect(()=>{
     if (!authenticated || role) return;
@@ -114,6 +121,7 @@ export default function HomePage() {
     return ()=>{controller.abort();clearInterval(timer);};
   },[authenticated,refreshKey,role]);
 
+  const viewingInbox = activeTab === "inbox";
   useEffect(()=>{
     if (!authenticated) return;
     const c=new AbortController();
@@ -128,7 +136,7 @@ export default function HomePage() {
     void load();
     const timer=setInterval(load,30000);
     return ()=>{c.abort();clearInterval(timer);};
-  },[authenticated,activeTab]);
+  },[authenticated,viewingInbox]);
 
   const handleLoginSuccess = useCallback((loggedInUser: string,memberRole?:string) => {
     setRole(memberRole);

@@ -15,7 +15,15 @@ web/coverage
 
 # Local development, docs & lab fixtures
 lab
-docs
+docs/*
+!docs/User-Guide.md
+!docs/Business-Setup.md
+!docs/Migration-Deployment.md
+!docs/images/
+docs/images/*
+!docs/images/workbench.png
+!docs/images/business-details.png
+!docs/images/agents.png
 agent/bin
 agent/dist
 

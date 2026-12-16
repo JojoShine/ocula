@@ -21,7 +21,6 @@ import { TermTooltip } from "@/components/ui/TermTooltip";
 import {
   apiFetch,
   type AssetItemDTO,
-  type AssetsListResponse,
   type GraphEdgeDTO,
   type GraphNodeDTO,
   type GraphNodeType,
@@ -117,7 +116,7 @@ export default function GraphExplorerTab({
   const [includeHistory, setIncludeHistory] = useState(false);
   const [shadowOnly, setShadowOnly] = useState(false);
 
-  const [assets, setAssets] = useState<AssetItemDTO[]>([]);
+  const [assets, setAssets] = useState<Pick<AssetItemDTO, "id" | "host" | "serviceName">[]>([]);
   const [graph, setGraph] = useState<GraphResponse>({ nodes: [], edges: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -133,7 +132,7 @@ export default function GraphExplorerTab({
 
   useEffect(() => {
     let active = true;
-    apiFetch<AssetsListResponse>("/api/v1/assets?limit=200")
+    apiFetch<{assets: typeof assets}>("/api/v1/assets?view=options&limit=200")
       .then((res) => {
         if (active) setAssets(res.assets ?? []);
       })

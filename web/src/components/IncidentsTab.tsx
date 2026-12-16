@@ -7,7 +7,7 @@ import { apiFetch, formatDateTime } from "@/lib/ui-types";
 import { IncidentDiagnosis } from "./IncidentDiagnosis";
 import { changeKinds } from "@/lib/diagnosis";
 import { actions, roleLabel, stages } from "@/lib/incident-workflow";
-import { Input, Textarea } from "./ui/Input";
+import { Checkbox, Input, Textarea } from "./ui/Input";
 import { Pagination } from "./ui/Pagination";
 import { Select } from "./ui/Select";
 
@@ -129,7 +129,7 @@ function Workflow({item,refresh}:{item:IncidentDetail;refresh:()=>void}) {
       <h4 className="font-semibold">事件复盘</h4>
       {Object.entries({cause:"根本原因",resolution:"处置结果",followUp:"后续改进"}).map(([name,label])=>
         <Textarea key={name} name={name} aria-label={label} placeholder={label} rows={2} required maxLength={1500}/>)}
-      <label className="flex items-center gap-2"><input type="checkbox" checked={falsePositive}
+      <label className="flex cursor-pointer items-center gap-2"><Checkbox checked={falsePositive}
         onChange={e=>mark(e.target.checked)}/>标记误报并提交规则调整建议</label>
       {falsePositive && <Textarea name="ruleFeedback" aria-label="规则调整建议" placeholder="涉及的规则和调整建议，供管理员复核" required maxLength={1500}/>}
       <button disabled={busy} className={primary}>提交复盘并结案</button>

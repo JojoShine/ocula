@@ -1,3 +1,5 @@
+import { Prisma } from "@prisma/client";
+import { buildPaginationMeta, parsePaginationParams } from "@/lib/pagination";
 import { recordHost } from "@/lib/host-history";
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -21,13 +23,41 @@ const actionSchema = z.discriminatedUnion("action",[
 export async function GET(req: Request) {
   const auth = requireAdminSession(req);
   if (!auth.ok) return auth.response;
-  const rows = await prisma.sshDevice.findMany({
-    orderBy:{name:"asc"},
-    select:{id:true,name:true,host:true,port:true,username:true,authType:true,fingerprint:true,
-      iface:true,disk:true,paused:true,sampledAt:true,lastError:true,snapshot:true},
+  const params = new URL(req.url).searchParams;
+  const hosts = params.get("view") === "hosts";
+  const selected = hosts ? params.get("id") : null;
+  const { page, pageSize } = parsePaginationParams(params, { defaultPageSize: 10, maxPageSize: 50 });
+  const hostWhere = {
+    status: "active", statsJson: { path: ["host", "values"], not: Prisma.AnyNull },
+  } satisfies Prisma.AgentNodeWhereInput;
+  const [sshCount, agentCount] = hosts && !selected
+    ? await Promise.all([prisma.sshDevice.count(), prisma.agentNode.count({ where: hostWhere })])
+    : [0, 0];
+  const pagination = buildPaginationMeta(sshCount + agentCount, page, pageSize);
+  const start = (pagination.page - 1) * pageSize;
+  const sshTake = Math.min(pageSize, Math.max(0, sshCount - start));
+  const [rows, nodes] = await Promise.all([
+    hosts && (selected ? !selected.startsWith("ssh-") : !sshTake) ? [] : prisma.sshDevice.findMany({
+      ...(selected ? { where: { id: selected.slice(4) } } : hosts ? { skip: start, take: sshTake } : {}),
+      orderBy: [{ name: "asc" }, { id: "asc" }],
+      select:{id:true,name:true,host:true,port:true,username:true,authType:true,fingerprint:true,
+        iface:true,disk:true,paused:true,sampledAt:true,lastError:true,snapshot:true},
+    }),
+    !hosts || (selected ? !selected.startsWith("agent-") : sshTake === pageSize || !agentCount) ? [] : prisma.agentNode.findMany({
+      where: { ...hostWhere, ...(selected ? { id: selected.slice(6) } : {}) },
+      orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+      skip: Math.max(0, start - sshCount), take: pageSize - sshTake,
+      select: { id: true, name: true, version: true, status: true, statsJson: true, lastHeartbeatAt: true },
+    }),
+  ]);
+  const now = Date.now();
+  const agents = nodes.map(({statsJson, lastHeartbeatAt, ...node}) => {
+    const stats = statsJson as Prisma.JsonObject;
+    return { ...node, online: !!lastHeartbeatAt && now - +lastHeartbeatAt <= 120000,
+      hostFresh: freshHost(stats.hostReceivedAt, now), statsJson: {host: stats.host, hostReceivedAt: stats.hostReceivedAt} };
   });
   const devices = rows.map(row => ({...row, fresh:!row.paused && !row.lastError && freshHost(row.sampledAt.getTime(),Date.now())}));
-  return NextResponse.json({devices, publicKey:devicePublicKey()},{headers:{"Cache-Control":"no-store"}});
+  return NextResponse.json({devices, publicKey:devicePublicKey(), ...(hosts ? {agents, sshCount, pagination} : {})},{headers:{"Cache-Control":"no-store"}});
 }
 
 export async function POST(req: Request) {

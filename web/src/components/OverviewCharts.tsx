@@ -138,7 +138,7 @@ export function OverviewCharts({ data }: OverviewChartsProps) {
       <div className="flex flex-col justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         {/* Upper: Auth Coverage */}
         <div>
-          <div className="mb-1.5 flex items-center justify-between">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center text-xs font-semibold text-slate-900 dark:text-slate-100">
               <span>接口鉴权覆盖</span>
               <TermTooltip termKey="auth_none" />
@@ -161,7 +161,7 @@ export function OverviewCharts({ data }: OverviewChartsProps) {
               );
             })}
           </div>
-          <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+          <div className="mt-3 flex flex-wrap gap-x-3 gap-y-2 text-[11px] text-slate-500 dark:text-slate-400">
             {sortedAuth.slice(0, 4).map((item) => (
               <span key={item.authType} className="inline-flex items-center gap-1 tabular-nums">
                 <span
@@ -174,8 +174,8 @@ export function OverviewCharts({ data }: OverviewChartsProps) {
         </div>
 
         {/* Lower: Closure Rate */}
-        <div className="border-t border-slate-100 pt-3 dark:border-slate-800">
-          <div className="mb-1.5 flex items-center justify-between">
+        <div className="border-t border-slate-100 pt-4 dark:border-slate-800">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center text-xs font-semibold text-slate-900 dark:text-slate-100">
               <span>处置闭环率</span>
               <TermTooltip termKey="closure_rate" />
@@ -205,7 +205,7 @@ export function OverviewCharts({ data }: OverviewChartsProps) {
               </>
             )}
           </div>
-          <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+          <div className="mt-3 flex flex-wrap gap-x-3 gap-y-2 text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
             <span className="inline-flex items-center gap-1">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
               已修复 {fixedCount}

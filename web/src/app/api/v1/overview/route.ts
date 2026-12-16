@@ -25,6 +25,13 @@ export async function GET(req: Request) {
   const auth = requireAdminSession(req);
   if (!auth.ok) return auth.response;
 
+  const shadowCount = () => prisma.asset.count({ where: { inventoryExcluded: false, status: "shadow" } });
+  const factCount = () => prisma.riskFact.count({ where: ACTIONABLE_FACT_WHERE });
+  if (new URL(req.url).searchParams.get("summary") === "1") {
+    const [shadowAssets, openFactsTotal] = await Promise.all([shadowCount(), factCount()]);
+    return NextResponse.json({ kpi: { shadowAssets, openFactsTotal } });
+  }
+
   const now = new Date();
   const onlineSince = new Date(now.getTime() - 2 * 60 * 1000);
 
@@ -68,10 +75,10 @@ export async function GET(req: Request) {
     allRulesGovernance,
   ] = await Promise.all([
     prisma.asset.count({ where: { inventoryExcluded: false } }),
-    prisma.asset.count({ where: { inventoryExcluded: false, status: "shadow" } }),
+    shadowCount(),
     prisma.apiEndpoint.count({ where: { resourceKind: "api", asset: { inventoryExcluded: false } } }),
     prisma.apiEndpoint.count({ where: { resourceKind: "api", asset: { inventoryExcluded: false }, isShadow: true } }),
-    prisma.riskFact.count({ where: ACTIONABLE_FACT_WHERE }),
+    factCount(),
     prisma.riskFact.count({
       where: {
         ...ACTIONABLE_FACT_WHERE,

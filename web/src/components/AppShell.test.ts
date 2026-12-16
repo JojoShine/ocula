@@ -3,15 +3,27 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { AppShell, type AppShellProps } from "./AppShell";
 
-function navigation(props: Partial<AppShellProps> = {}) {
-  const html = renderToStaticMarkup(createElement(AppShell, {
+function shell(props: Partial<AppShellProps> = {}) {
+  return renderToStaticMarkup(createElement(AppShell, {
     activeTab: "health", username: "test", children: null,
     onTabChange: () => {}, onLogout: () => {}, ...props,
   }));
-  return html.match(/<nav\b[^>]*>([\s\S]*?)<\/nav>/)?.[1] ?? "";
+}
+
+function navigation(props: Partial<AppShellProps> = {}) {
+  return shell(props).match(/<nav\b[^>]*>([\s\S]*?)<\/nav>/)?.[1] ?? "";
 }
 
 describe("console navigation", () => {
+  it("opens the guide inside the console for admins and members", () => {
+    for (const role of [undefined, "ops"]) {
+      const html = shell({ role });
+      expect(html).toMatch(/<button[^>]*aria-label="操作指南"[^>]*aria-haspopup="dialog"/);
+      expect(html).toMatch(/<dialog[^>]*aria-label="操作指南"/);
+      expect(html).not.toContain("github.com");
+    }
+  });
+
   it("shows six groups with only the active section expanded", () => {
     const nav = navigation({ activeTab: "agents", badges: { inbox: 4, facts: 120 } });
     expect(nav.match(/aria-expanded="false"/g)).toHaveLength(5);

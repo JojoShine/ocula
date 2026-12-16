@@ -30,6 +30,7 @@ COPY web/package.json web/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 
 COPY web/ ./
+COPY docs/ /app/docs/
 ARG NEXT_PUBLIC_OCULA_BASE_PATH=""
 ENV NEXT_TELEMETRY_DISABLED=1 \
     NEXT_PUBLIC_OCULA_BASE_PATH=${NEXT_PUBLIC_OCULA_BASE_PATH}

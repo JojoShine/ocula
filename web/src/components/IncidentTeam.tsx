@@ -3,8 +3,8 @@
 import { useEffect, useState } from "react";
 import { ChevronRight, Inbox, Mail, MailOpen } from "lucide-react";
 import { actions, roles, roleLabel } from "@/lib/incident-workflow";
-import { apiFetch, formatDateTime } from "@/lib/ui-types";
-import { Input } from "./ui/Input";
+import { apiFetch, formatDateTime, type PaginationMeta } from "@/lib/ui-types";
+import { Checkbox, Input } from "./ui/Input";
 import { Pagination } from "./ui/Pagination";
 import { Select } from "./ui/Select";
 
@@ -13,11 +13,13 @@ const muted="text-xs leading-5 text-slate-500 dark:text-slate-400";
 const primary="rounded-lg bg-cyan-700 px-4 py-2 text-white hover:bg-cyan-600 disabled:opacity-50";
 const membersUrl="/api/v1/incidents/members";
 type Member={username:string;email?:string|null;role:string;businessIds:string[];enabled:boolean;revision?:number};
-type Team={mailEnabled:boolean;adminEmailSet:boolean;members:Member[];businesses:{id:string;name:string}[]};
+type Team={pagination:PaginationMeta;mailEnabled:boolean;adminEmailSet:boolean;members:Member[];businesses:{id:string;name:string}[]};
 const empty:Member={username:"",role:"ops",businessIds:[],enabled:true};
 
 export function IncidentMembers() {
   const [data,setData]=useState<Team>();
+  const [page,turn]=useState(1);
+  const [size,resize]=useState(10);
   const [draft,edit]=useState(empty);
   const [error,warn]=useState("");
   const [busy,save]=useState(false);
@@ -25,9 +27,9 @@ export function IncidentMembers() {
   const editing=draft.revision!==undefined;
   useEffect(()=>{
     const c=new AbortController();
-    apiFetch<Team>(membersUrl,{signal:c.signal}).then(setData).catch(e=>{if(!c.signal.aborted) warn(e.message);});
+    apiFetch<Team>(membersUrl+"?page="+page+"&pageSize="+size,{signal:c.signal}).then(result=>{if (!c.signal.aborted) setData(result);}).catch(e=>{if(!c.signal.aborted) warn(e.message);});
     return ()=>c.abort();
-  },[refresh]);
+  },[refresh,page,size]);
   return <div className="space-y-4 text-sm">
     {error && <p role="alert" className="text-rose-500">{error}</p>}
     {data && <div className="grid items-start gap-4 xl:grid-cols-2">
@@ -57,27 +59,29 @@ export function IncidentMembers() {
           options={Object.entries(roles).map(([value,label])=>({value,label}))}/>
         <p className={muted}>所有成员可查看授权业务的事件并参与处置。业务负责人可分派，安全和运维人员分别接收风险与运行告警。业务档案的负责人填写登录账号即可自动分派新事件。</p>
         <fieldset><legend>授权业务</legend>
-          <div className="mt-2 grid max-h-52 gap-2 overflow-auto sm:grid-cols-2">
+          <div className="-mx-2 mt-2 grid max-h-52 gap-1 overflow-auto sm:grid-cols-2">
             {!data.businesses.length && <span className={muted}>请先添加业务</span>}
-            {data.businesses.map(b=><label key={b.id} className="flex items-center gap-2 break-all">
-              <input type="checkbox" checked={draft.businessIds.includes(b.id)} onChange={e=>edit({...draft,businessIds:e.target.checked?
+            {data.businesses.map(b=><label key={b.id} className="flex cursor-pointer items-center gap-2 break-all rounded-lg px-2 py-1.5 hover:bg-slate-100 dark:hover:bg-slate-800/70">
+              <Checkbox checked={draft.businessIds.includes(b.id)} onChange={e=>edit({...draft,businessIds:e.target.checked?
                 [...draft.businessIds,b.id]:draft.businessIds.filter(id=>id!==b.id)})}/>{b.name}</label>)}
           </div>
         </fieldset>
-        <label className="flex items-center gap-2"><input type="checkbox" checked={draft.enabled}
+        <label className="flex cursor-pointer items-center gap-2"><Checkbox checked={draft.enabled}
           onChange={e=>edit({...draft,enabled:e.target.checked})}/>启用账号</label>
         <div className="flex items-center gap-4"><button className={primary} disabled={busy}>{editing?"保存变更":"创建账号"}</button>
           {editing && <button type="button" onClick={()=>{edit(empty);warn("");}}>取消</button>}</div>
         {editing && <p className={muted}>保存后成员需重新登录。收回权限前，请先转派该成员的未结事件。</p>}
       </form>
       <section className={panel+" divide-y divide-slate-200 dark:divide-slate-800"}>
-        <h2 className="p-4 font-semibold">协作成员 · {data.members.length}</h2>
+        <h2 className="p-4 font-semibold">协作成员 · {data.pagination.total}</h2>
         {data.members.map(m=><button key={m.username} className="flex w-full items-center justify-between gap-3 p-4 text-left hover:bg-slate-400/10"
           disabled={busy} onClick={()=>{edit({...m,businessIds:m.businessIds.filter(id=>data.businesses.some(b=>b.id===id))});warn("");}}>
           <span className="min-w-0 break-all">{m.username} · {roleLabel(m.role)}{!m.enabled && " · 已停用"}
             <span className={muted+" mt-1 block"}>{m.email && m.email+" · "}{data.businesses.filter(b=>m.businessIds.includes(b.id)).map(b=>b.name).join("、")||"无授权业务"}</span>
           </span><span className="shrink-0 text-cyan-600 dark:text-cyan-300">编辑</span>
         </button>)}
+        <Pagination label="协作成员分页" compact className="px-4" page={data.pagination.page} pageSize={size}
+          total={data.pagination.total} onPageChange={turn} onPageSizeChange={n=>{resize(n);turn(1);}} />
       </section>
     </div>}
   </div>;

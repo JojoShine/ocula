@@ -45,3 +45,19 @@ export function collectionHealth(agent:Pick<AgentNodeDTO,"status"|"online"|"stat
   if (!stats.sentEvents) return result("暂无流量","本次启动后未发送事件");
   return result("正常","采集计数已更新");
 }
+
+export const agentFilters=["全部节点","在线","离线","需关注","可升级","已吊销"];
+
+export function nodeStatus(agent: Pick<AgentNodeDTO, "mode"|"version"|"online"|"status"|"statsJson">, release: string|null, now: number) {
+  const health=collectionHealth(agent,now);
+  const active=agent.status==="active";
+  const version=versionState(agent.version,release);
+  const managed=active && agent.mode!=="replay";
+  const tags=[agentFilters[0],active?agent.online?"在线":"离线":"已吊销"];
+  if (["需关注","数据不足"].includes(health.state)) tags.push("需关注");
+  if (managed && version==="可升级") tags.push("可升级");
+  return {health,version,managed,tags};
+}
+
+export type NodeQuery = { filter: string; query: string; page: number; size: number };
+export type NodeSummary = { counts: Record<string, number>; changes: number; at: number; page: number; total: number };

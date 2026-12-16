@@ -1,3 +1,4 @@
+import { optionalPagination } from "@/lib/pagination";
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -62,8 +63,11 @@ export async function GET(req: Request) {
   if (!auth.ok) return auth.response;
 
   const nowMs = Date.now();
+  const params = new URL(req.url).searchParams;
+  const {range, pagination} = await optionalPagination(params, () => prisma.ingestWhitelist.count());
   const whitelists = await prisma.ingestWhitelist.findMany({
-    orderBy: [{ createdAt: "desc" }],
+    ...range,
+    orderBy: [{ createdAt: "desc" }, { id: "asc" }],
     include: {
       asset: {
         select: {
@@ -95,7 +99,7 @@ export async function GET(req: Request) {
     };
   });
 
-  return NextResponse.json({ whitelists: enriched, total: enriched.length });
+  return NextResponse.json({ whitelists: enriched, total: pagination?.total ?? enriched.length, pagination });
 }
 
 export async function POST(req: Request) {

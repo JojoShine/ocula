@@ -1,3 +1,4 @@
+import { optionalPagination } from "@/lib/pagination";
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -35,8 +36,11 @@ export async function GET(req: Request) {
   const auth = requireAdminSession(req);
   if (!auth.ok) return auth.response;
 
+  const params = new URL(req.url).searchParams;
+  const {range, pagination} = await optionalPagination(params, () => prisma.riskRule.count());
   const rules = await prisma.riskRule.findMany({
-    orderBy: [{ isBuiltin: "desc" }, { createdAt: "desc" }],
+    ...range,
+    orderBy: [{ isBuiltin: "desc" }, { createdAt: "desc" }, { id: "asc" }],
     include: {
       _count: {
         select: {
@@ -53,7 +57,7 @@ export async function GET(req: Request) {
     factsCount: _count.riskFacts,
   }));
 
-  return NextResponse.json({ rules: items, total: items.length });
+  return NextResponse.json({ rules: items, total: pagination?.total ?? items.length, pagination });
 }
 
 export async function POST(req: Request) {

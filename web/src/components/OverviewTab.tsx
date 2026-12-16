@@ -270,8 +270,8 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
       {/* 3. Three-Column Ranking Cards */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
         {/* 3a. Sensitive Data Exposure */}
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-          <div className="mb-3 flex items-center justify-between">
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center text-sm font-semibold text-slate-900 dark:text-slate-100">
               <span>敏感字段分布</span>
               <TermTooltip termKey="reverse_trace" />
@@ -288,7 +288,7 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
                   onClick={() => onNavigateTab?.("graph", { dataType: item.dataType })}
                   className="cursor-pointer rounded-lg p-1.5 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/70"
                 >
-                  <div className="flex items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
                       <span
                         className={`rounded border px-1 py-0.5 text-[10px] font-semibold ${
@@ -303,7 +303,7 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
                       {item.endpointCount} 接口 · {item.totalHits} 命中
                     </span>
                   </div>
-                  <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                  <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
                     <div
                       style={{ width: `${Math.max(6, (item.totalHits / maxDistHits) * 100)}%` }}
                       className={`h-full rounded-full ${LEVEL_BAR_CLASS[item.level] ?? "bg-sky-500"}`}
@@ -316,8 +316,8 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
         </div>
 
         {/* 3b. Top 6 Risky Rules */}
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-          <div className="mb-3 flex items-center justify-between">
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center text-sm font-semibold text-slate-900 dark:text-slate-100">
               <span>历史规则命中 Top 6</span>
               <TermTooltip termKey="in_the_wild" />
@@ -332,7 +332,7 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
                 <div
                   key={rule.code}
                   onClick={() => onNavigateTab?.("facts", { ruleCode: rule.code })}
-                  className="cursor-pointer rounded-lg border border-slate-100 px-2.5 py-2 transition-colors hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700"
+                  className="cursor-pointer rounded-lg border border-slate-100 p-3 transition-colors hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate text-xs font-medium text-slate-900 dark:text-slate-100">
@@ -346,7 +346,7 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
                       {SEVERITY_LABEL[rule.severity] ?? rule.severity}
                     </span>
                   </div>
-                  <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500 dark:text-slate-400">
                     <div className="flex items-center gap-1.5">
                       {rule.owaspApiTag && (
                         <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
@@ -371,8 +371,8 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
         </div>
 
         {/* 3c. Top 5 Risky Exposed Assets */}
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-          <div className="mb-3 flex items-center justify-between">
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               资产概况 Top 5
             </span>
@@ -386,7 +386,7 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
                 <div
                   key={asset.id}
                   onClick={() => onNavigateTab?.("assets", { assetId: asset.id })}
-                  className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-slate-100 px-2.5 py-2 transition-colors hover:border-cyan-300 dark:border-slate-800 dark:hover:border-cyan-800"
+                  className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-slate-100 p-3 transition-colors hover:border-cyan-300 dark:border-slate-800 dark:hover:border-cyan-800"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
@@ -399,7 +399,7 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
                         </span>
                       )}
                     </div>
-                    <div className="mt-1 flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                    <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                       <span>{EXPOSURE_LABEL[asset.exposure] ?? asset.exposure}</span>
                       <span>·</span>
                       <span className="tabular-nums">{asset.endpointCount} 接口</span>

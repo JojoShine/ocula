@@ -1,6 +1,7 @@
 "use client";
 
 import React, { forwardRef } from "react";
+import { Check } from "lucide-react";
 
 export type InputSize = "sm" | "md";
 
@@ -119,11 +120,15 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
 
 export function Checkbox(props: Omit<React.InputHTMLAttributes<HTMLInputElement>, "type" | "className">) {
   return (
-    <input
-      {...props}
-      type="checkbox"
-      className="size-3.5 shrink-0 cursor-pointer rounded align-middle accent-cyan-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/30 disabled:cursor-not-allowed disabled:opacity-50 dark:[color-scheme:dark]"
-    />
+    <span className="relative inline-flex size-4 shrink-0 align-middle">
+      <input
+        {...props}
+        type="checkbox"
+        className="peer size-full cursor-pointer appearance-none rounded border border-slate-400 bg-white transition-colors checked:border-cyan-700 checked:bg-cyan-700 enabled:hover:border-cyan-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-600 dark:bg-slate-950 dark:checked:border-cyan-500 dark:checked:bg-cyan-500 forced-colors:appearance-auto"
+      />
+      <Check aria-hidden="true" strokeWidth={3}
+        className="pointer-events-none absolute inset-0 m-auto hidden size-3 text-white peer-checked:block peer-disabled:opacity-50 dark:text-slate-950 forced-colors:!hidden" />
+    </span>
   );
 }
 

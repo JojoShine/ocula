@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { AlertTriangle, Eye, RefreshCw, RotateCcw, ShieldCheck } from "lucide-react";
 import { DataTable } from "@/components/ui/DataTable";
 import { ConfirmButton } from "@/components/ui/ConfirmDialog";
@@ -10,7 +10,7 @@ import { Select, type SelectOption } from "@/components/ui/Select";
 import { TermTooltip } from "@/components/ui/TermTooltip";
 import {
   apiFetch, formatDateTime, formatRelativeTime, SEVERITY_BADGE_CLASS, SEVERITY_LABEL,
-  type AssetItemDTO, type AssetsListResponse, type Severity,
+  type AssetItemDTO, type PaginationMeta, type Severity,
 } from "@/lib/ui-types";
 
 type RuleMode = "enforce" | "observe";
@@ -74,8 +74,15 @@ function formatVersion(v?: string): string {
 export function RulesWhitelistsPanel() {
   const [rules, setRules] = useState<RuleItem[]>([]);
   const [whitelists, setWhitelists] = useState<WhitelistItem[]>([]);
-  const [assets, setAssets] = useState<AssetItemDTO[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [targets, setTargets] = useState<SelectOption<string>[]>([]);
+  const [search, setSearch] = useState("");
+  const [ruleMeta, setRuleMeta] = useState<PaginationMeta>();
+  const [wlMeta, setWlMeta] = useState<PaginationMeta>();
+  const [ruleVersion, refreshRules] = useState(0);
+  const [wlVersion, refreshWhitelists] = useState(0);
+  const [rulesLoading, setRulesLoading] = useState(false);
+  const [wlLoading, setWlLoading] = useState(false);
+  const loading = rulesLoading || wlLoading;
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [rulePage, setRulePage] = useState(1);
@@ -92,35 +99,67 @@ export function RulesWhitelistsPanel() {
     ruleCode: "", jsonPath: "", reason: "", ttl: "30" as WhitelistTtlValue,
   });
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [rRes, wRes, aRes] = await Promise.all([
-        apiFetch<{ rules: RuleItem[] }>("/api/v1/rules"),
-        apiFetch<{ whitelists: WhitelistItem[] }>("/api/v1/whitelists"),
-        apiFetch<AssetsListResponse>("/api/v1/assets").catch(() => ({ assets: [], total: 0 })),
-      ]);
-      setRules(rRes.rules ?? []);
-      setWhitelists(wRes.whitelists ?? []);
-      setAssets(aRes.assets ?? []);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "加载规则与白名单失败");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  useEffect(() => {
+    const {scope} = wlForm;
+    setTargets([]);
+    if (scope !== "asset" && scope !== "endpoint") return;
+    const controller = new AbortController();
+    const {signal} = controller;
+    const timer = setTimeout(async () => {
+      const params = new URLSearchParams({view: scope === "asset" ? "options" : "endpoint-options", search, limit:"50"});
+      try {
+        const url = "/api/v1/assets?" + params;
+        if (scope === "asset") {
+          const data = await apiFetch<{assets: Pick<AssetItemDTO, "id" | "host" | "serviceName">[]}>(url, {signal});
+          if (!signal.aborted) setTargets(data.assets.map(a => ({
+            value: a.id, label: a.serviceName ? `${a.host} (${a.serviceName})` : a.host,
+          })));
+        } else {
+          const data = await apiFetch<{endpoints: {id:string; method:string; normalizedPath:string; asset:{host:string}}[]}>(url, {signal});
+          if (!signal.aborted) setTargets(data.endpoints.map(ep => ({
+            value: ep.id, label: `${ep.method} ${ep.asset.host}${ep.normalizedPath}`,
+          })));
+        }
+      } catch (err) {
+        if (!signal.aborted) setError(err instanceof Error ? err.message : "加载白名单目标失败");
+      }
+    }, search ? 220 : 0);
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [wlForm.scope, search]);
 
   useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+    const controller = new AbortController();
+    const {signal} = controller;
+    setRulesLoading(true);
+    apiFetch<{rules: RuleItem[]; pagination: PaginationMeta}>(
+      `/api/v1/rules?page=${rulePage}&pageSize=${rulePageSize}`, {signal}
+    ).then(data => {
+      if (signal.aborted) return;
+      setRules(data.rules);
+      setRuleMeta(data.pagination);
+      setRulePage(data.pagination.page);
+    }).catch(err => {
+      if (!signal.aborted) setError(err instanceof Error ? err.message : "加载列表失败");
+    }).finally(() => { if (!signal.aborted) setRulesLoading(false); });
+    return () => controller.abort();
+  }, [rulePage, rulePageSize, ruleVersion]);
 
-  const assetOptions: SelectOption<string>[] = assets.map((a) => ({
-    value: a.id, label: a.serviceName ? `${a.host} (${a.serviceName})` : a.host,
-  }));
-  const endpointOptions: SelectOption<string>[] = assets.flatMap((a) =>
-    a.endpoints.map((ep) => ({ value: ep.id, label: `${ep.method} ${a.host}${ep.normalizedPath}` }))
-  );
+  useEffect(() => {
+    const controller = new AbortController();
+    const {signal} = controller;
+    setWlLoading(true);
+    apiFetch<{whitelists: WhitelistItem[]; pagination: PaginationMeta}>(
+      `/api/v1/whitelists?page=${wlPage}&pageSize=${wlPageSize}`, {signal}
+    ).then(data => {
+      if (signal.aborted) return;
+      setWhitelists(data.whitelists);
+      setWlMeta(data.pagination);
+      setWlPage(data.pagination.page);
+    }).catch(err => {
+      if (!signal.aborted) setError(err instanceof Error ? err.message : "加载列表失败");
+    }).finally(() => { if (!signal.aborted) setWlLoading(false); });
+    return () => controller.abort();
+  }, [wlPage, wlPageSize, wlVersion]);
 
   async function patchRule(rule: RuleItem, payload: Record<string, unknown>, errMsg: string) {
     setBusyId(rule.id);
@@ -144,7 +183,7 @@ export function RulesWhitelistsPanel() {
     try {
       await apiFetch("/api/v1/rules", { method: "POST", body: JSON.stringify(ruleForm) });
       setRuleForm({ code: "", name: "", severity: "high", mode: "observe", description: "", remediation: "" });
-      await loadAll();
+      refreshRules(n => n + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : "新建规则失败");
     }
@@ -164,10 +203,10 @@ export function RulesWhitelistsPanel() {
         reason: wlForm.reason.trim(),
         ttlDays: wlForm.ttl === "permanent" ? null : Number(wlForm.ttl),
       };
-      const res = await apiFetch<{ ok: boolean; whitelist: WhitelistItem }>("/api/v1/whitelists", {
+      await apiFetch("/api/v1/whitelists", {
         method: "POST", body: JSON.stringify(payload),
       });
-      setWhitelists((prev) => [res.whitelist, ...prev]);
+      refreshWhitelists(n => n + 1);
       setWlPage(1);
       setWlForm({ scope: "rule", assetId: "", endpointId: "", ruleCode: "", jsonPath: "", reason: "", ttl: "30" });
     } catch (err) {
@@ -195,27 +234,13 @@ export function RulesWhitelistsPanel() {
     setError(null);
     try {
       await apiFetch(`/api/v1/whitelists/${id}`, { method: "DELETE" });
-      setWhitelists((prev) => prev.filter((w) => w.id !== id));
+      refreshWhitelists(n => n + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : "删除白名单失败");
     } finally {
       setBusyId(null);
     }
   }
-
-  const ruleTotalPages = Math.max(1, Math.ceil(rules.length / rulePageSize));
-  const safeRulePage = Math.min(Math.max(1, rulePage), ruleTotalPages);
-  const pagedRules = useMemo(() => {
-    const start = (safeRulePage - 1) * rulePageSize;
-    return rules.slice(start, start + rulePageSize);
-  }, [rules, safeRulePage, rulePageSize]);
-
-  const wlTotalPages = Math.max(1, Math.ceil(whitelists.length / wlPageSize));
-  const safeWlPage = Math.min(Math.max(1, wlPage), wlTotalPages);
-  const pagedWhitelists = useMemo(() => {
-    const start = (safeWlPage - 1) * wlPageSize;
-    return whitelists.slice(start, start + wlPageSize);
-  }, [whitelists, safeWlPage, wlPageSize]);
 
   return (
     <div className="space-y-4">
@@ -237,7 +262,7 @@ export function RulesWhitelistsPanel() {
               why="新规则试跑时先开观察模式可防止线上告警风暴。"
             />
           </h3>
-          <button type="button" onClick={() => void loadAll()} disabled={loading} className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800">
+          <button type="button" onClick={() => { setError(null); refreshRules(n=>n+1); refreshWhitelists(n=>n+1); }} disabled={loading} className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800">
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />刷新
           </button>
         </div>
@@ -257,7 +282,7 @@ export function RulesWhitelistsPanel() {
       {/* 2. 检测规则治理列表 */}
       <div className={CARD_CLS}>
         <h3 className="mb-3 flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-          <span>检测规则库（{rules.length}）</span>
+          <span>检测规则库（{ruleMeta?.total ?? 0}）</span>
           <span className="inline-flex items-center text-xs font-normal text-slate-500 dark:text-slate-400">
             含在野利用情报与版本/观察模式治理<TermTooltip termKey="in_the_wild" />
           </span>
@@ -269,7 +294,7 @@ export function RulesWhitelistsPanel() {
           <th>命中</th>
           <th className="text-right">治理操作</th>
         </>}>
-          {pagedRules.map((r) => {
+          {rules.map((r) => {
             const mode: RuleMode = r.mode === "observe" ? "observe" : "enforce";
             const overridden = hasOverride(r.localOverrideJson);
             const isBusy = busyId === r.id;
@@ -333,10 +358,9 @@ export function RulesWhitelistsPanel() {
           })}
         </DataTable>
         <Pagination label="规则库分页"
-          page={safeRulePage}
+          page={ruleMeta?.page ?? 1}
           pageSize={rulePageSize}
-          total={rules.length}
-          totalPages={ruleTotalPages}
+          total={ruleMeta?.total ?? 0}
           onPageChange={setRulePage}
           onPageSizeChange={(n) => {
             setRulePageSize(n);
@@ -353,11 +377,15 @@ export function RulesWhitelistsPanel() {
           <TermTooltip termKey="whitelist" />
         </h3>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Select<WhitelistScope> size="md" ariaLabel="白名单作用域" value={wlForm.scope} onChange={(v) => setWlForm({ ...wlForm, scope: v, assetId: "", endpointId: "" })} options={WHITELIST_SCOPE_OPTIONS} className="w-full" />
-          {wlForm.scope === "asset" ? (
-            <Select<string> size="md" ariaLabel="目标资产" value={wlForm.assetId} onChange={(v) => setWlForm({ ...wlForm, assetId: v })} options={assetOptions} placeholder={assetOptions.length ? "选择目标资产" : "暂无资产"} className="w-full" />
-          ) : wlForm.scope === "endpoint" ? (
-            <Select<string> size="md" ariaLabel="目标接口" value={wlForm.endpointId} onChange={(v) => setWlForm({ ...wlForm, endpointId: v })} options={endpointOptions} placeholder={endpointOptions.length ? "选择目标接口" : "暂无接口"} className="w-full" />
+          <Select<WhitelistScope> size="md" ariaLabel="白名单作用域" value={wlForm.scope} onChange={(v) => { setSearch(""); setWlForm({ ...wlForm, scope: v, assetId: "", endpointId: "" }); }} options={WHITELIST_SCOPE_OPTIONS} className="w-full" />
+          {wlForm.scope === "asset" || wlForm.scope === "endpoint" ? (
+            <div className="space-y-2">
+              <Input aria-label="搜索白名单目标" placeholder="按域名或路径搜索（最多显示 50 条）" value={search}
+                onChange={e => { setSearch(e.target.value); setWlForm({...wlForm, assetId:"", endpointId:""}); }} />
+              <Select ariaLabel={wlForm.scope === "asset" ? "目标资产" : "目标接口"} options={targets}
+                value={wlForm.assetId || wlForm.endpointId} placeholder="选择白名单目标" className="w-full"
+                onChange={v => setWlForm({...wlForm, [wlForm.scope === "asset" ? "assetId" : "endpointId"]: v})} />
+            </div>
           ) : (
             <Input size="md" value={wlForm.ruleCode} onChange={(e) => setWlForm({ ...wlForm, ruleCode: e.target.value })} placeholder={wlForm.scope === "rule" ? "规则编号（必填，如 PII_PHONE）" : "规则编号（可选）"} required={wlForm.scope === "rule"} />
           )}
@@ -376,7 +404,7 @@ export function RulesWhitelistsPanel() {
       {/* 4. 白名单生命周期治理列表 */}
       <div className={CARD_CLS}>
         <h3 className="mb-3 flex items-center text-sm font-semibold text-slate-900 dark:text-slate-100">
-          <span>采集白名单（{whitelists.length}）</span>
+          <span>采集白名单（{wlMeta?.total ?? 0}）</span>
           <TermTooltip
             title="白名单生命周期与漂移熔断"
             summary="白名单默认设 TTL 到期时间，并记录基线特征；若敏感级别升级、出现新 L3/L4 字段或批量命中激增将自动漂移失效 (drifted)。"
@@ -392,7 +420,7 @@ export function RulesWhitelistsPanel() {
         </>}>
           {whitelists.length === 0 ? (
             <tr><td colSpan={5} className="text-center text-slate-500 dark:text-slate-400">暂无白名单规则</td></tr>
-          ) : pagedWhitelists.map((w) => {
+          ) : whitelists.map((w) => {
             const eff = w.effectiveStatus || w.status;
             const isDrifted = eff === "drifted";
             const isExpired = eff === "expired" || w.isExpired;
@@ -476,10 +504,9 @@ export function RulesWhitelistsPanel() {
         </DataTable>
         <Pagination label="白名单分页"
           compact
-          page={safeWlPage}
+          page={wlMeta?.page ?? 1}
           pageSize={wlPageSize}
-          total={whitelists.length}
-          totalPages={wlTotalPages}
+          total={wlMeta?.total ?? 0}
           onPageChange={setWlPage}
           onPageSizeChange={(n) => {
             setWlPageSize(n);

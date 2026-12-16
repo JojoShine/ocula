@@ -3,7 +3,7 @@ import { z } from "zod";
 import { jsonError, parseJsonBody, requireAdminSession, writeAuditLog } from "@/lib/api-auth";
 import { assignEndpoint, businessRule, type ApiGroup, type Business, type BusinessRule, type Inventory, type Resource } from "@/lib/business";
 import { ACTIONABLE_FACT_WHERE } from "@/lib/fact-eligibility";
-import { businessHealth, type BusinessHealth, type HealthEndpoint } from "@/lib/business-health";
+import { businessHealth, healthPage, windowCount, windowMs, type BusinessHealth, type HealthEndpoint } from "@/lib/business-health";
 import { callEdges } from "@/lib/incident-diagnosis";
 import { businessEndpoints, visitBuckets } from "@/lib/business-traffic";
 import { freshHost } from "@/lib/host-metrics";
@@ -36,9 +36,10 @@ async function inventory(now:number,health:boolean):Promise<Resource[]> {
   for (const d of devices) resources.push({key:"ssh:"+d.id,name:d.name+" · "+d.host,type:"SSH",host:d.host.toLowerCase(),paused:d.paused,
     alerts:d.paused&&!d.lastError?0:d._count.alerts,
     state:d.lastError?"采集失败":d.paused?"已暂停":freshHost(+d.sampledAt,now)?"正常":"采样过期"});
+  const checkCounts = new Map(counts.map(c=>[c.id,c]));
   for (const m of monitors) {
     const last = m.checks[0];
-    const stats = counts.find(c=>c.id===m.id);
+    const stats = checkCounts.get(m.id);
     resources.push({key:"monitor:"+m.id,name:m.name+" · "+m.host+(m.port?":"+m.port:"")+m.path,
       label:m.name,host:m.host,port:m.port,path:m.path,paused:m.paused,
       type:kinds[m.kind as keyof typeof kinds],alerts:m.paused?0:m._count.alerts,
@@ -47,6 +48,9 @@ async function inventory(now:number,health:boolean):Promise<Resource[]> {
   }
   return resources;
 }
+
+// Reuse just the last admin summary while paging within the one-minute refresh cycle.
+let lastHealth: BusinessHealth | undefined;
 
 export async function GET(req:Request) {
   const auth = requireAdminSession(req);
@@ -58,17 +62,25 @@ export async function GET(req:Request) {
   const at = Date.now();
   const health = params.get("health")==="1";
   const topology = params.get("topology")==="1";
+  const list = !health && !topology && !scope && params.get("view")==="list";
+  const pagedHealth = health && params.get("view")==="list";
+  const filter = params.get("filter") ?? "全部业务";
+  const respond = (data: unknown) => Response.json(data, { headers: { "Cache-Control": "no-store" } });
+  if (pagedHealth && lastHealth && params.get("at") === String(lastHealth.at) && at - lastHealth.at < 60000) {
+    return respond(healthPage(lastHealth, page, pageSize, filter, search));
+  }
   const [groups,resources,endpoints,risks,visits,links] = await Promise.all([
     prisma.businessSystem.findMany({orderBy:{name:"asc"},include:{agents:ids,devices:ids,monitors:ids}}),
     inventory(at,health),
     businessEndpoints(prisma),
     prisma.riskFact.groupBy({by:["endpointId"],where:ACTIONABLE_FACT_WHERE,_count:{id:true}}),
-    health ? visitBuckets(prisma,at) : [],
+    health ? visitBuckets(prisma,at,2) : [],
     topology ? callEdges(new Date(at-86400000),new Date(at)) : undefined,
   ]);
+  const byKey = new Map(resources.map(r=>[r.key,r]));
   const systems:Business[] = groups.map(({agents,devices,monitors,rules,...g})=>{
     const keys = [...agents.map(a=>"agent:"+a.id),...devices.map(d=>"ssh:"+d.id),...monitors.map(m=>"monitor:"+m.id)];
-    const linked = resources.filter(r=>keys.includes(r.key));
+    const linked = keys.map(key=>byKey.get(key)).filter(r=>r!==undefined);
     const web = linked.filter(r=>["HTTP","HTTPS"].includes(r.type) && r.state!=="已暂停");
     const alerts = linked.reduce((n,r)=>n+r.alerts,0);
     const missing = linked.some(r=>r.state!=="正常") || linked.length<keys.length;
@@ -103,8 +115,28 @@ export async function GET(req:Request) {
     if (search && !(e.method+" "+e.host+(e.observedPort?":"+e.observedPort:"")+e.normalizedPath).toLowerCase().includes(search)) continue;
     matches.push({...e,assigned:id,reason,risks:count});
   }
-  if (health) return Response.json({at,systems:businessHealth(systems,resources,assigned,visits)} satisfies BusinessHealth,
-    {headers:{"Cache-Control":"no-store"}});
+  if (health) {
+    // Only a currently abnormal window can have a consecutive history to display.
+    let rows = businessHealth(systems, resources, assigned, visits);
+    if (rows.some(row => row.abnormalWindows > 0)) {
+      const history = await visitBuckets(prisma, at - 2 * windowMs, windowCount - 2);
+      if (history.length) {
+        const older = history.map(bucket => ({...bucket, index: bucket.index + 2}));
+        rows = businessHealth(systems, resources, assigned, [...visits, ...older]);
+      }
+    }
+    const snapshot = {at, systems: rows};
+    if (!pagedHealth) return respond(snapshot);
+    lastHealth = snapshot;
+    return respond(healthPage(snapshot, page, pageSize, filter, search));
+  }
+  if (list) {
+    const current = Math.min(page, Math.max(1, Math.ceil(systems.length / pageSize)));
+    return respond({
+      systems: systems.slice((current - 1) * pageSize, current * pageSize), page: current, total: systems.length,
+      count: endpoints.length, unassigned, conflicts, rows: [], resources: [], monitorHosts: [], apiGroups: [],
+    } satisfies Inventory);
+  }
   const current = Math.min(page,Math.max(1,Math.ceil(matches.length/pageSize)));
   return Response.json({systems,resources,links,monitorHosts:allowedHosts(),apiGroups:[...apiGroups.values()],count:endpoints.length,unassigned,conflicts,total:matches.length,page:current,
     rows:matches.slice((current-1)*pageSize,current*pageSize)} satisfies Inventory,{headers:{"Cache-Control":"no-store"}});

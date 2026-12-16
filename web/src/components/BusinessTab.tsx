@@ -214,11 +214,10 @@ export function BusinessTab({topology,switchView,initialScope=""}:{topology:bool
   const [saving,busy] = useState(false);
   const reload = ()=>refresh(n=>n+1);
   const overview = !scope;
-  const request = topology ? "topology=1" : new URLSearchParams({scope,q:query,page:String(page),pageSize:String(size)}).toString();
+  const request = topology ? "topology=1" : new URLSearchParams({scope,view:overview&&!editing?"list":"detail",q:query,page:String(page),pageSize:String(size)}).toString();
   const item = data?.systems.find(s=>s.id===scope);
   const groups = data?.systems??[];
-  const pages = Math.max(1,Math.ceil(groups.length/size));
-  const current = overview?Math.min(page,pages):data?.page??1;
+  const current = data?.page??1;
   const isSystem = !!scope && !["all","unassigned","conflicts"].includes(scope);
   function open(next:string) {
     edit(false);setScope(next);turn(1);search("");reload();
@@ -242,7 +241,7 @@ export function BusinessTab({topology,switchView,initialScope=""}:{topology:bool
     finally {busy(false);}
   }
   const pager = <Pagination label={overview?"业务系统分页":"业务接口分页"} page={current} pageSize={size}
-    total={overview?groups.length:data?.total??0} onPageChange={turn} onPageSizeChange={n=>{resize(n);turn(1);}}/>;
+    total={data?.total??0} onPageChange={turn} onPageSizeChange={n=>{resize(n);turn(1);}}/>;
   if (!data) return <p>{error||"读取业务系统中…"}</p>;
   if (topology) return <section className="min-w-0 space-y-4 text-sm tabular-nums">
     <div className="flex items-center justify-between gap-2">
@@ -274,11 +273,11 @@ export function BusinessTab({topology,switchView,initialScope=""}:{topology:bool
       </div>}
     </div>
     {error && <p role="alert" className="text-rose-500">{error}</p>}
-    {isSystem&&!item ? <p>{loaded===request?"该系统已不存在。":"正在读取业务系统…"}</p> : editing ? <BusinessForm item={item} data={data} done={open}/> :
+    {(overview || editing) && request!==loaded ? (!error && <p>正在读取业务系统…</p>) : isSystem&&!item ? <p>{loaded===request?"该系统已不存在。":"正在读取业务系统…"}</p> : editing ? <BusinessForm item={item} data={data} done={open}/> :
       overview ? <>
         <p className={muted}>近 24 小时可用率按已启用的 HTTP(S) 成功次数占比计算。资源异常提示关联的主机或服务需要排查，实际业务影响需进一步确认。</p>
         {!groups.length && <div className={panel}>暂无业务系统。新建系统后，可按域名、IP、端口和路径归集 API，关联主机与服务。</div>}
-        <div className="grid gap-4 xl:grid-cols-2">{groups.slice((current-1)*size,current*size).map(g=>
+        <div className="grid gap-4 xl:grid-cols-2">{groups.map(g=>
           <button key={g.id} className={panel+" min-w-0 space-y-4 text-left transition hover:border-cyan-500"} onClick={()=>open(g.id)}>
             <Overview item={g}/>
             <div className="flex items-center justify-between border-t border-slate-200 pt-3 dark:border-slate-800">

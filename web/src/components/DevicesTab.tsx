@@ -6,11 +6,11 @@ import { Checkbox, Input, Textarea } from "./ui/Input";
 import { Pagination } from "@/components/ui/Pagination";
 import { Select } from "./ui/Select";
 import { ConfirmButton } from "@/components/ui/ConfirmDialog";
-import { apiFetch, type AgentsListResponse, type NavTabId } from "@/lib/ui-types";
+import { apiFetch, type NavTabId } from "@/lib/ui-types";
 import { sealCredential } from "@/lib/device-seal";
 import { HostHistory } from "./HostHistory";
-import { HostMetrics, monitoredHosts } from "./HostMetrics";
-import type { DeviceRow, Devices, DeviceInput } from "@/lib/ssh-device";
+import { HostMetrics, monitoredHosts, type HostPage } from "./HostMetrics";
+import type { DeviceRow, DeviceInput } from "@/lib/ssh-device";
 
 const panel = "rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900";
 const muted = "text-xs text-slate-500 dark:text-slate-400";
@@ -86,7 +86,7 @@ interface DevicesProps {
 export function DevicesTab({ view, navigate }: DevicesProps) {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
-  const [data, setData] = useState<Devices & AgentsListResponse>();
+  const [result, setResult] = useState<{query: string; data: HostPage}>();
   const [refresh, change] = useState(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -95,11 +95,16 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
   const { id, form } = view;
   const inList = !id && !form;
   const back = () => window.history.back();
+  const query = new URLSearchParams({ view: "hosts", page: String(page), pageSize: String(pageSize),
+    ...(id ? {id} : form ? {id: "new"} : {}) }).toString();
+  const data = result?.query === query ? result.data : undefined;
+  const loaded = !!data;
 
   useLayoutEffect(() => {
     const main = root.current?.closest("main");
     if (!main) return;
     const saved = lastCard.current;
+    if (!loaded) return;
     main.scrollTop = inList ? saved?.scroll ?? 0 : 0;
     if (!inList) {
       root.current?.querySelector<HTMLButtonElement>("[data-back]")?.focus({ preventScroll: true });
@@ -107,18 +112,16 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
       document.getElementById(saved.id)?.focus({ preventScroll: true });
     }
     setError("");
-  }, [id, form, inList]);
+  }, [id, form, inList, loaded]);
 
   useEffect(() => {
     const controller = new AbortController();
     async function load() {
       const options = { signal: controller.signal, cache: "no-store" } as const;
       try {
-        const [devices, agents] = await Promise.all([
-          apiFetch<Devices>("/api/v1/devices", options),
-          apiFetch<AgentsListResponse>("/api/v1/agents", options),
-        ]);
-        setData({ ...devices, ...agents });
+        const data = await apiFetch<HostPage>("/api/v1/devices?" + query, options);
+        if (controller.signal.aborted) return;
+        setResult({query, data});
         setError("");
       } catch {
         if (!controller.signal.aborted) setError("设备列表更新失败，请刷新。");
@@ -127,7 +130,7 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
     void load();
     const timer = setInterval(load, 30000);
     return () => { controller.abort(); clearInterval(timer); };
-  }, [refresh]);
+  }, [refresh, query]);
 
   async function action(d:DeviceRow, action:"remove"|"pause"|"resume") {
     setBusy(true); setError("");
@@ -140,8 +143,7 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
   }
 
   const hosts = data ? monitoredHosts(data) : [];
-  const current = Math.min(page, Math.max(1, Math.ceil(hosts.length / pageSize)));
-  const visible = hosts.slice((current-1)*pageSize, current*pageSize);
+  const current = data?.pagination.page ?? 1;
   function turnPage(next: number) {
     setPage(next);
     lastCard.current = null;
@@ -149,7 +151,7 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
   }
   const selected = hosts.find(h => h.id === id);
   const ssh = selected?.device;
-  const sshCount = data?.devices.length ?? 0;
+  const sshCount = data?.sshCount ?? 0;
   function open(next: DeviceView, trigger: string) {
     if (inList) lastCard.current = {id: trigger, scroll: root.current?.closest("main")?.scrollTop ?? 0};
     navigate("devices", next);
@@ -159,7 +161,7 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
     <div className="sticky -top-5 z-10 flex flex-wrap items-center justify-between gap-3 bg-slate-50 py-2 dark:bg-slate-950">
       {inList ? <span className="flex items-center gap-4 text-sm">
         <span>SSH 接入 <b>{data ? sshCount : "—"}</b></span>
-        <span>探针接入 <b>{data ? hosts.length - sshCount : "—"}</b></span>
+        <span>探针接入 <b>{data ? data.pagination.total - sshCount : "—"}</b></span>
       </span> : <button type="button" data-back className={button+" inline-flex items-center gap-2"} onClick={back}>
         <ArrowLeft size={16}/>{form && id ? "返回设备详情" : view.fromAlerts ? "返回告警中心" : "返回设备列表"}
       </button>}
@@ -195,9 +197,9 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
       !hosts.length ? <p className={panel}>暂无设备。可添加 SSH 设备，或在 Linux 探针启用主机采集。</p> :
       <>
         <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
-          {visible.map(item=><HostMetrics key={item.id} item={item} onSelect={()=>open({id:item.id},item.id)}/>)}
+          {hosts.map(item=><HostMetrics key={item.id} item={item} onSelect={()=>open({id:item.id},item.id)}/>)}
         </div>
-        <Pagination label="设备分页" page={current} pageSize={pageSize} total={hosts.length}
+        <Pagination label="设备分页" page={current} pageSize={pageSize} total={data.pagination.total}
           onPageChange={turnPage} onPageSizeChange={size=>{setPageSize(size);turnPage(1);}}/>
       </>}
   </div>;

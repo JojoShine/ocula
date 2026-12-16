@@ -1,3 +1,4 @@
+import { buildPaginationMeta } from "./pagination";
 import type { Business, Resource } from "./business";
 
 export const windowMs = 5 * 60_000;
@@ -55,11 +56,25 @@ export function aggregateTraffic<T extends {id:string}>(systems:T[], endpoints:M
 }
 
 export function businessHealth(systems:Business[], resources:Resource[], endpoints:Map<string,HealthEndpoint>, visits:VisitBucket[]) {
+  const linked = new Map(resources.map(r => [r.key, r]));
   const checks = new Map(resources.filter(r=>!r.paused && ["HTTP","HTTPS"].includes(r.type)).map(r=>[r.key,r.successMs??0]));
   return aggregateTraffic(systems,endpoints,visits).map(({system:s,current,previousRate,abnormalWindows,paths})=>{
     const state:HealthState = abnormalWindows ? "5xx 异常" : s.state==="资源异常" ? "资源异常" :
       s.risks ? "待处置风险" : current.known<thresholds.known || s.state!=="监控正常" ? "数据不足" : "监控正常";
+    const reasons: string[] = [];
+    if (state === "数据不足") {
+      if (!s.apis) reasons.push("尚未关联 API");
+      else if (!current.requests) reasons.push("近 5 分钟未采集到实时请求");
+      else if (!current.known) reasons.push("请求缺少响应状态码");
+      else if (current.known < thresholds.known) reasons.push(`有效状态码 ${current.known}/${thresholds.known} 条`);
+      if (s.state === "数据不足") {
+        if (!s.resources.some(k => checks.has(k))) reasons.push("未启用 HTTP(S) 检查");
+        const gaps = new Set(s.resources.map(k => linked.get(k)?.state ?? "不可用"));
+        for (const gap of gaps) if (gap !== "正常") reasons.push("关联资源" + gap);
+      }
+    }
     return {
+      reasons,
       id:s.id,name:s.name,importance:s.importance,environment:s.environment,owner:s.owner,apis:s.apis,
       alerts:s.alerts,risks:s.risks,resourceState:s.state,state,
       availability:s.total ? 100*s.success/s.total : null,
@@ -85,3 +100,22 @@ export function summarizeTraffic(systems: BusinessHealth["systems"]) {
   }
   return { ...counts, apis, rate: errorRate(counts) };
 }
+
+
+export function healthPage(snapshot: BusinessHealth, page: number, size: number, filter: string, search: string) {
+  const counts = { "全部业务": snapshot.systems.length, "需处理": 0, "数据不足": 0, "监控正常": 0 };
+  const matches = snapshot.systems.filter(row => {
+    const group = row.state === "数据不足" || row.state === "监控正常" ? row.state : "需处理";
+    counts[group]++;
+    return (filter === "全部业务" || filter === group) &&
+      (!search || (row.name + " " + row.owner).toLowerCase().includes(search));
+  });
+  const pagination = buildPaginationMeta(matches.length, page, size);
+  const start = (pagination.page - 1) * size;
+  return {
+    at: snapshot.at, counts, pagination, traffic: summarizeTraffic(snapshot.systems),
+    systems: matches.slice(start, start + size),
+  };
+}
+
+export type HealthPage = ReturnType<typeof healthPage>;

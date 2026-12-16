@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildPaginationMeta,
+  optionalPagination,
   getVisiblePageNumbers,
   parsePaginationParams,
 } from "../pagination";
@@ -227,5 +228,19 @@ describe("getVisiblePageNumbers", () => {
       9,
       10,
     ]);
+  });
+});
+
+describe("opt-in list pagination", () => {
+  it("does not add a count query for legacy callers", async () => {
+    const result = await optionalPagination(new URLSearchParams(), async () => { throw new Error("unexpected count"); });
+    expect(result.range).toEqual({});
+    expect(result.pagination).toBeUndefined();
+  });
+
+  it("bounds page size and clamps the page after deletion", async () => {
+    const result = await optionalPagination(new URLSearchParams("page=9&pageSize=200"), async () => 61);
+    expect(result.range).toEqual({skip:50, take:50});
+    expect(result.pagination?.page).toBe(2);
   });
 });

@@ -1,3 +1,4 @@
+import { optionalPagination } from "@/lib/pagination";
 import { mailbox, mailConfig } from "@/lib/incident-mail";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -18,11 +19,14 @@ const schema=z.object({
 export async function GET(req:Request) {
   const auth=requireAdminSession(req);
   if (!auth.ok) return auth.response;
+  const params = new URL(req.url).searchParams;
+  const {range, pagination} = await optionalPagination(params, () => prisma.incidentMember.count());
   const [members,businesses]=await Promise.all([
-    prisma.incidentMember.findMany({select:{username:true,email:true,role:true,businessIds:true,enabled:true,revision:true},orderBy:{username:"asc"}}),
+    prisma.incidentMember.findMany({
+      ...range, select:{username:true,email:true,role:true,businessIds:true,enabled:true,revision:true},orderBy:{username:"asc"}}),
     prisma.businessSystem.findMany({select:{id:true,name:true},orderBy:{name:"asc"}}),
   ]);
-  return Response.json({members,businesses,mailEnabled:!!mailConfig(),adminEmailSet:mailbox.safeParse(process.env.OCULA_ADMIN_EMAIL).success},{headers:{"Cache-Control":"no-store"}});
+  return Response.json({members,businesses,pagination,mailEnabled:!!mailConfig(),adminEmailSet:mailbox.safeParse(process.env.OCULA_ADMIN_EMAIL).success},{headers:{"Cache-Control":"no-store"}});
 }
 
 export async function POST(req:Request) {

@@ -295,6 +295,7 @@ export interface AssetItemDTO {
   activeRiskFactsCount: number;
   endpoints: AssetEndpointDTO[];
   otherResources: AssetEndpointDTO[];
+  resourceCounts?: Record<string, number>;
 }
 
 export interface AssetsListResponse {
@@ -713,6 +714,17 @@ export const DATA_TYPE_LABEL: Record<string, string> = {
 
 export function getDataTypeLabel(dataType: string): string {
   return DATA_TYPE_LABEL[dataType] ?? dataType;
+}
+
+export function formatTraffic(value: number | null, rate = false) {
+  if (value === null) return "—";
+  const units = rate ? ["bps", "Kbps", "Mbps", "Gbps", "Tbps"] : ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (value >= 1000 && i < units.length - 1) {
+    value /= 1000;
+    i++;
+  }
+  return value.toLocaleString("zh-CN", { maximumFractionDigits: i ? 2 : 0 }) + " " + units[i];
 }
 
 export function formatRelativeTime(iso: string | null | undefined): string {

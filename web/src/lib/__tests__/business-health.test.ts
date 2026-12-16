@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Business, Resource } from "../business";
-import { businessHealth, summarizeTraffic, type VisitBucket } from "../business-health";
+import { businessHealth, healthPage, summarizeTraffic, type VisitBucket } from "../business-health";
 
 const system: Business = {
   id:"orders", name:"订单", importance:"一般", environment:"生产", owner:"", unit:"", accessUrl:null,
@@ -96,4 +96,28 @@ it("weights the workbench 5xx rate by known responses across all businesses", ()
   expect(summarizeTraffic(businessHealth([system], [], endpoints, [
     {...bucket("a", 0, 0, 0), requests: 8},
   ])).rate).toBeNull();
+});
+
+it("explains missing observations separately from traffic with too few known statuses", () => {
+  const state = (requests:number, known:number) => businessHealth([system], [], endpoints,
+    [{...bucket("a",0,known,0), requests}])[0];
+  expect(state(0,0).reasons).toEqual(["近 5 分钟未采集到实时请求"]);
+  expect(state(28,0).reasons).toEqual(["请求缺少响应状态码"]);
+  expect(state(70,35).reasons).toEqual(["有效状态码 35/50 条"]);
+  expect(state(50,50)).toMatchObject({state:"监控正常",reasons:[]});
+  const [missing] = businessHealth([{...system,state:"数据不足",resources:["m"]}],
+    [{key:"m",type:"HTTPS",name:"demo",paused:true,state:"已暂停",alerts:0}], endpoints, [bucket("a",0,100,0)]);
+  expect(missing.reasons).toEqual(["未启用 HTTP(S) 检查","关联资源已暂停"]);
+});
+
+it("paginates after applying health and owner filters while keeping global totals", () => {
+  const systems = businessHealth([system, ...Array.from({length:12}, (_,i) => ({
+    ...system, id:"demo"+i, owner:i<11?"alex":"sam",
+  }))], [], endpoints, [bucket("a",0,80,6)]);
+  const result = healthPage({at:1,systems}, 2, 10, "数据不足", "alex");
+  expect(result.systems.map(row => row.id)).toEqual(["demo10"]);
+  expect(result.counts).toMatchObject({"全部业务":13,"需处理":1,"数据不足":12});
+  expect(result.pagination.total).toBe(11);
+  expect(result.traffic).toMatchObject({requests:80,failures:6});
+  expect(healthPage({at:1,systems}, 20, 10, "需处理", "").pagination.page).toBe(1);
 });

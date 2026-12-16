@@ -84,6 +84,17 @@ export function buildPaginationMeta(
   };
 }
 
+// Existing API consumers that omit page still receive the complete list.
+export async function optionalPagination(params: URLSearchParams, count: () => Promise<number>) {
+  const range: { skip?: number; take?: number } = {};
+  if (!params.has("page")) return { range, pagination: undefined };
+  const { page, pageSize } = parsePaginationParams(params, { defaultPageSize: 10, maxPageSize: 50 });
+  const pagination = buildPaginationMeta(await count(), page, pageSize);
+  range.skip = (pagination.page - 1) * pageSize;
+  range.take = pageSize;
+  return { range, pagination };
+}
+
 export function getVisiblePageNumbers(
   currentPage: number,
   totalPages: number,

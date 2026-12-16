@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { MapPin } from "lucide-react";
+import { MapPin, Search } from "lucide-react";
 import { Input } from "@/components/ui/Input";
+import { MethodBadge } from "@/components/ui/MethodBadge";
 import { Pagination } from "@/components/ui/Pagination";
-import { apiFetch, formatDateTime } from "@/lib/ui-types";
+import { apiFetch, formatDateTime, formatTraffic } from "@/lib/ui-types";
 import { BEHAVIOR_RULES } from "@/lib/behavior-rules";
 
 type Endpoint = { id: string; host: string; method: string; normalizedPath: string; observedPort: number; requests: number; anomalies: number; total: number };
@@ -34,45 +35,78 @@ function useBehavior<T>(query: string) {
 }
 
 function Range({ days, change }: { days: number; change: (n: number) => void }) {
-  return <div className="flex gap-1 text-xs">{[1, 7, 30].map(n =>
+  return <div className="inline-flex gap-1 rounded-lg bg-slate-100 p-1 text-xs font-medium dark:bg-slate-800/70">{[1, 7, 30].map(n =>
     <button key={n} aria-pressed={days === n} onClick={() => change(n)}
-      className={`rounded-md px-3 py-1.5 ${days === n ? "bg-cyan-700 text-white" : "hover:bg-slate-100 dark:hover:bg-slate-800"}`}>
+      className={`rounded-md px-3 py-1.5 ${days === n ? "bg-cyan-700 text-white" : "text-slate-600 hover:bg-white dark:text-slate-300 dark:hover:bg-slate-700"}`}>
       {n === 1 ? "24 小时" : n + " 天"}
     </button>)}</div>;
 }
 
 function Ranking({ title, rows }: { title: string; rows: Rank[] }) {
-  return <div className="min-w-0 space-y-2"><h4 className="font-semibold">{title} · 前 10</h4>
-    {!rows.length && <p className={muted}>暂无记录</p>}
-    {rows.map(row => <div key={row.name} className="relative flex justify-between gap-2 py-1 font-mono text-xs">
-      <div className="min-w-0">
-        <div className={row.location ? "break-all" : "truncate"} title={row.name}>{row.name}</div>
-        {row.location && <div className={muted + " mt-1 flex items-start gap-1 font-sans"} title="IP 归属地仅供参考">
-          <MapPin aria-hidden="true" className="mt-0.5 size-3 shrink-0" />{row.location}
-        </div>}
-      </div>
-      <strong>{row.count}</strong>
-      <div className="absolute bottom-0 h-0.5 bg-cyan-500/50" style={{ width: 100 * row.count / rows[0].count + "%" }} />
-    </div>)}
+  return <div className="min-w-0 space-y-4">
+    <h4 className="font-semibold">{title} · 前 10</h4>
+    {!rows.length ? <p className={muted}>暂无记录</p> : (
+      <ol className="space-y-4 font-mono text-xs leading-5">
+        {rows.map(row => (
+          <li key={row.name} className="space-y-2">
+            <div className="flex justify-between gap-3">
+              <div className="min-w-0">
+                <div className={row.location ? "break-all" : "truncate"} title={row.name}>{row.name}</div>
+                {row.location && <div className={muted + " mt-1.5 flex items-start gap-1 font-sans leading-5"} title="IP 归属地仅供参考">
+                  <MapPin aria-hidden="true" className="mt-1 size-3 shrink-0" />{row.location}
+                </div>}
+              </div>
+              <strong>{row.count}</strong>
+            </div>
+            <div className="h-1 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+              <div className="h-full rounded-full bg-cyan-500/70" style={{ width: 100 * row.count / Math.max(1,rows[0].count) + "%" }} />
+            </div>
+          </li>
+        ))}
+      </ol>
+    )}
   </div>;
 }
 
-export function BehaviorDetail({ endpointId, range, onSelectFact }: { endpointId: string; range?: number; onSelectFact?: (id: string) => void }) {
+function address(e: Endpoint) {
+  return e.host + (e.observedPort ? ":" + e.observedPort : "");
+}
+
+export function BehaviorDetail({ endpointId, endpoint, range, onSelectFact }: { endpointId: string; endpoint?: Endpoint; range?: number; onSelectFact?: (id: string) => void }) {
   const [local, setLocal] = useState(1);
   const days = range ?? local;
   const state = useBehavior<Detail>(`endpointId=${encodeURIComponent(endpointId)}&days=${days}`);
   const d = state?.data;
-  if (!d) return <p className={muted}>{state?.error || "读取访问统计中…"}</p>;
+  if (!d) return <p role="status" className={panel + " flex-1 p-5 " + muted}>{state?.error || "读取访问统计中…"}</p>;
   const max = Math.max(1, ...d.trend.flatMap(t => [t.requests, t.median || 0]));
   const stamp = (ms: number) => new Date(ms).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
-  return <section className={panel + " min-w-0 space-y-4 p-4 text-sm"}>
+  return <section className={panel + " min-w-0 space-y-4 p-4 text-sm sm:p-5"}>
+    {endpoint && (
+      <header className="space-y-2 border-b border-slate-200 pb-4 dark:border-slate-800">
+        <div className="flex flex-wrap items-center gap-2">
+          <MethodBadge method={endpoint.method} />
+          <h2 className="break-all font-mono text-base font-semibold">{endpoint.normalizedPath}</h2>
+        </div>
+        <div className={muted + " break-all font-mono"}>{address(endpoint)}</div>
+      </header>
+    )}
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="font-semibold">访问趋势</h3>{!range && <Range days={days} change={setLocal} />}
       <span className={muted}>{!d.mature ? "观察期 · 未满 7 天" : !d.ref ? "同期样本不足 3 天" : "已建立同期基线"}</span>
     </div>
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
-      {[["请求次数", d.requests], ["访问主体", d.actorCount], ["响应字节", d.bytes], ["高敏命中", d.sensitive], ["去重高敏值", (d.incomplete ? "≥ " : "") + d.distinct.toLocaleString()]].map(([key, n]) =>
-        <div key={key}><div className={muted}>{key}</div><strong className="break-words text-lg tabular-nums">{n.toLocaleString()}</strong></div>)}
+    <div className="grid grid-cols-2 gap-3 rounded-lg bg-slate-50 p-3 sm:grid-cols-3 xl:grid-cols-5 dark:bg-slate-800/40">
+      {[
+        { label: "请求次数", value: d.requests },
+        { label: "访问主体", value: d.actorCount },
+        { label: "响应流量", value: formatTraffic(d.bytes), title: d.bytes.toLocaleString() + " 字节" },
+        { label: "高敏命中", value: d.sensitive },
+        { label: "去重高敏值", value: (d.incomplete ? "≥ " : "") + d.distinct.toLocaleString() },
+      ].map(({ label, value, title }) => (
+        <div key={label} title={title}>
+          <div className={muted}>{label}</div>
+          <strong className="break-words text-base tabular-nums 2xl:text-lg">{value.toLocaleString()}</strong>
+        </div>
+      ))}
     </div>
     <p className={accent}>最近 5 分钟 {d.current} 次{d.ref && ` · 近 ${d.ref.days} 天同期中位数 ${d.ref.median} 次（${d.ref.samples} 天） · ${(d.current / d.ref.median).toFixed(1)} 倍`}</p>
     <div className={muted}>
@@ -89,7 +123,7 @@ export function BehaviorDetail({ endpointId, range, onSelectFact }: { endpointId
       <div className="flex justify-between"><span>{stamp(d.trend[0].time)}</span><span>北京时间 · 至今</span></div>
     </div>
     <p className={muted}>高敏值按成功响应中的 L3/L4 数据统计，每个探针独立去重。{d.incomplete && "部分响应采集不完整或超过 256 个值，显示可确认的下限。"}</p>
-    <div className="space-y-2"><h4 className="font-semibold">异常记录</h4>
+    <div className="space-y-2 border-t border-slate-200 pt-4 dark:border-slate-800"><h4 className="font-semibold">异常记录</h4>
       {!d.events.length && <p className={muted}>所选时段内未触发行为规则</p>}
       {d.events.map(e => <div className="flex flex-wrap gap-2 text-xs" key={e.time+e.code}>
         <time className={muted}>{formatDateTime(e.time)}</time>
@@ -97,7 +131,7 @@ export function BehaviorDetail({ endpointId, range, onSelectFact }: { endpointId
         {e.factId && onSelectFact && <button className={accent} onClick={() => onSelectFact(e.factId!)}>查看风险事实 →</button>}
       </div>)}
     </div>
-    <div className="grid gap-5 sm:grid-cols-2"><Ranking title="来源 IP" rows={d.ips} /><Ranking title="访问主体" rows={d.actors} /></div>
+    <div className="grid gap-6 border-t border-slate-200 pt-5 sm:grid-cols-2 dark:border-slate-800"><Ranking title="来源 IP" rows={d.ips} /><Ranking title="访问主体" rows={d.actors} /></div>
   </section>;
 }
 
@@ -111,26 +145,55 @@ export function BehaviorTab({ onSelectFact }: { onSelectFact: (id: string) => vo
   const rows = state?.data?.endpoints;
   useEffect(() => { if (page > 1 && rows?.length === 0) setPage(1); }, [page, rows]);
   const current = rows?.find(x => x.id === selected) || rows?.[0];
-  return <section className="min-w-0 space-y-4 text-sm">
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <Input value={search} placeholder="搜索域名或接口路径" aria-label="搜索域名或接口路径" className="sm:w-72"
-        onChange={e => { setSearch(e.target.value); setPage(1); }} />
-      <Range days={days} change={n => { setDays(n); setPage(1); }} />
-    </div>
-    <p className={muted}>统计实时探针采集的公网及暴露范围未知接口，排除日志和回放。按工作日、周末分组，优先比较近 7 天同时段，样本不足时扩至 30 天。匿名主体按 IP 统计。</p>
-    {!rows ? <p>{state?.error || "加载接口中…"}</p> : !current ? <p>所选时段暂无匹配的实时流量。</p> :
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(260px,32%)_minmax(0,1fr)]">
-        <div className={panel + " min-w-0 divide-y divide-slate-200 dark:divide-slate-800"}>
-          {rows.map(e => <button key={e.id} aria-pressed={e.id === current.id} onClick={() => setSelected(e.id)}
-            className={`block w-full space-y-1 p-3 text-left ${e.id === current.id ? "bg-cyan-500/10 ring-1 ring-inset ring-cyan-500" : "hover:bg-slate-400/10"}`}>
-            <div className="break-all font-mono text-xs font-semibold">{e.method} {e.normalizedPath}</div>
-            <div className={muted + " break-all"}>{e.host}{e.observedPort ? ":" + e.observedPort : ""}</div>
-            <div className="flex justify-between text-xs">{e.requests.toLocaleString()} 次请求{!!e.anomalies && <span className="text-rose-500">{e.anomalies} 次异常</span>}</div>
-          </button>)}
-          <Pagination label="行为接口分页" compact className="px-3" page={page} pageSize={pageSize} total={current.total}
-            onPageChange={setPage} onPageSizeChange={setPageSize} />
+  return (
+    <section className="flex w-full flex-col gap-3.5 text-sm lg:h-full lg:min-h-0 lg:overflow-y-auto">
+      <div className={panel + " flex shrink-0 flex-wrap items-center justify-between gap-3 p-3.5 shadow-sm"}>
+        <Input value={search} placeholder="搜索域名或接口路径" aria-label="搜索域名或接口路径"
+          leftIcon={<Search size={16} />} containerClassName="sm:w-72" maxLength={128}
+          onChange={e => { setSearch(e.target.value); setPage(1); }} />
+        <Range days={days} change={n => { setDays(n); setPage(1); }} />
+      </div>
+      <p className={muted + " shrink-0 px-1 leading-5"}>统计实时探针采集的公网及暴露范围未知接口，排除日志和回放。按工作日、周末分组，优先比较近 7 天同时段，样本不足时扩至 30 天。匿名主体按 IP 统计。</p>
+      {!rows || !current ? (
+        <div role="status" className={panel + " border-dashed p-8 text-center " + muted}>
+          {state?.error || (!rows ? "加载接口中…" : "所选时段暂无匹配的实时流量。")}
         </div>
-        <BehaviorDetail endpointId={current.id} range={days} onSelectFact={onSelectFact} />
-      </div>}
-  </section>;
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col gap-4 lg:min-h-64 lg:flex-row">
+          <div className="risk-list">
+            <div className={muted + " flex items-center justify-between px-1 font-medium"}>
+              <span>接口列表（按异常次数、请求量排序）</span>
+              <span>共 {current.total.toLocaleString()} 条</span>
+            </div>
+            <div className="risk-list-scroll" aria-label="接口列表" role="group">
+              {rows.map(e => (
+                <button key={e.id} type="button" aria-pressed={e.id === current.id}
+                  onClick={() => setSelected(e.id)} className="risk-list-item">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <MethodBadge method={e.method} />
+                    {e.anomalies > 0 ? (
+                      <span className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[11px] font-semibold text-rose-700 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300">
+                        {e.anomalies.toLocaleString()} 次异常
+                      </span>
+                    ) : <span className={muted}>无异常</span>}
+                    <span className={muted + " ml-auto tabular-nums"}>
+                      <strong className="text-slate-800 dark:text-slate-200">{e.requests.toLocaleString()}</strong> 次请求
+                    </span>
+                  </div>
+                  <div className="mt-2 line-clamp-2 break-all font-mono text-sm font-semibold" title={e.normalizedPath}>{e.normalizedPath}</div>
+                  <div className={muted + " mt-1.5 truncate font-mono"} title={address(e)}>{address(e)}</div>
+                </button>
+              ))}
+            </div>
+            <Pagination label="行为接口分页" compact className="rounded-xl border bg-white px-3 dark:bg-slate-900"
+              page={page} pageSize={pageSize} total={current.total}
+              onPageChange={setPage} onPageSizeChange={setPageSize} />
+          </div>
+          <div key={current.id} className="min-w-0 flex-1 lg:overflow-y-auto">
+            <BehaviorDetail endpointId={current.id} endpoint={current} range={days} onSelectFact={onSelectFact} />
+          </div>
+        </div>
+      )}
+    </section>
+  );
 }

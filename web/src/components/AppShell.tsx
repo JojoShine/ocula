@@ -24,12 +24,15 @@ import {
   Sun,
   User,
 } from "lucide-react";
+import dynamic from "next/dynamic";
 import { Input } from "@/components/ui/Input";
 import { OculaLogo } from "@/components/ui/OculaLogo";
 import { roleLabel } from "@/lib/incident-workflow";
 import type { NavTabId, ThemeMode } from "@/lib/ui-types";
 
 export const THEME_STORAGE_KEY = "ocula-theme";
+
+const GuideContent = dynamic(() => import("./GuideContent"));
 
 const NAV_GROUPS = [
   { label: "工作台", icon: LayoutDashboard },
@@ -205,12 +208,13 @@ function NavBadge({ count, label }: { count?: number; label: string }) {
 
 type NavigationProps = Pick<AppShellProps, "onTabChange" | "badges" | "role"> & {
   current: NavItemConfig;
+  expanded: NavItemConfig["group"][];
+  toggle: (group: NavItemConfig["group"]) => void;
 };
 
-function Navigation({ current, onTabChange, badges, role }: NavigationProps) {
+function Navigation({ current, onTabChange, badges, role, expanded, toggle }: NavigationProps) {
   const id = useId();
   const openSection = useRef<HTMLDivElement>(null);
-  const [expanded, setExpanded] = useState<NavItemConfig["group"] | null>(current.group);
   const [query, setQuery] = useState("");
   const keyword = query.replace(/\s+/g, "").toLowerCase();
   const items = role ? NAV_ITEMS.filter(item => item.id === "incidents" || item.id === "inbox") : NAV_ITEMS;
@@ -220,11 +224,11 @@ function Navigation({ current, onTabChange, badges, role }: NavigationProps) {
 
   useEffect(() => {
     if (!keyword) openSection.current?.scrollIntoView({ block: "nearest" });
-  }, [expanded, keyword]);
+  }, [current.id, keyword]);
 
   function select(item: NavItemConfig) {
     setQuery("");
-    setExpanded(item.group);
+    if (!expanded.includes(item.group)) toggle(item.group);
     onTabChange(item.id);
   }
 
@@ -271,10 +275,10 @@ function Navigation({ current, onTabChange, badges, role }: NavigationProps) {
         {role ? items.map(link) : NAV_GROUPS.map(({ label, icon: Icon }, index) => {
           const links = matches.filter(item => item.group === label);
           if (!links.length) return null;
-          const open = expanded === label;
+          const open = expanded.includes(label);
           const panelId = `${id}-${index}`;
           return (
-            <div key={label} ref={open ? openSection : undefined}>
+            <div key={label} ref={current.group === label ? openSection : undefined}>
               {keyword ? (
                 <div className="px-3 pb-1 pt-3 text-xs font-semibold text-slate-500 dark:text-slate-400">{label}</div>
               ) : (
@@ -282,7 +286,7 @@ function Navigation({ current, onTabChange, badges, role }: NavigationProps) {
                   type="button"
                   aria-expanded={open}
                   aria-controls={panelId}
-                  onClick={() => setExpanded(open ? null : label)}
+                  onClick={() => toggle(label)}
                   className={`flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm font-semibold transition-colors hover:bg-slate-100 dark:hover:bg-slate-800 ${
                     current.group === label ? "text-cyan-700 dark:text-cyan-300" : "text-slate-800 dark:text-slate-200"
                   }`}
@@ -353,6 +357,8 @@ export function AppShell({
     }
   };
 
+  const guide = useRef<HTMLDialogElement>(null);
+  const [guideOpen, setGuideOpen] = useState(false);
   const drawer = useRef<HTMLDialogElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -371,8 +377,16 @@ export function AppShell({
 
   const currentNav =
     NAV_ITEMS.find((item) => item.id === activeTab) ?? NAV_ITEMS[0];
+  const [expanded, setExpanded] = useState<NavItemConfig["group"][]>([currentNav.group]);
+  const toggle = (group: NavItemConfig["group"]) => {
+    setExpanded(prev => prev.includes(group) ? prev.filter(g => g !== group) : [...prev, group]);
+  };
+  useEffect(() => {
+    setExpanded(prev => prev.includes(currentNav.group) ? prev : [...prev, currentNav.group]);
+  }, [currentNav.group]);
+
   const isWorkbenchTab =
-    activeTab === "graph" || activeTab === "assets" || activeTab === "facts";
+    activeTab === "graph" || activeTab === "assets" || activeTab === "facts" || activeTab === "behavior";
 
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-slate-50 text-slate-900 transition-colors duration-150 dark:bg-slate-950 dark:text-slate-100">
@@ -386,7 +400,7 @@ export function AppShell({
           </span>
         </div>
 
-        <Navigation key={activeTab} current={currentNav} role={role} badges={badges} onTabChange={selectTab} />
+        <Navigation expanded={expanded} toggle={toggle} current={currentNav} role={role} badges={badges} onTabChange={selectTab} />
 
         {/* Bottom Admin & Theme Controls */}
         <div className="shrink-0 border-t border-slate-200 p-3 dark:border-slate-800">
@@ -444,7 +458,27 @@ export function AppShell({
               <X size={20} />
             </button>
           </div>
-          {menuOpen && <Navigation key={activeTab} current={currentNav} role={role} badges={badges} onTabChange={selectTab} />}
+          {menuOpen && <Navigation expanded={expanded} toggle={toggle} current={currentNav} role={role} badges={badges} onTabChange={selectTab} />}
+        </div>
+      </dialog>
+
+      <dialog
+        ref={guide}
+        aria-label="操作指南"
+        onClose={() => setGuideOpen(false)}
+        onClick={event => { if (event.target === event.currentTarget) guide.current?.close(); }}
+        className="m-auto h-dvh max-h-none w-full max-w-none overflow-hidden bg-white p-0 text-slate-900 shadow-xl backdrop:bg-slate-950/60 sm:h-[88dvh] sm:w-[94vw] sm:max-w-6xl sm:rounded-xl dark:bg-slate-900 dark:text-slate-100"
+      >
+        <div className="flex h-full flex-col">
+          <div className="flex shrink-0 items-center gap-2 border-b border-slate-200 px-5 py-3 dark:border-slate-800">
+            <BookOpen className="size-5 text-cyan-700 dark:text-cyan-400" />
+            <h2 className="font-semibold">操作指南</h2>
+            <button type="button" aria-label="关闭指南" onClick={() => guide.current?.close()}
+              className="ml-auto rounded-lg p-2 hover:bg-slate-100 dark:hover:bg-slate-800">
+              <X size={18} />
+            </button>
+          </div>
+          {guideOpen && <GuideContent />}
         </div>
       </dialog>
 
@@ -481,17 +515,17 @@ export function AppShell({
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
-              <a
-                href="https://github.com/JojoShine/ocula/blob/main/docs/User-Guide.md"
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label="操作指南（新窗口打开）"
+              <button
+                type="button"
+                aria-label="操作指南"
+                aria-haspopup="dialog"
+                onClick={() => { setGuideOpen(true); guide.current?.showModal(); }}
                 title="操作指南"
                 className="inline-flex items-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
               >
                 <BookOpen className="size-4" aria-hidden="true" />
                 <span className="hidden sm:inline">操作指南</span>
-              </a>
+              </button>
               <button
                 type="button"
                 onClick={toggleTheme}
