@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Activity, ArrowUpRight, HeartPulse, Radio, Workflow, ArrowRight, Boxes, ChartNoAxesColumn, CheckCircle2, ChevronDown, CircleHelp, RefreshCw, TriangleAlert } from "lucide-react";
-import { thresholds, windowCount, windowMs, type HealthPage, type HealthState } from "@/lib/business-health";
+import { healthPage, type BusinessHealth, thresholds, windowCount, windowMs, type HealthPage, type HealthState } from "@/lib/business-health";
 import { WorkbenchSignal } from "./WorkbenchSignal";
 import { apiFetch, type NavTabId } from "@/lib/ui-types";
 import { Input } from "./ui/Input";
@@ -110,7 +110,7 @@ const shortcuts = [
   {id:"topology", label:"业务拓扑", description:"查看业务与资源的依赖关系", icon:Workflow},
 ] as const;
 
-export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab}:Actions & {onNavigateTab:(tab:NavTabId)=>void}) {
+export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,sample}:Actions & {sample?: BusinessHealth; onNavigateTab:(tab:NavTabId)=>void}) {
   const [data,setData] = useState<HealthPage>();
   const snapshot = useRef(0);
   const refreshAt = useRef(0);
@@ -129,7 +129,8 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab}:Actions & {
     let timer:ReturnType<typeof setTimeout>;
     async function load() {
       try {
-        const result = await apiFetch<HealthPage>("/api/v1/businesses?"+request+"&at="+snapshot.current,{signal});
+        const result = sample ? healthPage({...sample, at:Date.now()}, page, size, filter, query.trim().toLowerCase())
+          : await apiFetch<HealthPage>("/api/v1/businesses?"+request+"&at="+snapshot.current,{signal});
         if (signal.aborted) return;
         if (snapshot.current !== result.at) refreshAt.current = Date.now() + 60000;
         snapshot.current = result.at;
@@ -144,7 +145,7 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab}:Actions & {
     }
     const start = setTimeout(load,query.trim()?220:0);
     return ()=>{controller.abort();clearTimeout(start);clearTimeout(timer);};
-  },[version,request,page,query]);
+  },[version,request,page,query,sample,size,filter]);
 
   const hasSystems = !!data?.counts["全部业务"];
   const ready = loaded === request;

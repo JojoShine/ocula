@@ -44,3 +44,12 @@ describe("console navigation", () => {
     expect(nav).not.toMatch(/系统管理|Agent 管理|搜索菜单|风险事实|>88</);
   });
 });
+
+it("limits the demo menu and marks it read-only without granting extra member access", () => {
+  const demoTabs = ["health", "overview", "network"] as const;
+  const html = shell({demoTabs});
+  expect(html).toContain("只读访客");
+  expect(html).toContain("退出演示");
+  expect(html).not.toMatch(/成员管理|系统管理|退出登录/);
+  expect(navigation({demoTabs,role:"ops"})).not.toContain("业务总览");
+});

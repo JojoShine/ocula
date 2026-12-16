@@ -192,6 +192,7 @@ export interface AppShellProps {
   onTabChange: (tab: NavTabId) => void;
   username: string;
   role?:string;
+  demoTabs?: readonly NavTabId[];
   onLogout: () => void | Promise<void>;
   badges?: Partial<Record<NavTabId, number>>;
   children: React.ReactNode;
@@ -206,18 +207,19 @@ function NavBadge({ count, label }: { count?: number; label: string }) {
   );
 }
 
-type NavigationProps = Pick<AppShellProps, "onTabChange" | "badges" | "role"> & {
+type NavigationProps = Pick<AppShellProps, "onTabChange" | "badges" | "role" | "demoTabs"> & {
   current: NavItemConfig;
   expanded: NavItemConfig["group"][];
   toggle: (group: NavItemConfig["group"]) => void;
 };
 
-function Navigation({ current, onTabChange, badges, role, expanded, toggle }: NavigationProps) {
+function Navigation({ current, onTabChange, badges, role, demoTabs, expanded, toggle }: NavigationProps) {
   const id = useId();
   const openSection = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
   const keyword = query.replace(/\s+/g, "").toLowerCase();
-  const items = role ? NAV_ITEMS.filter(item => item.id === "incidents" || item.id === "inbox") : NAV_ITEMS;
+  const items = role ? NAV_ITEMS.filter(item => item.id === "incidents" || item.id === "inbox")
+    : demoTabs ? NAV_ITEMS.filter(item => demoTabs.includes(item.id)) : NAV_ITEMS;
   const contains = (text: string) => text.replace(/\s+/g, "").toLowerCase().includes(keyword);
   const named = items.filter(item => contains(item.label) || contains(item.group));
   const matches = named.length ? named : items.filter(item => contains(item.subtitle));
@@ -266,6 +268,7 @@ function Navigation({ current, onTabChange, badges, role, expanded, toggle }: Na
           onChange={event => setQuery(event.target.value)}
           onKeyDown={event => {
             if (event.key === "Enter" && !event.nativeEvent.isComposing && matches.length === 1) {
+              event.preventDefault();
               select(matches[0]);
             }
           }}
@@ -312,7 +315,7 @@ function Navigation({ current, onTabChange, badges, role, expanded, toggle }: Na
 export function AppShell({
   activeTab,
   onTabChange,
-  username, role,
+  username, role, demoTabs,
   onLogout,
   badges,
   children,
@@ -400,7 +403,7 @@ export function AppShell({
           </span>
         </div>
 
-        <Navigation expanded={expanded} toggle={toggle} current={currentNav} role={role} badges={badges} onTabChange={selectTab} />
+        <Navigation demoTabs={demoTabs} expanded={expanded} toggle={toggle} current={currentNav} role={role} badges={badges} onTabChange={selectTab} />
 
         {/* Bottom Admin & Theme Controls */}
         <div className="shrink-0 border-t border-slate-200 p-3 dark:border-slate-800">
@@ -414,7 +417,7 @@ export function AppShell({
                   {username}
                 </div>
                 <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                  {roleLabel(role??"admin")}
+                  {demoTabs ? "只读访客" : roleLabel(role??"admin")}
                 </div>
               </div>
             </div>
@@ -439,7 +442,7 @@ export function AppShell({
             className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-60 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-rose-800 dark:hover:bg-rose-950/60 dark:hover:text-rose-300"
           >
             <LogOut className="h-3.5 w-3.5" />
-            <span>{loggingOut ? "正在退出..." : "退出登录"}</span>
+            <span>{loggingOut ? "正在退出..." : demoTabs ? "退出演示" : "退出登录"}</span>
           </button>
         </div>
       </aside>
@@ -447,7 +450,7 @@ export function AppShell({
       <dialog
         ref={drawer}
         aria-label="导航菜单"
-        onClose={() => setMenuOpen(false)}
+        onClose={event => { if (!event.currentTarget.open) setMenuOpen(false); }}
         onClick={event => { if (event.target === event.currentTarget) drawer.current?.close(); }}
         className="m-0 h-dvh max-h-none w-80 max-w-[90vw] bg-white p-0 text-slate-900 shadow-xl backdrop:bg-slate-950/60 dark:bg-slate-900 dark:text-slate-100"
       >
@@ -458,7 +461,7 @@ export function AppShell({
               <X size={20} />
             </button>
           </div>
-          {menuOpen && <Navigation expanded={expanded} toggle={toggle} current={currentNav} role={role} badges={badges} onTabChange={selectTab} />}
+          {menuOpen && <Navigation demoTabs={demoTabs} expanded={expanded} toggle={toggle} current={currentNav} role={role} badges={badges} onTabChange={selectTab} />}
         </div>
       </dialog>
 
@@ -557,6 +560,14 @@ export function AppShell({
           </div>
         </header>
 
+        {demoTabs && (
+          <div className="flex shrink-0 items-center gap-2 border-b border-cyan-600/20 bg-cyan-50 px-5 py-2.5 text-xs text-cyan-900 dark:bg-cyan-400/10 dark:text-cyan-200">
+            <Radio size={15} aria-hidden="true"/>
+            <strong>在线演示</strong>
+            <span>模拟数据 · 只读体验</span>
+            <button type="button" className="ml-auto font-medium hover:underline" onClick={handleLogout}>返回控制台 →</button>
+          </div>
+        )}
         {/* Page Body */}
         <main
           className={

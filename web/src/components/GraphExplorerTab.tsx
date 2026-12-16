@@ -32,6 +32,10 @@ import {
 } from "@/lib/ui-types";
 
 export interface GraphExplorerTabProps {
+  sample?: {
+    assets: Pick<AssetItemDTO, "id" | "host" | "serviceName">[];
+    graph: (query: URLSearchParams) => GraphResponse;
+  };
   initialAssetId?: string;
   initialDataType?: string;
   onSelectFact?: (factId: string) => void;
@@ -105,6 +109,7 @@ function nodeTypeIcon(type: GraphNodeType) {
 }
 
 export default function GraphExplorerTab({
+  sample,
   initialAssetId,
   initialDataType,
   onSelectFact,
@@ -131,6 +136,7 @@ export default function GraphExplorerTab({
   }, [initialDataType]);
 
   useEffect(() => {
+    if (sample) { setAssets(sample.assets); return; }
     let active = true;
     apiFetch<{assets: typeof assets}>("/api/v1/assets?view=options&limit=200")
       .then((res) => {
@@ -140,7 +146,7 @@ export default function GraphExplorerTab({
     return () => {
       active = false;
     };
-  }, []);
+  }, [sample]);
 
   const fetchGraph = useCallback(async () => {
     setLoading(true);
@@ -153,7 +159,7 @@ export default function GraphExplorerTab({
       if (!includeHistory) qs.set("status", "active");
       if (shadowOnly) qs.set("shadowOnly", "true");
       qs.set("limit", "180");
-      const res = await apiFetch<GraphResponse>(`/api/v1/graph?${qs.toString()}`);
+      const res = sample ? sample.graph(qs) : await apiFetch<GraphResponse>(`/api/v1/graph?${qs.toString()}`);
       setGraph({ nodes: res.nodes ?? [], edges: res.edges ?? [] });
       setSelectedId((prev) =>
         prev && res.nodes?.some((n) => n.id === prev) ? prev : null
@@ -163,7 +169,7 @@ export default function GraphExplorerTab({
     } finally {
       setLoading(false);
     }
-  }, [assetId, dataType, severity, shadowOnly, includeHistory]);
+  }, [assetId, dataType, severity, shadowOnly, includeHistory, sample]);
 
   useEffect(() => {
     void fetchGraph();

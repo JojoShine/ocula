@@ -32,6 +32,7 @@ import { TermTooltip } from "@/components/ui/TermTooltip";
 import { OverviewCharts, RiskTrend, SEV_CONFIG } from "@/components/OverviewCharts";
 
 export interface OverviewTabProps {
+  sample?: OverviewResponse;
   onSelectFact?: (factId: string) => void;
   onNavigateTab?: (
     tab: NavTabId,
@@ -51,7 +52,7 @@ const LEVEL_BAR_CLASS: Record<string, string> = {
   L1: "bg-sky-500 dark:bg-sky-400",
 };
 
-export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
+export function OverviewTab({ sample, onSelectFact, onNavigateTab }: OverviewTabProps) {
   const [view, setView] = useState<(typeof OVERVIEW_VIEWS)[number]["id"]>("active");
   const [data, setData] = useState<OverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -63,7 +64,7 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
     else setLoading(true);
     setError(null);
     try {
-      const res = await apiFetch<OverviewResponse>("/api/v1/overview");
+      const res = sample ?? await apiFetch<OverviewResponse>("/api/v1/overview");
       setData(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : "加载态势总览失败");
@@ -71,7 +72,7 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [sample]);
 
   useEffect(() => {
     void loadOverview(false);

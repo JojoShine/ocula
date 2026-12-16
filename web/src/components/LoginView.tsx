@@ -7,6 +7,7 @@ import {
   EyeOff,
   Lock,
   Moon,
+  CirclePlay,
   ShieldCheck,
   Sun,
   User,
@@ -17,6 +18,7 @@ import {
   type LoginResponse,
   type ThemeMode,
 } from "@/lib/ui-types";
+import { appPath } from "@/lib/app-path";
 import { Input } from "@/components/ui/Input";
 import { OculaLogo } from "@/components/ui/OculaLogo";
 import { THEME_STORAGE_KEY } from "@/components/AppShell";
@@ -213,6 +215,12 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
             <span>{submitting ? "正在验证身份..." : "登录安全控制台"}</span>
           </button>
         </form>
+        <a href={appPath("/demo")}
+          className="mt-3 flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-300 text-sm font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800">
+          <CirclePlay className="size-4 text-cyan-600 dark:text-cyan-400" />
+          在线演示
+          <span className="text-xs font-normal text-slate-500 dark:text-slate-400">免登录 · 模拟数据</span>
+        </a>
 
         <div className="mt-6 border-t border-slate-200 pt-4 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
           会话由 HttpOnly 安全 Cookie 保护

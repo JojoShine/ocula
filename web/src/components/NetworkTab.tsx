@@ -5,7 +5,7 @@ import { ArrowDownLeft, ArrowUpRight, Radio, RefreshCw } from "lucide-react";
 import { apiFetch, formatTraffic as format } from "@/lib/ui-types";
 
 type Point = { time:number; rxBps:number|null; txBps:number|null; requests:number; bytes:number; known:number; client:number; server:number };
-type Report = { configured:true; name:string; device:string|null; end:number; step:number; lastSeen:number|null; heartbeat:string|null;
+export type Report = { configured:true; name:string; device:string|null; end:number; step:number; lastSeen:number|null; heartbeat:string|null;
   seconds:number; rx:number; tx:number; drops:number; errors:number; latest:{rxBps:number;txBps:number;at:number}|null;
   points:Point[]; top:{host:string;bytes:number;requests:number}[] };
 const muted = "text-xs text-slate-500 dark:text-slate-400";
@@ -51,7 +51,7 @@ function Timeline({ data }: { data: Report }) {
   </section>;
 }
 
-export function NetworkTab() {
+export function NetworkTab({sample}: {sample?: (hours:number)=>Report}) {
   const [hours,setHours]=useState(1);
   const [update,refresh]=useState(0);
   const [data,setData]=useState<Report|null>(null);
@@ -60,7 +60,7 @@ export function NetworkTab() {
     const controller=new AbortController();
     async function load(){
       try {
-        const r=await apiFetch<Report|{configured:false}>(`/api/v1/network?hours=${hours}`,{signal:controller.signal});
+        const r=sample ? sample(hours) : await apiFetch<Report|{configured:false}>(`/api/v1/network?hours=${hours}`,{signal:controller.signal});
         if (controller.signal.aborted) return;
         setData(r.configured?r:null);
         setMessage(r.configured?"":"此控制台尚未绑定本机网卡采集器。");
@@ -71,7 +71,7 @@ export function NetworkTab() {
     void load();
     const timer=setInterval(load,60000);
     return ()=>{controller.abort();clearInterval(timer);};
-  },[hours,update]);
+  },[hours,update,sample]);
   const online=!!data?.heartbeat && data.end-Date.parse(data.heartbeat)<120000;
   const sum=(key:"known"|"requests"|"client"|"server"|"bytes")=>data?.points.reduce((n,p)=>n+p[key],0)??0;
   const known=sum("known");

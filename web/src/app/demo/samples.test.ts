@@ -1,0 +1,36 @@
+import { describe, expect, it } from "vitest";
+import { healthPage } from "@/lib/business-health";
+import { behavior, findings, graphSample, health, network, services } from "./samples";
+
+describe("public demo",()=>{
+  it("explains the same business states as the workbench",()=>{
+    const page=healthPage(health,1,10,"需处理","");
+    expect(page.counts).toEqual({"全部业务":6,"需处理":2,"监控正常":3,"数据不足":1});
+    expect(page.systems[0]).toMatchObject({name:"订单中心",abnormalWindows:2});
+    expect(healthPage(health,1,10,"数据不足","客服").systems[0].reasons).toContain("有效状态码 35/50 条");
+  });
+  it("links synthetic behavior events to the correct facts and filters their graphs",()=>{
+    for(const f of findings){
+      const q=new URLSearchParams({days:"7",q:f.service.host,endpointId:f.service.id});
+      const list=behavior.list(q).endpoints;
+      const detail=behavior.detail(q);
+      expect(list).toHaveLength(1);
+      expect(list[0].requests).toBe(detail.requests);
+      expect(detail.events[0].factId).toBe(f.service.id);
+      const graph=graphSample.graph(new URLSearchParams({dataType:f.dataType}));
+      expect(graph.nodes).toHaveLength(5);
+      expect(graph.nodes.find(n=>n.nodeType==="fact")?.meta.rawId).toBe(f.service.id);
+      for(const edge of graph.edges){
+        expect(graph.nodes.map(n=>n.id)).toEqual(expect.arrayContaining([edge.source,edge.target]));
+      }
+    }
+  });
+  it("uses example domains and covers each traffic window without gaps",()=>{
+    expect(services.every(s=>s.host.endsWith(".example.com"))).toBe(true);
+    for(const hours of [1,24,168]){
+      const result=network(hours);
+      expect(result.points.length*result.step).toBe(hours*3600000);
+      expect(result.points[0].time).toBe(result.end-hours*3600000);
+    }
+  });
+});

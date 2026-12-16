@@ -1,6 +1,8 @@
 # Ocula
 
-[用户操作指南](docs/User-Guide.md) · [业务系统配置示例](docs/Business-Setup.md) · [部署、迁移与回滚](docs/Migration-Deployment.md)
+[在线演示](https://tbtparent.me/ocula/demo) · [用户操作指南](docs/User-Guide.md) · [业务系统配置示例](docs/Business-Setup.md) · [部署、迁移与回滚](docs/Migration-Deployment.md)
+
+演示版免登录，使用虚构的业务、接口和采集节点。试着在「业务总览」选择「需处理」，展开「订单中心」，再点「关联事件」查看排查过程。也可直接体验[知识图谱](https://tbtparent.me/ocula/demo#graph)和[行为分析](https://tbtparent.me/ocula/demo#behavior)。自托管时在登录页选择「在线演示」，或在控制台地址后加 `/demo`。
 
 Ocula 是一款面向企业与研发团队的 **API 资产倒推、敏感数据流转检测与风险事实知识图谱** 安全平台（V1）。通过零侵入旁路/代理/离线回放采集脱敏后的 HTTP 流量元数据，自动还原影子资产、API 端点与敏感数据流转链路，并基于可演进的风险规则与图谱关系输出高优先级风险事实。
 

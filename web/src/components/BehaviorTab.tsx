@@ -22,15 +22,21 @@ const panel = "rounded-xl border border-slate-200 bg-white dark:border-slate-800
 const muted = "text-xs text-slate-500 dark:text-slate-400";
 const accent = "text-cyan-700 dark:text-cyan-300";
 
-function useBehavior<T>(query: string) {
+export type BehaviorSample = {
+  list: (query: URLSearchParams) => {endpoints: Endpoint[]};
+  detail: (query: URLSearchParams) => Detail;
+};
+
+function useBehavior<T>(query: string, sample?: (query: URLSearchParams) => T) {
   const [state, set] = useState<{ query: string; data?: T; error?: string }>();
   useEffect(() => {
+    if (sample) { set({query, data: sample(new URLSearchParams(query))}); return; }
     const controller = new AbortController();
     apiFetch<T>("/api/v1/behavior?" + query, { signal: controller.signal })
       .then(data => set({ query, data }))
       .catch(() => { if (!controller.signal.aborted) set({ query, error: "读取行为统计失败" }); });
     return () => controller.abort();
-  }, [query]);
+  }, [query, sample]);
   return state?.query === query ? state : undefined;
 }
 
@@ -72,10 +78,10 @@ function address(e: Endpoint) {
   return e.host + (e.observedPort ? ":" + e.observedPort : "");
 }
 
-export function BehaviorDetail({ endpointId, endpoint, range, onSelectFact }: { endpointId: string; endpoint?: Endpoint; range?: number; onSelectFact?: (id: string) => void }) {
+export function BehaviorDetail({ endpointId, endpoint, range, onSelectFact, sample }: { sample?: BehaviorSample; endpointId: string; endpoint?: Endpoint; range?: number; onSelectFact?: (id: string) => void }) {
   const [local, setLocal] = useState(1);
   const days = range ?? local;
-  const state = useBehavior<Detail>(`endpointId=${encodeURIComponent(endpointId)}&days=${days}`);
+  const state = useBehavior<Detail>(`endpointId=${encodeURIComponent(endpointId)}&days=${days}`, sample?.detail);
   const d = state?.data;
   if (!d) return <p role="status" className={panel + " flex-1 p-5 " + muted}>{state?.error || "读取访问统计中…"}</p>;
   const max = Math.max(1, ...d.trend.flatMap(t => [t.requests, t.median || 0]));
@@ -135,13 +141,13 @@ export function BehaviorDetail({ endpointId, endpoint, range, onSelectFact }: { 
   </section>;
 }
 
-export function BehaviorTab({ onSelectFact }: { onSelectFact: (id: string) => void }) {
+export function BehaviorTab({ onSelectFact, sample, initialEndpoint }: { initialEndpoint?: string; sample?: BehaviorSample; onSelectFact: (id: string) => void }) {
   const [days, setDays] = useState(1);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
-  const [selected, setSelected] = useState("");
-  const state = useBehavior<{ endpoints: Endpoint[] }>(`days=${days}&page=${page}&pageSize=${pageSize}&q=${encodeURIComponent(search)}`);
+  const [selected, setSelected] = useState(initialEndpoint ?? "");
+  const state = useBehavior<{ endpoints: Endpoint[] }>(`days=${days}&page=${page}&pageSize=${pageSize}&q=${encodeURIComponent(search)}`, sample?.list);
   const rows = state?.data?.endpoints;
   useEffect(() => { if (page > 1 && rows?.length === 0) setPage(1); }, [page, rows]);
   const current = rows?.find(x => x.id === selected) || rows?.[0];
@@ -190,7 +196,7 @@ export function BehaviorTab({ onSelectFact }: { onSelectFact: (id: string) => vo
               onPageChange={setPage} onPageSizeChange={setPageSize} />
           </div>
           <div key={current.id} className="min-w-0 flex-1 lg:overflow-y-auto">
-            <BehaviorDetail endpointId={current.id} endpoint={current} range={days} onSelectFact={onSelectFact} />
+            <BehaviorDetail sample={sample} endpointId={current.id} endpoint={current} range={days} onSelectFact={onSelectFact} />
           </div>
         </div>
       )}
