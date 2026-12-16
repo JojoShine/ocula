@@ -29,20 +29,21 @@ export async function GET(req: Request) {
   const listen = sp.get("listen")?.trim() || undefined;
   const target = sp.get("target")?.trim() || undefined;
 
-  if (!token) {
+  const template=sp.get("template")==="1";
+  if (!token && !template) {
     return jsonError("Missing required query parameter: token", 400);
   }
 
   try {
     const script = renderInstallScript({
       serverUrl,
-      token,
+      token:template?"prompt_at_install":token,
       mode: AgentModeSchema.parse(mode),
       iface,
       ports,
       listen,
       target,
-    });
+    },template);
 
     return new NextResponse(script, {
       status: 200,

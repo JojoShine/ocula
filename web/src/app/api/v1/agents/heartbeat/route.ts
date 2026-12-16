@@ -1,8 +1,11 @@
+import { heartbeatStats } from "@/lib/agent-management";
 import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
-import { logCollection, logSourceResult, supportsLogSources } from "@/lib/agent-log-sources";
+import { randomUUID } from "node:crypto";
+import { discovery, snapshot } from "@/lib/log-discovery";
+import { collections, supportsSmartLogs, logCollection, logSourceResult, supportsLogSources } from "@/lib/agent-log-sources";
 import { recordHost } from "@/lib/host-history";
 import { stampHost } from "@/lib/host-metrics";
 import { AgentModeSchema } from "@/lib/protocol";
@@ -48,7 +51,8 @@ export async function POST(req: Request) {
     return jsonError("Agent token does not match logs mode", 403);
   }
   const at = new Date();
-  const nextStats = stampHost(parsed.data.statsJson ?? parsed.data.stats, +at);
+  const stats=parsed.data.statsJson ?? parsed.data.stats;
+  const nextStats = stampHost(stats ? heartbeatStats(stats,auth.agent.statsJson,+at) : undefined, +at);
 
   const update = {
     where: { id: auth.agent.id },
@@ -69,12 +73,13 @@ export async function POST(req: Request) {
   }
 
   const result = parsed.data.logSourceResult;
-  const config = logCollection.safeParse(auth.agent.logCollection);
+  const config = collections(auth.agent.logCollection);
+  const smart=supportsSmartLogs(nextStats);
   const desired = auth.agent.mode === "logs"
-    ? { logCollection: config.success ? config.data : null }
+    ? { logCollection:config[0]??null, ...(smart?{logCollections:config}:{}) }
     : {};
   if (result) {
-    await prisma.agentLogSourceProbe.updateMany({
+    const match = {
       where: {
         agentId: auth.agent.id,
         requestId: result.id,
@@ -83,7 +88,18 @@ export async function POST(req: Request) {
         result: { equals: Prisma.DbNull },
       },
       data: { result },
-    });
+    };
+    if (result.action==="discover" && smart) {
+      await prisma.$transaction(async tx=>{
+        const saved=await tx.agentLogSourceProbe.updateMany(match);
+        if (!saved.count) return;
+        const prior=await tx.agentNode.findUniqueOrThrow({where:{id:auth.agent.id},select:{logDiscovery:true}});
+        const inventory=snapshot(prior.logDiscovery,result.candidates,result.services??[],Date.now());
+        await tx.agentNode.update({where:{id:auth.agent.id},data:{logDiscovery:inventory}});
+      });
+    } else {
+      await prisma.agentLogSourceProbe.updateMany(match);
+    }
   } else if (supportsLogSources(nextStats)) {
     const probe = await prisma.agentLogSourceProbe.findUnique({ where: { agentId: auth.agent.id } });
     if (probe && probe.result === null && probe.expiresAt.getTime() > Date.now()) {
@@ -97,6 +113,19 @@ export async function POST(req: Request) {
           ...(source.success ? { source: source.data } : {}),
         },
       });
+    }
+    if (smart && auth.agent.mode==="logs" && (!probe || probe.expiresAt<=at)) {
+      const prior=discovery.safeParse(auth.agent.logDiscovery).data;
+      if (!prior || +at-prior.at>=600000) {
+        const task={requestId:randomUUID(),action:"discover",expiresAt:new Date(+at+120000)};
+        const agentId=auth.agent.id;
+        // A manual request arriving after our read always takes priority.
+        const queued=probe
+          ? await prisma.agentLogSourceProbe.updateMany({where:{agentId,requestId:probe.requestId,expiresAt:{lte:at}},
+              data:{...task,path:null,source:Prisma.DbNull,result:Prisma.DbNull}})
+          : await prisma.agentLogSourceProbe.createMany({data:{agentId,...task},skipDuplicates:true});
+        if (queued.count) return NextResponse.json({ok:true,...desired,logSourceProbe:{id:task.requestId,action:task.action}});
+      }
     }
   }
 

@@ -1,3 +1,4 @@
+import { memberLogin } from "@/lib/incident-access";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
@@ -22,24 +23,26 @@ export async function POST(req: Request) {
   }
 
   const { username, password } = parsed.data;
-  if (!verifyAdminCredentials(username, password)) {
+  const admin=verifyAdminCredentials(username,password);
+  const member=admin ? null : await memberLogin(username,password);
+  if (!admin && !member) {
     return jsonError("Invalid username or password", 401);
   }
 
-  const token = createSessionToken(username);
+  const token = createSessionToken(username,undefined,Date.now(),member ? {memberId:member.memberId,revision:member.revision} : undefined);
   const cookieOptions = getSessionCookieOptions(undefined, req);
 
   await writeAuditLog({
     actor: username,
     action: "auth.login",
-    targetType: "admin_session",
+    targetType: member ? "member_session" : "admin_session",
     targetId: username,
     detailJson: {
       userAgent: req.headers.get("user-agent") ?? "",
     },
   });
 
-  const res = NextResponse.json({ ok: true, username });
+  const res = NextResponse.json({ ok: true, username, ...(member && {role:member.role}) });
   res.cookies.set(cookieOptions.name, token, {
     httpOnly: cookieOptions.httpOnly,
     sameSite: cookieOptions.sameSite,

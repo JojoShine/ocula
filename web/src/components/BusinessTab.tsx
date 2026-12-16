@@ -8,6 +8,7 @@ import { apiFetch } from "@/lib/ui-types";
 import { Checkbox, Input } from "./ui/Input";
 import { Pagination } from "./ui/Pagination";
 import { BusinessTopology } from "./BusinessTopology";
+import { BusinessOperations } from "./BusinessOperations";
 import { DataTable } from "./ui/DataTable";
 import { Select } from "./ui/Select";
 import { ConfirmButton } from "./ui/ConfirmDialog";
@@ -199,9 +200,9 @@ function Assignment({row,systems,reload}:{row:Inventory["rows"][number];systems:
   </div>;
 }
 
-export function BusinessTab({topology,switchView}:{topology:boolean;switchView:(tab:"businesses"|"topology")=>void}) {
+export function BusinessTab({topology,switchView,initialScope=""}:{topology:boolean;switchView:(tab:"businesses"|"topology")=>void;initialScope?:string}) {
   const [filter,setFilter] = useState("");
-  const [scope,setScope] = useState("");
+  const [scope,setScope] = useState(initialScope);
   const [editing,edit] = useState(false);
   const [query,search] = useState("");
   const [page,turn] = useState(1);
@@ -261,7 +262,7 @@ export function BusinessTab({topology,switchView}:{topology:boolean;switchView:(
         {item && <>
           <button className={button} onClick={()=>edit(true)}>编辑系统</button>
           <ConfirmButton disabled={saving} title="删除业务系统？" target={item.name}
-            description="移除该系统的规则、手动归属及资源关联。原有 API、主机、监控和风险记录保留，接口重新按剩余规则匹配。删除后无法撤销。"
+            description="移除该系统的规则、手动归属、资源关联、变更和相关调用汇总。原有 API、主机、监控和风险记录保留，接口重新按剩余规则匹配。删除后无法撤销。"
             confirmLabel="删除系统" onConfirm={()=>void remove()}>删除</ConfirmButton>
         </>}
         {!item && <>
@@ -294,6 +295,7 @@ export function BusinessTab({topology,switchView}:{topology:boolean;switchView:(
             <div className="flex flex-wrap gap-2">{item.rules.map((r,i)=>
               <code key={i} className="break-all rounded bg-slate-100 px-2 py-1 text-xs dark:bg-slate-800">{r.host||"任意地址"}{r.port?":"+r.port:""}{r.path??"/"}</code>)}</div>
           </div>
+          <BusinessOperations key={item.id} item={item} data={data}/>
           <h3 className="font-semibold">关联资源 · {item.resources.length}</h3>
           {!item.resources.length && <p className={muted}>可通过编辑系统关联主机、服务与 SNMP 设备。</p>}
           <div className="grid gap-3 lg:grid-cols-2">{item.resources.map(key=>{

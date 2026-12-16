@@ -4,9 +4,10 @@ import path from "node:path";
 import type { EventEmitter as NodeEmitter } from "node:events";
 import type { Writable as NodeWritable } from "node:stream";
 import { expect, it, vi } from "vitest";
-import { sshDeployAgent, sshUninstallAgent } from "../agent-deploy";
+import { createHash } from "node:crypto";
+import { sshDeployAgent, sshUninstallAgent, sshUpgradeAgent } from "../agent-deploy";
 
-const transport = vi.hoisted(() => ({ commands: [] as string[], uploadNumber: 0 }));
+const transport = vi.hoisted(() => ({ commands: [] as string[], uploadNumber: 0,upgradeCode:0 }));
 
 vi.mock("ssh2", async () => {
   const { EventEmitter } = await import("node:events");
@@ -28,7 +29,7 @@ vi.mock("ssh2", async () => {
           : command === "id -u" ? "0" : "";
         queueMicrotask(() => {
           channel.emit("data", Buffer.from(output));
-          channel.emit("close", 0);
+          channel.emit("close", command.includes("ocula-backup") ? transport.upgradeCode : 0);
         });
       }
 
@@ -64,5 +65,37 @@ it("deploys both modes on the same Linux target and removes only the proxy on re
     expect(uninstall).not.toContain("systemctl disable --now ocula-agent;");
   } finally {
     await fs.rm(distDir, { recursive: true, force: true });
+  }
+});
+
+it("checks release and checksum before upgrading only the selected service with rollback",async()=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),"ocula-upgrade-"));
+  vi.stubEnv("OCULA_AGENT_DIST_DIR",dir);
+  const payload=Buffer.from("fixture");
+  const name="ocula-agent-linux-amd64";
+  const hash=createHash("sha256").update(payload).digest("hex");
+  const request={host:"host.test",password:"fixture-only",agentId:"one",release:"0.2.10"};
+  const node={mode:"proxy",version:"0.2.9",tokenHash:"a".repeat(64)};
+  try {
+    await fs.writeFile(path.join(dir,"version.txt"),request.release);
+    await fs.writeFile(path.join(dir,name),payload);
+    transport.commands.length=0;
+    expect((await sshUpgradeAgent(request,{...node,version:"1.0.0"})).ok).toBe(false);
+    expect(transport.commands).toHaveLength(0);
+    expect((await sshUpgradeAgent(request,node)).ok).toBe(false);
+    expect(transport.commands.join(" ")).not.toContain("systemctl restart");
+    await fs.writeFile(path.join(dir,"checksums.sha256"),hash+"  "+name+"\n");
+    expect((await sshUpgradeAgent(request,node)).ok).toBe(true);
+    const command=transport.commands.join("\n");
+    expect(command).toContain("ocula-backup");
+    expect(command).toContain("systemctl restart ocula-agent-proxy");
+    expect(command).not.toContain("/etc/ocula/agent.json");
+    expect(command).toContain(hash);
+    transport.upgradeCode=1;
+    expect((await sshUpgradeAgent(request,node)).ok).toBe(false);
+  } finally {
+    transport.upgradeCode=0;
+    vi.unstubAllEnvs();
+    await fs.rm(dir,{recursive:true,force:true});
   }
 });

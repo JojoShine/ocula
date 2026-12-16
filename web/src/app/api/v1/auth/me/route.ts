@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
-import { getAdminSessionFromRequest } from "@/lib/api-auth";
+import { incidentAccess } from "@/lib/incident-access";
 
 export async function GET(req: Request) {
-  const session = getAdminSessionFromRequest(req);
+  const session = await incidentAccess(req);
   return NextResponse.json({
     authenticated: session !== null,
-    username: session ? session.sub : null,
+    username: session?.username ?? null,
+    ...(session && session.role!=="admin" && {role:session.role}),
   });
 }

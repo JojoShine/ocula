@@ -22,7 +22,7 @@ const (
 
 var (
 	commonConfigs = []string{
-		"/etc/nginx/nginx.conf", "/usr/local/nginx/conf/nginx.conf",
+		"/usr/local/openresty/nginx/conf/nginx.conf", "/etc/openresty/nginx.conf", "/etc/nginx/nginx.conf", "/usr/local/nginx/conf/nginx.conf",
 		"/opt/homebrew/etc/nginx/nginx.conf", "/usr/local/etc/nginx/nginx.conf",
 	}
 	commonLogs = []string{
@@ -41,7 +41,8 @@ func Inspect(probe protocol.LogSourceProbe) *protocol.LogSourceResult {
 	result := &protocol.LogSourceResult{ID: probe.ID, Action: probe.Action}
 	switch probe.Action {
 	case "discover":
-		result.Candidates = discover(commonConfigs, commonLogs)
+		inventory := smartDiscover("/proc", commonConfigs, commonLogs)
+		result.Services, result.Candidates = inventory.Services, inventory.Candidates
 	case "verify":
 		verification := verifySource(probe.Path, probe.Source)
 		result.Verification = &verification
@@ -60,6 +61,10 @@ func verify(path string) protocol.LogSourceVerification {
 }
 
 func verifySource(path string, settings *protocol.LogCollection) protocol.LogSourceVerification {
+	return inspectSample(path, settings, nil)
+}
+
+func inspectSample(path string, settings *protocol.LogCollection, candidate *protocol.LogSourceCandidate) protocol.LogSourceVerification {
 	result := protocol.LogSourceVerification{Status: "invalid_path"}
 	if !validPath(path) {
 		return result
@@ -116,7 +121,7 @@ func verifySource(path string, settings *protocol.LogCollection) protocol.LogSou
 	if settings != nil {
 		source = *settings
 	}
-	if source.NginxFormat == "" {
+	if source.NginxFormat == "" && candidate == nil {
 		source.NginxFormat = configuredLogFormat(path)
 	}
 	parser, err := newAccessParser(source)
@@ -133,7 +138,14 @@ func verifySource(path string, settings *protocol.LogCollection) protocol.LogSou
 			continue
 		}
 		result.SampledLines++
-		if _, format := parser.parse(line); format != "" {
+		if event, format := parser.parse(line); format != "" {
+			if candidate != nil {
+				if result.MatchedLines == 0 {
+					candidate.Host = event.Host
+				} else if candidate.Host != event.Host {
+					candidate.Host = ""
+				}
+			}
 			result.MatchedLines++
 			mixed = mixed || (result.Format != "" && result.Format != format)
 			result.Format = format

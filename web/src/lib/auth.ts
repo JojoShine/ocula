@@ -9,6 +9,7 @@ export interface AdminSessionPayload {
   sub: string;
   iat: number;
   exp: number;
+  member?: { memberId:string; revision:number };
 }
 
 export interface GeneratedAgentToken {
@@ -59,11 +60,12 @@ function signHmacBase64Url(data: string, secret: string): string {
 export function createSessionToken(
   username: string,
   ttlSeconds: number = DEFAULT_SESSION_TTL_SECONDS,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  member?: AdminSessionPayload["member"]
 ): string {
   const iat = Math.floor(nowMs / 1000);
   const exp = iat + ttlSeconds;
-  const payload: AdminSessionPayload = { sub: username, iat, exp };
+  const payload: AdminSessionPayload = { sub: username, iat, exp, member };
   const encodedPayload = Buffer.from(JSON.stringify(payload), "utf8").toString(
     "base64url"
   );
@@ -101,7 +103,9 @@ export function verifySessionToken(
     if (parsed.exp <= nowSec) {
       return null;
     }
-    return { sub: parsed.sub, iat: parsed.iat, exp: parsed.exp };
+    if (parsed.member !== undefined && (!parsed.member || typeof parsed.member.memberId !== "string" ||
+      !Number.isInteger(parsed.member.revision))) return null;
+    return { sub: parsed.sub, iat: parsed.iat, exp: parsed.exp, ...(parsed.member && {member:parsed.member}) };
   } catch {
     return null;
   }

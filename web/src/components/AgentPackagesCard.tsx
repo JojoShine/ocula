@@ -115,6 +115,7 @@ interface AgentPackageDTO {
 }
 
 interface AgentPackagesResponse {
+  version?:string|null;
   distRoot: string;
   packages: AgentPackageDTO[];
   installScriptPath: string;
@@ -235,7 +236,7 @@ export function AgentPackagesCard({ serverUrl, token }: AgentPackagesCardProps =
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <HardDriveDownload className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Agent 安装包下载中心</h3>
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Agent 安装包下载中心{data?.version && " · v"+data.version}</h3>
           </div>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             采集器二进制随 Ocula 控制台内置托管（目录可通过{" "}
@@ -248,9 +249,9 @@ export function AgentPackagesCard({ serverUrl, token }: AgentPackagesCardProps =
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>刷新</span>
           </button>
-          <a href={installScriptPath} download="ocula-agent-install.sh" className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-cyan-300 bg-cyan-50 px-3 text-xs font-medium text-cyan-800 hover:bg-cyan-100 dark:border-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-200 dark:hover:bg-cyan-900/60">
+          <a href={installScriptPath+"?template=1&server="+encodeURIComponent(effectiveServerUrl)} download="ocula-agent-install.sh" className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-cyan-300 bg-cyan-50 px-3 text-xs font-medium text-cyan-800 hover:bg-cyan-100 dark:border-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-200 dark:hover:bg-cyan-900/60">
             <FileCode2 className="h-3.5 w-3.5" />
-            <span>下载 install.sh 脚本</span>
+            <span>下载 install.sh（运行时输入 Token）</span>
           </a>
         </div>
       </div>

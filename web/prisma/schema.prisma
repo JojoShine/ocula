@@ -272,6 +272,7 @@ model AgentNode {
   evidences       FactEvidence[]
   logSourceProbe  AgentLogSourceProbe?
   logCollection   Json?
+  logDiscovery    Json?
   logStreams      AgentLogStream[]
 
   @@index([status])
@@ -499,4 +500,139 @@ model BusinessSystem {
   devices     SshDevice[]
   monitors    ServiceMonitor[]
   overrides   ApiEndpoint[]
+  changes     BusinessChange[]
+  received    BusinessCall[] @relation("receiver")
+  sent        BusinessCall[] @relation("caller")
+}
+
+// Snapshot ownership so reassigning or removing a business cannot rewrite incident history.
+model Incident {
+  id           String @id @default(cuid())
+  businessId   String
+  businessName String
+  owner        String
+  importance   String
+  openedAt     DateTime
+  lastSeenAt   DateTime
+  endedAt      DateTime?
+  previousId   String?
+  signals      IncidentSignal[]
+  activities   IncidentActivity[]
+  stage        String @default("pending")
+  assignee     String?
+  revision     Int @default(0)
+  dueAt        DateTime?
+  escalatedAt  DateTime?
+  watchAt      DateTime?
+  verifiedAt   DateTime?
+  recovery     String?
+  closedAt     DateTime?
+  falsePositive Boolean @default(false)
+  ruleFeedback String?
+
+  @@index([stage, dueAt])
+
+  @@index([businessId, endedAt, openedAt])
+  @@index([endedAt, lastSeenAt])
+}
+
+model IncidentMember {
+  id           String @id @default(cuid())
+  username     String @unique
+  passwordHash String
+  email        String?
+  role         String
+  businessIds  String[]
+  enabled      Boolean @default(true)
+  revision     Int @default(0)
+}
+
+model IncidentActivity {
+  id         String @id @default(cuid())
+  incidentId String
+  incident   Incident @relation(fields:[incidentId], references:[id], onDelete:Cascade)
+  at         DateTime @default(now())
+  actor      String
+  action     String
+  body       String
+  recipients String[]
+  readBy     String[] @default([])
+  emails     IncidentEmail[]
+  delivery   String?
+  attempts   Int @default(0)
+  nextTry    DateTime?
+
+  @@index([incidentId, at])
+  @@index([nextTry])
+  @@index([recipients], type: Gin)
+}
+
+model IncidentEmail {
+  activityId String
+  activity   IncidentActivity @relation(fields:[activityId], references:[id], onDelete:Cascade)
+  recipient  String
+  delivery   String @default("pending")
+  attempts   Int @default(0)
+  nextTry    DateTime?
+
+  @@id([activityId, recipient])
+  @@index([nextTry])
+}
+
+model IncidentSignal {
+  id          String @id @default(cuid())
+  incidentId  String
+  incident    Incident @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  kind        String
+  sourceId    String
+  fingerprint String
+  reopenCount Int?
+  title       String
+  detail      String
+  severity    String
+  resource    String?
+  endpoints   String[]
+  requests    Int?
+  known       Int?
+  failures    Int?
+  observedAt  DateTime
+  openedAt    DateTime
+  lastSeenAt  DateTime
+  endedAt     DateTime?
+  uncertain   Boolean @default(false)
+
+  @@index([incidentId, endedAt])
+  @@index([fingerprint, endedAt])
+  @@index([sourceId])
+}
+
+model BusinessChange {
+  id         String @id @default(cuid())
+  businessId String
+  business   BusinessSystem @relation(fields:[businessId], references:[id], onDelete:Cascade)
+  at         DateTime
+  kind       String
+  version    String
+  summary    String
+  source     String
+
+  @@unique([businessId, at, kind, version])
+}
+
+model BusinessCall {
+  id         String @id @default(cuid())
+  businessId String
+  business   BusinessSystem @relation("receiver", fields:[businessId], references:[id], onDelete:Cascade)
+  callerId   String
+  caller     BusinessSystem @relation("caller", fields:[callerId], references:[id], onDelete:Cascade)
+  at         DateTime
+  version    String
+  requests   Int
+  failures   Int
+  monitorIds String[]
+  source     String
+
+  @@unique([businessId, at, callerId, version])
+  @@index([callerId, at])
+  @@index([at])
 }

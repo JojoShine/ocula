@@ -188,7 +188,7 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
           }`}
         />
       ),
-      onClick: () => onNavigateTab?.("collectors"),
+      onClick: () => onNavigateTab?.("agents"),
     },
   ];
 

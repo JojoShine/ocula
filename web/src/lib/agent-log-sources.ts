@@ -18,6 +18,9 @@ export const logCollection = logCollectionOptions.extend({ path: logSourcePath }
 export type LogCollection = z.infer<typeof logCollection>;
 
 export const logCollectionCommand = z.discriminatedUnion("action", [
+  z.object({ agentId, action: z.literal("add"), requestId: z.string().uuid() }).strict(),
+  z.object({ agentId, action: z.literal("remove"), path: logSourcePath }).strict(),
+  z.object({ agentId, action: z.literal("ack"), at: z.number().int().positive() }).strict(),
   z.object({ agentId, action: z.literal("start"), requestId: z.string().uuid() }).strict(),
   z.object({ agentId, action: z.literal("stop") }).strict(),
 ]);
@@ -29,12 +32,6 @@ export const logSourceRequest = z.discriminatedUnion("action", [
 
 export const logSourceQuery = z.object({ agentId, requestId: z.string().uuid() });
 
-const candidate = z.object({
-  path: logSourcePath,
-  source: z.enum(["nginx_config", "common_path"]),
-  modifiedAt: z.string().datetime(),
-}).strict();
-
 const verification = z.object({
   status: z.enum(["verified", "mixed", "unsupported", "empty", "missing", "not_regular", "unreadable", "invalid_path"]),
   format: z.enum(["combined", "json", "nginx", "haian_dedicated"]).optional(),
@@ -43,9 +40,43 @@ const verification = z.object({
   matchedLines: z.number().int().min(0).max(20),
 }).strict();
 
+const port = z.number().int().min(1).max(65535);
+export const service = z.object({
+  service: z.enum(["nginx","openresty","apache","tomcat","spring_boot","node","java"]),
+  port: port.optional(),
+}).strict();
+
+export const candidate = service.partial().extend({
+  path: logSourcePath,
+  source: z.enum(["nginx_config", "common_path","apache_config","tomcat_config","application_config","process"]),
+  modifiedAt: z.string().datetime(),
+  verification: verification.optional(),
+  host: z.string().max(255).regex(/^[a-zA-Z0-9.:\[\]-]+$/).optional(),
+  size: z.number().int().nonnegative().safe().optional(),
+  writing: z.boolean().optional(),
+  mounted: z.boolean().optional(),
+}).strict();
+
+export const serviceNames = {
+  nginx:"Nginx", openresty:"OpenResty", apache:"Apache", tomcat:"Tomcat", spring_boot:"Spring Boot", node:"Node.js", java:"Java",
+};
+export const sourceNames = {
+  nginx_config:"Nginx 配置", common_path:"常见路径", apache_config:"Apache 配置", tomcat_config:"Tomcat 配置",
+  application_config:"应用配置", process:"进程文件",
+};
+
+export function collections(value:unknown) {
+  const parsed=z.array(logCollection).max(8).safeParse(Array.isArray(value)?value:[value]);
+  return parsed.success ? parsed.data : [];
+}
+
+export function supportsSmartLogs(stats:unknown) {
+  return typeof stats==="object" && stats!==null && "smartLogs" in stats && stats.smartLogs===true;
+}
+
 export const logSourceResult = z.discriminatedUnion("action", [
   z.object({
-    id: z.string().uuid(), action: z.literal("discover"), candidates: z.array(candidate).max(40).default([]),
+    id: z.string().uuid(), action: z.literal("discover"), services: z.array(service).max(48).optional(), candidates: z.array(candidate).max(40).default([]),
   }).strict(),
   z.object({ id: z.string().uuid(), action: z.literal("verify"), verification }).strict(),
 ]);

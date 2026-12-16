@@ -7,13 +7,19 @@ import { Select } from "@/components/ui/Select";
 import {
   logCollection,
   logSourcePath,
-  supportsLogSources,
+  supportsLogSources, supportsSmartLogs, serviceNames, sourceNames,
   type LogSourceCandidate,
   type LogSourceResult,
   type LogSourceVerification,
 } from "@/lib/agent-log-sources";
+import type { LogDiscoveryView } from "@/lib/log-discovery";
+import { z } from "zod";
 import { apiFetch, type AgentNodeDTO } from "@/lib/ui-types";
 
+const sourceStats=z.object({
+  path:z.string(),state:z.string(),confirmedLines:z.number().optional(),skippedLines:z.number().optional(),retries:z.number().optional(),
+});
+type ListedCandidate=LogSourceCandidate & Partial<LogDiscoveryView["candidates"][number]>;
 type Action = "discover" | "verify";
 type ProbeStatus = { status: "pending" | "expired" } | { status: "completed"; result: LogSourceResult };
 
@@ -62,17 +68,36 @@ export function LogSourcesPanel({
   const agent = agents.find((item) => item.id === agentId);
   const canVerify = !!agent?.online && supportsLogSources(agent.statsJson);
   const collectingAgent = agent?.mode === "logs";
-  const activeSource = agent?.logCollection;
-  const rawStats = agent?.statsJson?.logCollection;
-  const stats = rawStats && typeof rawStats === "object" && "path" in rawStats && rawStats.path === activeSource?.path
-    ? rawStats as { state?: string; confirmedLines?: number; skippedLines?: number }
-    : null;
+  const smart=supportsSmartLogs(agent?.statsJson);
+  const [view,setView]=useState<LogDiscoveryView|null>(null);
+  const [revision,setRevision]=useState(0);
+  const active=agent?.logCollections??(agent?.logCollection?[agent.logCollection]:[]);
+  const rawStats=agent?.statsJson;
+  const statsList=z.array(sourceStats).max(8).safeParse(rawStats?.logCollections??[rawStats?.logCollection]).data??[];
+  const listed:ListedCandidate[]|null=smart?view?.candidates??candidates:candidates;
+
+  useEffect(()=>{
+    if (!agentId || !smart) return;
+    const controller=new AbortController();
+    const {signal}=controller;
+    const load=async()=>{
+      try {
+        const data=await apiFetch<LogDiscoveryView|null>(ENDPOINT+"?"+new URLSearchParams({agentId}),{signal});
+        if (!signal.aborted) setView(data);
+      } catch(err) {
+        if (!signal.aborted) setError(err instanceof Error?err.message:"加载发现结果失败");
+      }
+    };
+    void load();
+    const timer=window.setInterval(load,30000);
+    return ()=>{controller.abort();window.clearInterval(timer);};
+  },[agentId,smart,revision,agent?.logChanges]);
 
   useEffect(() => {
-    if (!activeSource?.path) return;
+    if (!active.length) return;
     const refresh = window.setInterval(onRefresh, 8_000);
     return () => window.clearInterval(refresh);
-  }, [activeSource?.path, onRefresh]);
+  }, [active.length, onRefresh]);
 
   function invalidateVerification() {
     setVerification(null);
@@ -84,6 +109,7 @@ export function LogSourcesPanel({
     request.current?.abort();
     request.current = null;
     setAgentId(id);
+    setView(null);
     setPath("");
     setCandidates(null);
     invalidateVerification();
@@ -117,6 +143,7 @@ export function LogSourcesPanel({
       if (input.success) setPath(input.data);
     } else {
       setCandidates(null);
+      invalidateVerification();
     }
 
     const timeout = window.setTimeout(() => controller.abort(), 125_000);
@@ -151,7 +178,11 @@ export function LogSourcesPanel({
         signal.throwIfAborted();
         if (response.status === "expired") throw new Error(timeoutMessage);
         if (response.status === "completed") {
-          if (response.result.action === "discover") setCandidates(response.result.candidates);
+          if (response.result.action === "discover") {
+            setCandidates(response.result.candidates);
+            setRevision(n=>n+1);
+            onRefresh();
+          }
           else {
             setVerification(response.result.verification);
             setVerifiedRequest(response.result.verification.status === "verified" ? requestId : "");
@@ -172,14 +203,17 @@ export function LogSourcesPanel({
     }
   }
 
-  async function changeCollection(action: "start" | "stop") {
+  async function changeCollection(action: "start" | "stop" | "add" | "remove" | "ack", file?:string) {
     setSaving(true);
     setError("");
     try {
       await apiFetch(ENDPOINT, {
         method: "PATCH",
-        body: JSON.stringify(action === "start" ? { agentId, action, requestId: verifiedRequest } : { agentId, action }),
+        body: JSON.stringify({agentId,action,path:file,at:action==="ack"?view?.at:undefined,
+          requestId:action==="start" || action==="add"?verifiedRequest:undefined}),
       });
+      if (action==="ack") setRevision(n=>n+1);
+      else invalidateVerification();
       onRefresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "更新日志源失败");
@@ -208,13 +242,13 @@ export function LogSourcesPanel({
             onChange={chooseAgent}
             options={agents.map((item) => ({
               value: item.id,
-              label: `${item.name}（${item.online ? "在线" : "离线"}）`,
+              label: `${item.name}（${item.online ? "在线" : "离线"}）${item.logChanges?" · "+item.logChanges+" 项变化":""}`,
             }))}
             placeholder={loading ? "加载 Agent…" : "选择采集 Agent"}
             ariaLabel="目标 Agent"
             className="min-w-0 flex-1"
           />
-          <button type="button" className={SECONDARY_BUTTON} disabled={loading} onClick={onRefresh}>
+          <button type="button" className={SECONDARY_BUTTON} disabled={loading} onClick={()=>{onRefresh();setRevision(n=>n+1);}}>
             <RefreshCw aria-hidden="true" className="h-4 w-4" />刷新
           </button>
         </div>
@@ -225,43 +259,76 @@ export function LogSourcesPanel({
         )}
       </div>
 
-      {collectingAgent && activeSource && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-slate-50 p-3 text-sm dark:bg-slate-800/50">
+      {!!view?.changes.length && <div role="status" className="space-y-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+        <div className="flex items-center justify-between gap-2">
+          <strong>服务与日志路径有 {view.changes.length} 项变化</strong>
+          <button type="button" disabled={saving || !!pending} className={SECONDARY_BUTTON} onClick={()=>void changeCollection("ack")}>标为已读</button>
+        </div>
+        <ul className="max-h-40 overflow-auto">{view.changes.map(change=><li className="break-all" key={change}>{change}</li>)}</ul>
+      </div>}
+      {collectingAgent && active.map(activeSource=>{
+        const stats=statsList.find(s=>s.path===activeSource.path);
+        return (
+        <div key={activeSource.path} className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-slate-50 p-3 text-sm dark:bg-slate-800/50">
           <div className="min-w-0 space-y-1">
             <p className="font-medium text-slate-900 dark:text-slate-100">
               {agent.online ? COLLECTION_STATUS[stats?.state ?? ""] ?? "等待 Agent 接收配置" : "Agent 离线"}
             </p>
             <p className="break-all font-mono text-slate-700 dark:text-slate-200">{activeSource.path}</p>
             {typeof stats?.confirmedLines === "number" && <p className="text-slate-500 dark:text-slate-400">
-              本次运行已确认 {stats.confirmedLines} 行 · 无法解析 {stats.skippedLines ?? 0} 行
+              本次运行已确认 {stats.confirmedLines} 行 · 无法解析 {stats.skippedLines ?? 0} 行 · 重试 {stats.retries??0} 次
             </p>}
           </div>
           <button type="button" disabled={saving || !!pending} className={SECONDARY_BUTTON}
-            onClick={() => void changeCollection("stop")}>停止采集</button>
+            onClick={() => void changeCollection(smart?"remove":"stop",smart?activeSource.path:undefined)}>停止采集</button>
         </div>
-      )}
+      );})}
 
       <div className="grid gap-5 border-t border-slate-200 pt-4 lg:grid-cols-2 dark:border-slate-800">
         <div className="min-w-0 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h4 className="text-sm font-medium text-slate-900 dark:text-slate-100">自动发现</h4>
-              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">检查 Nginx 配置与常见的访问日志位置。</p>
+              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{smart ? (collectingAgent?"约每 10 分钟检查一次，确认后才采集，最多同时采集 8 个文件。":"根据运行中的服务、配置与写入情况推荐访问日志。"):"检查 Nginx 配置与常见路径。升级到 0.3.0 可启用智能发现。"}</p>
             </div>
             <button type="button" className={SECONDARY_BUTTON} disabled={!canVerify || !!pending || saving}
               onClick={() => void runProbe("discover")}>发现日志</button>
           </div>
-          {candidates?.length === 0 && <p className="text-sm text-slate-500 dark:text-slate-400">未找到候选日志，可以手动填写路径。</p>}
-          {!!candidates?.length && (
-            <ul className="max-h-64 space-y-1 overflow-auto" aria-label="候选日志">
-              {candidates.map((candidate) => (
+          {smart && view && <div className="space-y-1 text-xs text-slate-500 dark:text-slate-400">
+            <p>上次发现 {new Date(view.at).toLocaleString("zh-CN")} · {view.candidates.length} 个候选</p>
+            {!!view.services.length && <p>运行中的服务　{view.services.map(s=>serviceNames[s.service]+(s.port?" ("+s.port+")":"")).join("、")}</p>}
+          </div>}
+          {listed?.length === 0 && <p className="text-sm text-slate-500 dark:text-slate-400">未找到候选日志，可以手动填写路径。</p>}
+          {!!listed?.length && (
+            <ul className="max-h-96 space-y-2 overflow-auto" aria-label="候选日志">
+              {listed.map((candidate) => (
                 <li key={candidate.path}>
                   <button type="button" aria-pressed={path === candidate.path} disabled={!!pending}
-                    onClick={() => choosePath(candidate.path)}
+                    onClick={() => {
+                      choosePath(candidate.path);
+                      const source=agent?.logCollections?.find(s=>s.path===candidate.path);
+                      setDedicatedHost(source?.host??"");
+                      setNginxFormat(source?.nginxFormat??"");
+                      setJSONFields(source?.jsonFields?JSON.stringify(source.jsonFields):"");
+                      setStartAtEnd(source?.startAtEnd??true);
+                    }}
                     className="block w-full break-all rounded-lg border border-slate-200 px-3 py-2 text-left text-sm hover:bg-slate-50 aria-pressed:border-cyan-500 aria-pressed:bg-cyan-50 disabled:opacity-60 dark:border-slate-700 dark:hover:bg-slate-800 dark:aria-pressed:border-cyan-500 dark:aria-pressed:bg-cyan-950/40">
+                    {candidate.confidence && <span className="mb-1 flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                      <strong className={candidate.confidence==="高"?"text-teal-700 dark:text-teal-300":""}>{candidate.confidence}可信度</strong>
+                      {candidate.service && serviceNames[candidate.service]} {candidate.port && "端口 "+candidate.port}
+                      {candidate.business && <span>建议业务 · {candidate.business}</span>}
+                      {active.some(s=>s.path===candidate.path) && <span>已配置</span>}
+                    </span>}
                     <span className="font-mono text-slate-800 dark:text-slate-100">{candidate.path}</span>
                     <span className="mt-1 block text-xs text-slate-500 dark:text-slate-400">
-                      {candidate.source === "nginx_config" ? "Nginx 配置" : "常见路径"}
+                      {[sourceNames[candidate.source],candidate.host,...candidate.evidence??[]].filter(Boolean).join(" · ")}
+                    </span>
+                    {candidate.verification && <span className="mt-1 block text-xs text-slate-600 dark:text-slate-300">
+                      {candidate.verification.format?FORMAT_LABEL[candidate.verification.format]:STATUS_LABEL[candidate.verification.status]}
+                      {" · HTTP 匹配 "}{candidate.verification.matchedLines}/{candidate.verification.sampledLines}
+                    </span>}
+                    <span className="mt-1 block text-xs text-slate-500 dark:text-slate-400">
+                      文件更新于 {new Date(candidate.modifiedAt).toLocaleString("zh-CN")}
                     </span>
                   </button>
                 </li>
@@ -332,7 +399,7 @@ export function LogSourcesPanel({
           {collectingAgent && verifiedRequest && (
             <button type="button" disabled={!canVerify || saving || !!pending}
               className="rounded-lg bg-cyan-600 px-3 py-2 text-sm font-medium text-white hover:bg-cyan-500 disabled:opacity-50"
-              onClick={() => void changeCollection("start")}>{activeSource ? "应用日志源" : "开始采集"}</button>
+              onClick={() => void changeCollection(smart?"add":"start")}>{active.some(s=>s.path===path)?"更新日志源":active.length?(smart?"添加并采集":"应用日志源"):"开始采集"}</button>
           )}
         </div>
       )}

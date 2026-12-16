@@ -165,7 +165,7 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
       </button>}
       {!form && <div className="flex flex-wrap items-center gap-2">
         <button aria-label="刷新设备" className={button} onClick={()=>change(n=>n+1)}><RefreshCw size={16}/></button>
-        {(inList || selected && !ssh) && <button className={button} onClick={()=>navigate("collectors")}>管理探针</button>}
+        {(inList || selected && !ssh) && <button className={button} onClick={()=>navigate("agents")}>管理探针</button>}
         {inList && <button id="new-device" className={primary} disabled={!data?.publicKey} onClick={()=>open({form:true},"new-device")}><Plus size={16}/>添加设备</button>}
         {ssh && <>
           <button className={button} disabled={busy} onClick={()=>void action(ssh,ssh.paused?"resume":"pause")}>{ssh.paused?"恢复":"暂停"}</button>

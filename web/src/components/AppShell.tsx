@@ -2,7 +2,8 @@
 
 import React, { useEffect, useState } from "react";
 import {
-  Activity,
+  Activity, Inbox, Users, SlidersHorizontal,
+  ListTree,
   BellRing,
   Boxes,
   ChartNoAxesCombined,
@@ -22,6 +23,7 @@ import {
   User,
 } from "lucide-react";
 import { OculaLogo } from "@/components/ui/OculaLogo";
+import { roleLabel } from "@/lib/incident-workflow";
 import type { NavTabId, ThemeMode } from "@/lib/ui-types";
 
 export const THEME_STORAGE_KEY = "ocula-theme";
@@ -34,6 +36,19 @@ interface NavItemConfig {
 }
 
 const NAV_ITEMS: NavItemConfig[] = [
+  {
+    id: "health",
+    label: "业务总览",
+    subtitle: "按业务查看请求、错误率、可用性和待处置风险",
+    icon: HeartPulse,
+  },
+  {
+    id: "incidents",
+    label: "事件中心",
+    subtitle: "按业务关联 API、主机和服务异常，查看影响与事件时间线",
+    icon: ListTree,
+  },
+  {id:"inbox",label:"我的通知",subtitle:"分派、协作、超时提醒与恢复验证",icon:Inbox},
   {
     id: "overview",
     label: "态势总览",
@@ -82,6 +97,7 @@ const NAV_ITEMS: NavItemConfig[] = [
     subtitle: "接口访问基线、来源分布与高敏数据读取趋势",
     icon: ChartNoAxesCombined,
   },
+  {id:"agents",label:"Agent 管理",subtitle:"节点状态、采集健康、安装包与版本升级",icon:Radio},
   {
     id: "devices",
     label: "设备管理",
@@ -115,15 +131,17 @@ const NAV_ITEMS: NavItemConfig[] = [
   {
     id: "collectors",
     label: "采集与规则",
-    subtitle: "流量探针节点、日志源、HAR 离线导入、检测规则与白名单管理",
-    icon: Radio,
+    subtitle: "日志源、HAR 离线导入、检测规则与白名单管理",
+    icon: SlidersHorizontal,
   },
+  {id:"members",label:"协作成员",subtitle:"管理事件处置角色和可访问的业务",icon:Users},
 ];
 
 export interface AppShellProps {
   activeTab: NavTabId;
   onTabChange: (tab: NavTabId) => void;
   username: string;
+  role?:string;
   onLogout: () => void | Promise<void>;
   badges?: Partial<Record<NavTabId, number>>;
   children: React.ReactNode;
@@ -132,7 +150,7 @@ export interface AppShellProps {
 export function AppShell({
   activeTab,
   onTabChange,
-  username,
+  username, role,
   onLogout,
   badges,
   children,
@@ -177,6 +195,7 @@ export function AppShell({
     }
   };
 
+  const items=role?NAV_ITEMS.filter(i=>i.id==="incidents" || i.id==="inbox"):NAV_ITEMS;
   const currentNav =
     NAV_ITEMS.find((item) => item.id === activeTab) ?? NAV_ITEMS[0];
   const isWorkbenchTab =
@@ -199,7 +218,7 @@ export function AppShell({
           <div className="px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
             安全控制台
           </div>
-          {NAV_ITEMS.map((item) => {
+          {items.map((item) => {
             const Icon = item.icon;
             const isActive = item.id === activeTab;
             const badgeCount = badges?.[item.id];
@@ -252,7 +271,7 @@ export function AppShell({
                   {username}
                 </div>
                 <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                  安全管理员
+                  {roleLabel(role??"admin")}
                 </div>
               </div>
             </div>
@@ -337,7 +356,7 @@ export function AppShell({
           className="flex shrink-0 gap-1 overflow-x-auto border-b border-slate-200 bg-white px-3 py-2 lg:hidden dark:border-slate-800 dark:bg-slate-900"
           aria-label="移动端主导航"
         >
-          {NAV_ITEMS.map((item) => {
+          {items.map((item) => {
             const Icon = item.icon;
             const isActive = item.id === activeTab;
             return (
@@ -352,7 +371,7 @@ export function AppShell({
                 }`}
               >
                 <Icon className="h-3.5 w-3.5" />
-                <span>{item.label}</span>
+                <span>{item.label}{item.id==="inbox" && !!badges?.inbox && " · "+badges.inbox}</span>
               </button>
             );
           })}

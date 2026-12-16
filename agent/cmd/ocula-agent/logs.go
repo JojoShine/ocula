@@ -6,7 +6,9 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -24,15 +26,29 @@ func runLogs(cfg AgentConfig, logger *log.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	updates := make(chan *protocol.LogCollection, 1)
-	var stats atomic.Pointer[protocol.LogCollectionStats]
-	stats.Store(&protocol.LogCollectionStats{State: "waiting_source"})
+	updates := make(chan []protocol.LogCollection, 1)
+	type worker struct {
+		source protocol.LogCollection
+		cancel context.CancelFunc
+		done   chan struct{}
+		stats  atomic.Pointer[protocol.LogCollectionStats]
+	}
+	workers := map[string]*worker{}
+	var mu sync.Mutex
 	rep := reporter.New(reporter.Config{
 		HostSample: hostmetrics.New(cfg.HostMetrics),
 		ServerURL:  cfg.Server, Token: cfg.Token, Mode: protocol.ModeLogs, AgentVersion: agentVersion,
 		HeartbeatInterval: time.Duration(cfg.HeartbeatSec) * time.Second, Logger: logger,
-		LogCollectionStats: stats.Load,
-		OnLogCollection: func(source *protocol.LogCollection) {
+		LogStats: func() []protocol.LogCollectionStats {
+			mu.Lock()
+			defer mu.Unlock()
+			result := make([]protocol.LogCollectionStats, 0, len(workers))
+			for _, w := range workers {
+				result = append(result, *w.stats.Load())
+			}
+			return result
+		},
+		OnLogCollections: func(source []protocol.LogCollection) {
 			select {
 			case <-updates:
 			default:
@@ -47,55 +63,57 @@ func runLogs(cfg AgentConfig, logger *log.Logger) error {
 		_ = rep.Close(shutdown)
 	}()
 
-	var (
-		current *protocol.LogCollection
-		cancel  context.CancelFunc
-		done    chan struct{}
-	)
-	stopCollector := func() {
-		if cancel != nil {
-			cancel()
-			<-done
-			cancel = nil
+	reconcile := func(sources []protocol.LogCollection) {
+		wanted := map[string]protocol.LogCollection{}
+		for _, source := range sources {
+			source.Path = filepath.Clean(source.Path)
+			wanted[source.Path] = source
 		}
-	}
-	defer stopCollector()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case source := <-updates:
-			if reflect.DeepEqual(current, source) {
+		mu.Lock()
+		defer mu.Unlock()
+		for path, w := range workers {
+			if next, ok := wanted[path]; ok && reflect.DeepEqual(w.source, next) {
 				continue
 			}
-			stopCollector()
-			current = source
-			if source == nil {
-				stats.Store(&protocol.LogCollectionStats{State: "waiting_source"})
+			w.cancel()
+			<-w.done
+			delete(workers, path)
+		}
+		for path, source := range wanted {
+			if workers[path] != nil {
 				continue
 			}
-			var collector context.Context
-			collector, cancel = context.WithCancel(ctx)
-			done = make(chan struct{})
-			go func(collector context.Context, source protocol.LogCollection, done chan struct{}, stop context.CancelFunc) {
-				defer close(done)
-				defer stop()
+			collector, cancel := context.WithCancel(ctx)
+			w := &worker{source: source, cancel: cancel, done: make(chan struct{})}
+			w.stats.Store(&protocol.LogCollectionStats{State: "starting", Path: path})
+			workers[path] = w
+			go func() {
+				defer close(w.done)
+				defer cancel()
 				config := logsource.CollectConfig{
 					Source: source, StateDir: cfg.LogStateDir, Namespace: cfg.Server + "\x00" + cfg.Token,
 					Poll: 500 * time.Millisecond, BatchSize: cfg.BatchSize,
 				}
-				stats.Store(&protocol.LogCollectionStats{State: "starting", Path: source.Path})
-				err := logsource.Collect(collector, config, rep.SendLogBatch, func(value protocol.LogCollectionStats) {
-					stats.Store(&value)
-				})
+				err := logsource.Collect(collector, config, rep.SendLogBatch, func(value protocol.LogCollectionStats) { w.stats.Store(&value) })
 				if err != nil && collector.Err() == nil {
 					logger.Printf("[ocula-agent] log collection stopped: %v", err)
-					value := *stats.Load()
+					value := *w.stats.Load()
 					value.State = logsource.CollectionFailure(err)
-					stats.Store(&value)
+					w.stats.Store(&value)
 				}
-			}(collector, *source, done, cancel)
+			}()
+		}
+	}
+	defer reconcile(nil)
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case sources := <-updates:
+			if len(sources) > 0 {
+				logsource.PrepareFormats()
+			}
+			reconcile(sources)
 		}
 	}
 }

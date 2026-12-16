@@ -4,8 +4,8 @@ import { createSessionToken, generateAgentToken, getAdminCredentials, SESSION_CO
 
 const { db } = vi.hoisted(() => ({
   db: {
-    agentNode: { findUnique: vi.fn(), update: vi.fn() },
-    agentLogSourceProbe: { findUnique: vi.fn(), upsert: vi.fn(), updateMany: vi.fn() },
+    agentNode: { findUnique: vi.fn(), update: vi.fn(), updateMany:vi.fn() },
+    agentLogSourceProbe: { createMany:vi.fn(), findUnique: vi.fn(), upsert: vi.fn(), updateMany: vi.fn() },
     auditLog: { create: vi.fn() },
   },
 }));
@@ -134,5 +134,38 @@ describe("Agent log sources", () => {
     });
     const expired = await heartbeat(heartbeatRequest({ stats: { logSources: true } }));
     await expect(expired.json()).resolves.toEqual({ ok: true });
+  });
+
+  it("schedules discovery for smart logs nodes without overwriting pending verification",async()=>{
+    const stats={smartLogs:true,logSources:true};
+    const agent={id:"agent-1",status:"active",mode:"logs",tokenHash:agentToken.tokenHash,statsJson:stats};
+    db.agentNode.findUnique.mockResolvedValue(agent);
+    const pulse=()=>heartbeat(heartbeatRequest({mode:"logs",stats}));
+    expect((await (await pulse()).json()).logSourceProbe.action).toBe("verify");
+    db.agentLogSourceProbe.findUnique.mockResolvedValue(null);
+    db.agentLogSourceProbe.createMany.mockResolvedValue({count:1});
+    const next=await (await pulse()).json();
+    expect(next.logSourceProbe.action).toBe("discover");
+    expect(next.logCollections).toEqual([]);
+    db.agentNode.findUnique.mockResolvedValue({...agent,logDiscovery:{at:Date.now(),services:[],candidates:[],changes:[]}});
+    expect((await (await pulse()).json()).logSourceProbe).toBeUndefined();
+  });
+
+  it("requires fresh verification and isolates source removal",async()=>{
+    const source={path:"/a.log",startAtEnd:true};
+    const second={path:"/b.log",startAtEnd:true};
+    const agent={id:"agent-1",status:"active",mode:"logs",statsJson:{smartLogs:true},logCollection:source};
+    db.agentNode.findUnique.mockResolvedValue(agent);
+    db.agentNode.updateMany.mockResolvedValue({count:1});
+    const patch=(params:object)=>PATCH(adminRequest(base+"/log-sources",{agentId:"agent-1",...params}));
+    const probe={requestId,source:second,result:{id:requestId,action:"verify",verification:{status:"verified",sampledLines:1,matchedLines:1}}};
+    db.agentLogSourceProbe.findUnique.mockResolvedValue({...probe,expiresAt:new Date(0)});
+    expect((await patch({action:"add",requestId})).status).toBe(409);
+    db.agentLogSourceProbe.findUnique.mockResolvedValue({...probe,expiresAt:new Date(Date.now()+60000)});
+    expect((await patch({action:"add",requestId})).status).toBe(200);
+    expect(db.agentNode.updateMany.mock.lastCall?.[0].data.logCollection).toEqual([source,second]);
+    db.agentNode.findUnique.mockResolvedValue({...agent,logCollection:[source,second]});
+    expect((await patch({action:"remove",path:source.path})).status).toBe(200);
+    expect(db.agentNode.updateMany.mock.lastCall?.[0].data.logCollection).toEqual(second);
   });
 });

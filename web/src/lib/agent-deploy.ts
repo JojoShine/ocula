@@ -1,3 +1,4 @@
+import { versionState } from "./agent-management";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -172,6 +173,16 @@ async function readChecksumsMap(distRoot: string): Promise<Map<string, string>> 
     // Missing or unreadable checksums.sha256; fall back to computing SHA-256 directly
   }
   return map;
+}
+
+export async function releaseVersion(baseDir?:string) {
+  try {
+    const v=(await fs.readFile(path.join(resolveAgentDistRoot(baseDir),"version.txt"),"utf8")).trim();
+    return /^\d{1,8}\.\d{1,8}\.\d{1,8}$/.test(v)?v:null;
+  } catch (e) {
+    if (e instanceof Error && "code" in e && e.code==="ENOENT") return null;
+    throw e;
+  }
 }
 
 export async function listAgentPackages(
@@ -442,11 +453,21 @@ export function renderSystemdUnit(mode: AgentMode, service = getSshAgentService(
   ].join("\n");
 }
 
-export function renderInstallScript(input: InstallScriptParams): string {
+export function renderInstallScript(input: InstallScriptParams, promptToken=false): string {
   const parsed = InstallScriptParamsSchema.parse(input);
   const service = getSshAgentService(parsed.mode);
   const unitFile = `/etc/systemd/system/${service.name}.service`;
   const configJson = JSON.stringify(buildAgentConfigObject(parsed), null, 2);
+  const prompt=promptToken ? `read -r -s -p "Ocula Agent Token: " OCULA_TOKEN </dev/tty
+echo
+if ! [[ "$OCULA_TOKEN" =~ ^[a-zA-Z0-9_.-]{8,256}$ ]]; then
+  echo "Token 格式不正确" >&2
+  exit 1
+fi` : "";
+  const config=promptToken?configJson.replace('  "token": "' + parsed.token + '",',
+    `OCULA_CONFIG_EOF
+printf '  "token": "%s",\\n' "$OCULA_TOKEN"
+cat <<'OCULA_CONFIG_EOF'`):configJson;
   const unitContent = renderSystemdUnit(parsed.mode);
 
   const sniffNotice =
@@ -462,6 +483,7 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
+${prompt}
 RAW_OS="$(uname -s)"
 RAW_ARCH="$(uname -m)"
 
@@ -499,9 +521,11 @@ install -m 0755 "$TMP_BIN" ${service.binary}
 mkdir -p /etc/ocula
 chmod 0700 /etc/ocula
 umask 077
-cat <<'OCULA_CONFIG_EOF' > ${service.config}
-${configJson}
+{
+cat <<'OCULA_CONFIG_EOF'
+${config}
 OCULA_CONFIG_EOF
+} > ${service.config}
 chmod 0600 ${service.config}
 
 if [ "$OS" = "linux" ] && command -v systemctl >/dev/null 2>&1; then
@@ -751,7 +775,7 @@ function execRemote(
           settled = true;
           clearTimeout(timer);
           resolve({
-            code: code ?? 0,
+            code: code ?? -1,
             stdout: stdout.trim(),
             stderr: stderr.trim(),
           });
@@ -1091,5 +1115,82 @@ export async function sshUninstallAgent(
     if (conn) {
       conn.end();
     }
+  }
+}
+
+export const upgradeRequest=SshConnectionBaseSchema.extend({
+  agentId:z.string().trim().min(1).max(128),
+  release:z.string().regex(/^\d{1,8}\.\d{1,8}\.\d{1,8}$/),
+}).superRefine(validateAuthCredentials);
+
+export async function sshUpgradeAgent(input:z.input<typeof upgradeRequest>,node:{
+  tokenHash:string; mode:string; version:string|null;
+}):Promise<SshDeployResult> {
+  const parsed=upgradeRequest.parse(input);
+  const mode=AgentModeSchema.safeParse(node.mode);
+  const steps:SshDeployStep[]=[];
+  const fail=(message:string)=>({ok:false,error:message,steps:[...steps,{step:"升级中止",ok:false,message}]});
+  if (!mode.success || mode.data==="replay" || !/^[a-f0-9]{64}$/.test(node.tokenHash)) return fail("不支持此节点");
+  if (versionState(node.version,parsed.release)!=="可升级" || await releaseVersion()!==parsed.release)
+    return fail("目标版本无效或安装包已更新，请刷新列表");
+  const service=getSshAgentService(mode.data);
+  const bin=service.binary;
+  let conn:Client|undefined;
+  let dir:string|undefined;
+  try {
+    conn=await connectSsh(buildSshConnectConfig(parsed));
+    const probe=await execRemote(conn,'printf "%s|%s|%s" "$(uname -s)" "$(uname -m)" "$(id -u)"');
+    if (probe.code!==0) return fail("无法确认平台");
+    const [os,arch,uid]=probe.stdout.split("|");
+    const platform=normalizeRemotePlatform(os,arch);
+    const linux=platform.os==="linux";
+    const run=uid==="0"?"":"sudo -n ";
+    const digest=linux?"sha256sum":"shasum -a 256";
+    const binary=await readAgentBinary(platform.os,platform.arch);
+    const expected=(await readChecksumsMap(binary.distRoot)).get(binary.filename);
+    if (expected!==binary.sha256) return fail("安装包缺少可信校验值或文件已变更");
+    // Only the digest is compared on the target. Never return configuration or credentials to the client.
+    const check=await execRemote(conn,[
+      `test "$(${run}awk -F'"' '$2=="token" {printf "%s",$4}' ${service.config} | ${digest} | cut -d' ' -f1)" = '${node.tokenHash}'`,
+      `test "$(${run}${bin} --version)" = 'ocula-agent ${node.version?.replace(/^v/,"")}'`,
+      ...(linux?[`${run}systemctl is-active --quiet ${service.name}`]:[]),
+    ].join(" && "));
+    if (check.code!==0) return fail("请检查目标机、节点身份、已安装版本、服务状态及权限");
+    steps.push({step:"核对节点与版本",ok:true,message:binary.filename+" · "+node.version+" → "+parsed.release});
+    const staging=await execRemote(conn,"umask 077 && mktemp -d /tmp/ocula-agent.XXXXXXXXXX");
+    if (staging.code!==0 || !/^\/tmp\/ocula-agent\.[a-z0-9]{10}$/i.test(staging.stdout)) return fail("无法创建临时目录");
+    dir=staging.stdout;
+    await sftpWriteBuffer(await openSftp(conn),dir+"/agent",binary.buffer,0o600);
+    const lock=bin+".ocula-backup";
+    const restart=linux?`${run}systemctl restart ${service.name} && sleep 2 && ${run}systemctl is-active --quiet ${service.name}`:"true";
+    // Keep the backup on the same filesystem and leave it in place if rollback fails.
+    const result=await execRemote(conn,`set -e
+${run}mkdir -m 700 ${lock}
+trap '${run}rm -f ${lock}/next; ${run}rmdir ${lock} 2>/dev/null || true' EXIT
+${run}install -m 0755 ${dir}/agent ${lock}/next
+test "$(${run}${digest} ${lock}/next | cut -d' ' -f1)" = '${expected}'
+test "$(${run}${lock}/next --version)" = 'ocula-agent ${parsed.release}'
+${run}cp -p ${bin} ${lock}/old
+${run}mv -f ${lock}/next ${bin}
+if ${restart}; then
+  ${run}rm -f ${lock}/old
+else
+  ${run}mv -f ${lock}/old ${bin} || exit 43
+  ${restart} || exit 43
+  exit 42
+fi`);
+    if (result.code===42) return fail("新服务启动失败，已恢复旧版本");
+    if (result.code===43) return fail("自动回滚未完成，请立即检查目标机服务与备份");
+    if (result.code!==0) return fail("安装校验或替换失败，请检查目标机权限与服务");
+    steps.push({step:"替换二进制",ok:true,message:linux?"校验通过，服务已重启，等待心跳确认版本":"文件已更新，请在 macOS 重启对应进程并等待心跳"});
+    return {ok:true,steps};
+  } catch (err) {
+    return fail(err instanceof AgentBinaryError?"此平台的安装包不可用":"SSH 连接或升级中断，请核实远端版本和服务状态");
+  } finally {
+    if (conn && dir) {
+      try { await execRemote(conn,`rm -f ${dir}/agent && rmdir ${dir}`); }
+      catch { console.warn("[ocula] agent upgrade temporary file cleanup failed"); }
+    }
+    conn?.end();
   }
 }

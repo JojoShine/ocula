@@ -24,7 +24,7 @@ import (
 	"ocula/agent/internal/reporter"
 )
 
-const agentVersion = "0.2.9"
+const agentVersion = "0.3.0"
 
 type AgentConfig struct {
 	HostMetrics *hostmetrics.Config `json:"hostMetrics,omitempty"`

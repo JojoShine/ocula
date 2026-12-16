@@ -1,0 +1,171 @@
+import { flushMail, flushDiscoveryMail } from "./incident-mail";
+import { advanceWorkflows } from "./incident-recovery";
+import { flushNotifications, record, team } from "./incident-notifications";
+import { getAdminCredentials } from "./auth";
+import type { Incident, Prisma } from "@prisma/client";
+import { assignEndpoint, businessRule } from "./business";
+import { aggregateTraffic, thresholds, type HealthEndpoint } from "./business-health";
+import { businessEndpoints, visitBuckets } from "./business-traffic";
+import { ACTIONABLE_FACT_WHERE } from "./fact-eligibility";
+import { labels } from "./host-history";
+import { correlate, signalUpdate, type Observation } from "./incidents";
+import prisma from "./prisma";
+
+const pathName = (p:Omit<HealthEndpoint,"businessId">)=>
+  p.method+" "+p.host+(p.observedPort?":"+p.observedPort:"")+p.normalizedPath;
+const noTraffic = {requests:null,known:null,failures:null};
+
+export async function trafficSnapshot(tx:Prisma.TransactionClient, at:Date) {
+  const groups = await tx.businessSystem.findMany({select:{id:true,name:true,owner:true,importance:true,rules:true}});
+  const systems = groups.map(s=>({...s,rules:businessRule.array().parse(s.rules)}));
+  if (!systems.length) return {systems,rows:[],endpoints:new Map<string,HealthEndpoint>()};
+  const endpoints = new Map<string,HealthEndpoint>();
+  for (const endpoint of await businessEndpoints(tx)) {
+    const {id} = assignEndpoint(endpoint,systems);
+    if (id) endpoints.set(endpoint.id,{...endpoint,businessId:id});
+  }
+  const visits = await visitBuckets(tx,+at,2);
+  return {systems,endpoints,rows:aggregateTraffic(systems,endpoints,visits)};
+}
+
+async function observations(tx:Prisma.TransactionClient, at:Date) {
+  const pending = new Set<string>();
+  const signals:Observation[] = [];
+  const {systems,endpoints,rows}=await trafficSnapshot(tx,at);
+  const traffic=new Map(rows.map(r=>[r.system.id,r.windows]));
+  if (!systems.length) return {systems,signals,pending,traffic};
+  for (const {system,current,previousRate,abnormalWindows,paths} of rows) {
+    if (current.known<thresholds.known) pending.add(system.id);
+    if (!abnormalWindows) continue;
+    signals.push({
+      businessId:system.id,reopenCount:null,sourceId:"5xx",fingerprint:"5xx",kind:"traffic",resource:null,
+      title:"5xx 错误率异常",severity:"high",openedAt:at,lastSeenAt:at,
+      detail:`5 分钟内 ${current.requests} 次请求，已知状态 ${current.known} 次，5xx ${current.failures} 次（${current.rate?.toFixed(2)}%），前窗 ${previousRate===null?"—":previousRate.toFixed(2)+"%"}`,
+      requests:current.requests,known:current.known,failures:current.failures,
+      endpoints:paths.sort((a,b)=>b.failures-a.failures).map(pathName),
+    });
+  }
+
+  const facts = await tx.riskFact.findMany({where:ACTIONABLE_FACT_WHERE,select:{
+    id:true,title:true,endpointId:true,severity:true,firstSeenAt:true,lastSeenAt:true,
+    occurrenceCount:true,reopenCount:true,rule:{select:{name:true}},
+  }});
+  for (const f of facts) {
+    const endpoint = endpoints.get(f.endpointId);
+    if (!endpoint) continue;
+    signals.push({
+      ...noTraffic,businessId:endpoint.businessId,reopenCount:f.reopenCount,sourceId:f.id,fingerprint:"risk:"+f.id,kind:"risk",
+      openedAt:f.reopenCount?f.lastSeenAt:f.firstSeenAt,lastSeenAt:f.lastSeenAt,
+      severity:f.severity,title:f.title,resource:null,endpoints:[pathName(endpoint)],
+      detail:`${f.rule.name} · 累计命中 ${f.occurrenceCount} 次 · 复发 ${f.reopenCount} 次`,
+    });
+  }
+
+  const businesses = {select:{id:true}};
+  const alerts = await tx.hostAlert.findMany({
+    where:{resolvedAt:null,OR:[{agent:{status:"active"}},{ssh:{paused:false}},{ssh:{lastError:{not:null}}},{monitor:{paused:false}}]},
+    include:{monitor:{select:{name:true,kind:true,businesses}},agent:{select:{name:true,businesses}},ssh:{select:{name:true,businesses}}},
+  });
+  for (const a of alerts) {
+    const source = a.monitor??a.agent??a.ssh;
+    if (!source) continue;
+    const resource = a.monitor ? "monitor:"+a.monitorId : a.agent ? "agent:"+a.agentId : "ssh:"+a.sshId;
+    const metric = labels[a.metric as keyof typeof labels]??a.metric;
+    for (const business of source.businesses) signals.push({
+      ...noTraffic,businessId:business.id,reopenCount:null,kind:a.monitor?"service":"host",resource,endpoints:[],
+      sourceId:a.id,fingerprint:resource+":"+a.metric,openedAt:a.openedAt,lastSeenAt:a.lastSeenAt,
+      title:source.name+" · "+(a.monitor?a.monitor.kind.toUpperCase()+" 检查异常":metric),
+      severity:a.monitor || ["disk","stale"].includes(a.metric)?"high":"medium",
+      detail:(a.monitor?"连续 "+a.threshold+" 次检查失败":a.metric==="stale"?"超过 "+a.threshold+" 秒未采样":
+        `使用率 ${a.value?.toFixed(1)??"—"}% · 阈值 ${a.threshold}%`)+
+        (source.businesses.length>1?" · "+source.businesses.length+" 个业务共享":""),
+    });
+  }
+  return {systems,signals,pending,traffic};
+}
+
+const identity = (businessId:string, kind:string, id:string)=>JSON.stringify([businessId,kind,id]);
+
+async function initialDispatch(tx:Prisma.TransactionClient,businessId:string,owner:string,signals:{kind:string}[],at:Date) {
+  const members=await team(tx,businessId);
+  const assignee=owner===getAdminCredentials().username || members.some(m=>m.username===owner)?owner:null;
+  const risk=signals.some(s=>s.kind==="risk");
+  const operational=signals.some(s=>s.kind!=="risk");
+  const recipients=members.filter(m=>m.role==="owner" || (risk && m.role==="security") ||
+    (operational && m.role==="ops")).map(m=>m.username);
+  return {
+    fields:{assignee,dueAt:new Date(+at+15*60000)},
+    notify:(item:Incident)=>record(tx,item,"create",assignee?"自动分派给 "+assignee:"等待分派或认领",at,"系统",recipients),
+  };
+}
+
+export async function syncIncidents(now=Date.now()) {
+  const at = new Date(now);
+  return prisma.$transaction(async tx=>{
+    // Only one instance can reconcile a snapshot. A failed read leaves existing events untouched.
+    const [lock] = await tx.$queryRaw<{acquired:boolean}[]>`SELECT pg_try_advisory_xact_lock(1868786796, 2) AS acquired`;
+    if (!lock.acquired) return;
+    const {systems,signals,pending,traffic} = await observations(tx,at);
+    const incoming = new Map(signals.map(s=>[identity(s.businessId,s.kind,s.sourceId),s]));
+    const open = await tx.incident.findMany({where:{endedAt:null},include:{signals:{where:{endedAt:null}}}});
+    const remaining = [];
+    for (let incident of open) {
+      // Start the response clock for active incidents carried over from before workflow support.
+      if (incident.stage==="pending" && !incident.dueAt && !incident.assignee) {
+        const dispatch=await initialDispatch(tx,incident.businessId,incident.owner,incident.signals,at);
+        const item=await tx.incident.update({where:{id:incident.id},data:{...dispatch.fields,revision:{increment:1}}});
+        await dispatch.notify(item);
+        incident={...incident,...item};
+      }
+      let active = false;
+      let latest = incident.lastSeenAt;
+      for (const old of incident.signals) {
+        const key = identity(incident.businessId,old.kind,old.sourceId);
+        const next = incoming.get(key);
+        const update = signalUpdate(old,next,pending.has(incident.businessId),at);
+        if (update) await tx.incidentSignal.update({where:{id:old.id},data:update});
+        if (update && "endedAt" in update) continue;
+        incoming.delete(key);
+        active=true;
+        if (next && next.lastSeenAt>latest) latest=next.lastSeenAt;
+      }
+      if (!active || latest>incident.lastSeenAt) await tx.incident.update({
+        where:{id:incident.id},data:{lastSeenAt:latest,endedAt:active?null:at},
+      });
+      if (!active) await record(tx,incident,"inactive","所有信号已结束，请核实修复并开始恢复观察",at);
+      if (active) remaining.push({...incident,lastSeenAt:latest});
+    }
+    for (const batch of correlate([...incoming.values()],remaining)) {
+      const business = systems.find(s=>s.id===batch.businessId)!;
+      const rows = batch.signals.map(({businessId:_,...s})=>({...s,observedAt:s.lastSeenAt}));
+      const existing = remaining.find(i=>i.id===batch.incidentId);
+      const lastSeenAt = rows.reduce((max,s)=>s.lastSeenAt>max?s.lastSeenAt:max,existing?.lastSeenAt??batch.openedAt);
+      const data = {lastSeenAt,signals:{createMany:{data:rows}}};
+      if (existing) {
+        await tx.incident.update({where:{id:existing.id},data});
+        const members=await team(tx,existing.businessId);
+        const extra=members.filter(m=>rows.some(s=>m.role===(s.kind==="risk"?"security":"ops"))).map(m=>m.username);
+        await record(tx,existing,"attached","新增 "+rows.length+" 条异常信号",at,"系统",extra);
+      } else {
+        const previous = await tx.incident.findFirst({
+          where:{businessId:business.id,endedAt:{not:null},signals:{some:{fingerprint:{in:rows.map(s=>s.fingerprint)}}}},
+          orderBy:{endedAt:"desc"},select:{id:true},
+        });
+        const dispatch=await initialDispatch(tx,business.id,business.owner,rows,at);
+        const item=await tx.incident.create({data:{...data,...dispatch.fields,businessId:business.id,businessName:business.name,
+          owner:business.owner,importance:business.importance,openedAt:batch.openedAt,previousId:previous?.id}});
+        await dispatch.notify(item);
+      }
+    }
+    await advanceWorkflows(tx,at,traffic);
+  },{timeout:30000,isolationLevel:"RepeatableRead"});
+}
+
+const state = globalThis as typeof globalThis & { oculaIncidentTimer?:NodeJS.Timeout };
+export function startIncidentMonitor() {
+  if (state.oculaIncidentTimer) return;
+  const run = ()=>Promise.all([syncIncidents(),flushNotifications(),flushMail(),flushDiscoveryMail()]).catch(e=>console.warn("[ocula] incident sync failed",e instanceof Error?e.name:"unknown"));
+  state.oculaIncidentTimer=setInterval(run,60000);
+  state.oculaIncidentTimer.unref();
+  void run();
+}

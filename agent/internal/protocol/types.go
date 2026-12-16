@@ -160,14 +160,16 @@ type IngestBatchRequest struct {
 type HeartbeatStats struct {
 	Host *hostmetrics.Snapshot `json:"host,omitempty"`
 
-	Queued        int                 `json:"queued"`
-	SentEvents    int64               `json:"sentEvents"`
-	SentBatches   int64               `json:"sentBatches"`
-	DroppedCount  int64               `json:"droppedCount"`
-	FailedBatches int64               `json:"failedBatches"`
-	UptimeSec     int64               `json:"uptimeSec"`
-	LogSources    bool                `json:"logSources,omitempty"`
-	LogCollection *LogCollectionStats `json:"logCollection,omitempty"`
+	Queued         int                  `json:"queued"`
+	SentEvents     int64                `json:"sentEvents"`
+	SentBatches    int64                `json:"sentBatches"`
+	DroppedCount   int64                `json:"droppedCount"`
+	FailedBatches  int64                `json:"failedBatches"`
+	UptimeSec      int64                `json:"uptimeSec"`
+	SmartLogs      bool                 `json:"smartLogs,omitempty"`
+	LogCollections []LogCollectionStats `json:"logCollections,omitempty"`
+	LogSources     bool                 `json:"logSources,omitempty"`
+	LogCollection  *LogCollectionStats  `json:"logCollection,omitempty"`
 }
 
 // HeartbeatRequest is sent periodically to POST /api/v1/agents/heartbeat.

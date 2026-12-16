@@ -1,11 +1,14 @@
 export async function register() {
-  if (process.env.NEXT_RUNTIME !== "nodejs") return;
-  const { startHostMonitor } = await import("./lib/host-scheduler");
-  startHostMonitor();
-  const { startServiceMonitor } = await import("./lib/service-scheduler");
-  startServiceMonitor();
-  if (process.env.OCULA_DEVICE_KEY_FILE) {
-    const { startDeviceMonitor } = await import("./lib/device-scheduler");
-    startDeviceMonitor();
+  if (process.env.NEXT_RUNTIME === "nodejs") {
+    const { startHostMonitor } = await import("./lib/host-scheduler");
+    startHostMonitor();
+    const { startServiceMonitor } = await import("./lib/service-scheduler");
+    startServiceMonitor();
+    const { startIncidentMonitor } = await import("./lib/incident-scheduler");
+    startIncidentMonitor();
+    if (process.env.OCULA_DEVICE_KEY_FILE) {
+      const { startDeviceMonitor } = await import("./lib/device-scheduler");
+      startDeviceMonitor();
+    }
   }
 }

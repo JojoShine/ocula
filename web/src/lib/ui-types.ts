@@ -3,6 +3,10 @@ import { appPath } from "./app-path";
 export type { PaginationMeta } from "./pagination";
 
 export type NavTabId =
+  | "health"
+  | "incidents"
+  | "inbox"
+  | "members"
   | "alerts"
   | "overview"
   | "graph"
@@ -16,6 +20,7 @@ export type NavTabId =
   | "network"
   | "attack-events"
   | "scans"
+  | "agents"
   | "collectors";
 
 export type FactSource = "passive_traffic" | "active_probe" | "both";
@@ -55,11 +60,13 @@ export type AssetExposure = "public" | "internal" | "unknown";
 export type SensitivityLevel = "L4" | "L3" | "L2" | "L1";
 
 export interface AuthMeResponse {
+  role?: string;
   authenticated: boolean;
   username: string | null;
 }
 
 export interface LoginResponse {
+  role?: string;
   ok: boolean;
   username: string;
 }
@@ -450,11 +457,14 @@ export interface AgentNodeDTO {
   statsJson: Record<string, unknown> | null;
   hostFresh?: boolean;
   logCollection?: { path: string } | null;
+  logCollections?: import("./agent-log-sources").LogCollection[];
+  logChanges?: number;
   createdAt: string;
   online: boolean;
 }
 
 export interface AgentsListResponse {
+  release?:string|null;
   agents: AgentNodeDTO[];
   total: number;
 }

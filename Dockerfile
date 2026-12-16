@@ -13,6 +13,7 @@ RUN mkdir -p /out/dist && \
     CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o /out/dist/ocula-agent-linux-arm64 ./cmd/ocula-agent && \
     CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o /out/dist/ocula-agent-darwin-arm64 ./cmd/ocula-agent && \
     CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /out/dist/ocula-agent-darwin-amd64 ./cmd/ocula-agent && \
+    awk -F'"' '/^const agentVersion = / {print $2}' cmd/ocula-agent/main.go > /out/dist/version.txt && test -s /out/dist/version.txt && \
     cd /out/dist && sha256sum ocula-agent-* > checksums.sha256
 
 # ==============================================================================

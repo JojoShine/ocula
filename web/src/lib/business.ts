@@ -37,7 +37,7 @@ export function assignEndpoint(e:Matchable, systems:{id:string;rules:BusinessRul
 
 export type Resource = {
   host?:string;port?:number;path?:string;paused?:boolean;label?:string;
-  key:string;name:string;type:string;state:string;alerts:number;total?:number;success?:number;
+  key:string;name:string;type:string;state:string;alerts:number;total?:number;success?:number;successMs?:number;
 };
 export type Business = {
   accessUrl:string|null;
@@ -46,6 +46,7 @@ export type Business = {
 };
 export type ApiGroup = {businessId:string;host:string;port:number;count:number;risks:number};
 export type Inventory = {
+  links?:import("./diagnosis").CallEdge[];
   monitorHosts:string[];apiGroups:ApiGroup[];
   systems:Business[];resources:Resource[];unassigned:number;conflicts:number;count:number;
   rows:{id:string;host:string;method:string;normalizedPath:string;observedPort:number;

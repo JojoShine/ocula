@@ -3,6 +3,7 @@ import type { AgentNode, Prisma } from "@prisma/client";
 import prisma from "./prisma";
 import {
   AdminSessionPayload,
+  getAdminCredentials,
   SESSION_COOKIE_NAME,
   extractBearerToken,
   hashAgentToken,
@@ -30,12 +31,17 @@ export function jsonError(
   );
 }
 
-export function getAdminSessionFromRequest(
+export function getSessionFromRequest(
   req: Request
 ): AdminSessionPayload | null {
   const cookieHeader = req.headers.get("cookie");
   const token = parseCookieValue(cookieHeader, SESSION_COOKIE_NAME);
   return verifySessionToken(token);
+}
+
+export function getAdminSessionFromRequest(req:Request) {
+  const session=getSessionFromRequest(req);
+  return session && !session.member && session.sub===getAdminCredentials().username ? session : null;
 }
 
 export function requireAdminSession(req: Request): AdminAuthResult {

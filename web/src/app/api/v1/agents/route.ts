@@ -1,3 +1,6 @@
+import { collections } from "@/lib/agent-log-sources";
+import { discovery } from "@/lib/log-discovery";
+import { releaseVersion } from "@/lib/agent-deploy";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
@@ -34,13 +37,17 @@ export async function GET(req: Request) {
       lastHeartbeatAt: true,
       statsJson: true,
       logCollection: true,
+      logDiscovery: true,
       createdAt: true,
     },
   });
 
   const nowMs = Date.now();
-  const items = agents.map((agent) => ({
+  const items = agents.map(({logDiscovery,...agent}) => ({
     ...agent,
+    logCollection: collections(agent.logCollection)[0]??null,
+    logCollections: collections(agent.logCollection),
+    logChanges: discovery.safeParse(logDiscovery).data?.changes.length??0,
     hostFresh: freshHost((agent.statsJson as Record<string, unknown> | null)?.hostReceivedAt, nowMs),
     online:
       agent.status === "active" &&
@@ -48,7 +55,7 @@ export async function GET(req: Request) {
       nowMs - agent.lastHeartbeatAt.getTime() <= ONLINE_WINDOW_MS,
   }));
 
-  return NextResponse.json({ agents: items, total: items.length });
+  return NextResponse.json({ agents: items, total: items.length, release:await releaseVersion() });
 }
 
 export async function POST(req: Request) {

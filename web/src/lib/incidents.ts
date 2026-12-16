@@ -1,0 +1,53 @@
+import type { Incident, IncidentSignal, IncidentActivity } from "@prisma/client";
+import { windowMs } from "./business-health";
+
+export type Observation = Omit<IncidentSignal,"id"|"incidentId"|"observedAt"|"endedAt"|"uncertain"> & { businessId:string };
+type Anchor = Pick<Incident,"businessId"|"openedAt"|"id">;
+type Batch = { businessId:string; openedAt:Date; incidentId?:string; signals:Observation[] };
+
+export function correlate(incoming:Observation[], open:Anchor[]):Batch[] {
+  // Anchor on the first signal so a long series of unrelated alerts cannot extend the window.
+  const batches:Batch[] = open.map(a=>({businessId:a.businessId,openedAt:a.openedAt,incidentId:a.id,signals:[]}));
+  for (const signal of [...incoming].sort((a,b)=>+a.openedAt - +b.openedAt)) {
+    const {businessId,openedAt} = signal;
+    const batch = batches.find(b=>b.businessId===businessId && b.openedAt<=openedAt && +openedAt - +b.openedAt<=windowMs);
+    if (batch) batch.signals.push(signal);
+    else batches.push({businessId,openedAt,signals:[signal]});
+  }
+  return batches.filter(b=>b.signals.length);
+}
+
+type ActiveSignal = Pick<IncidentSignal,"kind"|"lastSeenAt"|"failures"|"uncertain"|"reopenCount">;
+export function signalUpdate(old:ActiveSignal,next:Observation|undefined,missing:boolean,at:Date) {
+  if (!next && old.kind==="traffic" && missing) return old.uncertain ? null : {uncertain:true};
+  // A fact can be fixed and reopened between two polls without ever appearing inactive.
+  if (!next || next.reopenCount!==old.reopenCount) return {endedAt:at,uncertain:false};
+  if (next.lastSeenAt<=old.lastSeenAt && !old.uncertain) return null;
+  const update = {lastSeenAt:next.lastSeenAt,uncertain:false};
+  if (old.kind==="traffic" && (old.failures??0)>=(next.failures??0)) return update;
+  return {...update,observedAt:next.lastSeenAt,detail:next.detail,severity:next.severity,
+    requests:next.requests,known:next.known,failures:next.failures,endpoints:next.endpoints};
+}
+
+const levels = ["critical","high","medium","low"];
+type Evidence = Pick<IncidentSignal,"kind"|"resource"|"endpoints"|"severity"|"requests"|"known"|"failures">;
+export function summarize(signals:Evidence[]) {
+  // Rolling windows overlap. Show the busiest failure window instead of adding its requests again.
+  const peak = signals.filter(s=>s.kind==="traffic").sort((a,b)=>(b.failures??0)-(a.failures??0))[0];
+  return {
+    kinds:[...new Set(signals.map(s=>s.kind))],
+    resources:new Set(signals.map(s=>s.resource).filter(Boolean)).size,
+    endpoints:new Set(signals.flatMap(s=>s.endpoints)).size,
+    severity:levels.find(level=>signals.some(s=>s.severity===level))??"low",
+    requests:peak?.requests??null,known:peak?.known??null,failures:peak?.failures??null,
+  };
+}
+
+type Serialized<T> = { [K in keyof T]: T[K] extends Date ? string : T[K] extends Date|null ? string|null : T[K] };
+export type IncidentRow = Serialized<Incident> & ReturnType<typeof summarize> & { count:number; uncertain:boolean };
+export type IncidentDetail = IncidentRow & {
+  allowed:string[];
+  members:{username:string;role:string}[];
+  activities:(Serialized<Pick<IncidentActivity,"id"|"at"|"actor"|"action"|"body"|"delivery">> & {emails:{delivery:string}[]})[];
+  diagnosis:Awaited<ReturnType<typeof import("./incident-diagnosis").incidentDiagnosis>>; signals:Serialized<IncidentSignal>[]; related:Pick<Incident,"id"|"businessName">[] };
+export type IncidentPage = { rows:IncidentRow[]; page:number; total:number };

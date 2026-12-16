@@ -5,6 +5,9 @@ import { Loader2 } from "lucide-react";
 import { ActiveScanTab } from "@/components/ActiveScanTab";
 import { AlertsTab } from "@/components/AlertsTab";
 import { BusinessTab } from "@/components/BusinessTab";
+import { BusinessHealthTab } from "@/components/BusinessHealthTab";
+import { IncidentInbox, IncidentMembers } from "@/components/IncidentTeam";
+import { IncidentsTab } from "@/components/IncidentsTab";
 import { AppShell } from "@/components/AppShell";
 import { AssetsTab } from "@/components/AssetsTab";
 import { CollectorsTab } from "@/components/CollectorsTab";
@@ -34,9 +37,13 @@ interface FactNavigation {
 export default function HomePage() {
   const [authLoading, setAuthLoading] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
+  const [role,setRole]=useState<string>();
+  const [incidentId,setIncidentId]=useState("");
   const [username, setUsername] = useState("");
 
-  const [activeTab, setActiveTab] = useState<NavTabId>("overview");
+  const [activeTab, setActiveTab] = useState<NavTabId>("health");
+  const [businessId, setBusinessId] = useState("");
+  const [incidentScope, setIncidentScope] = useState<{id:string;name:string}>();
   const [monitorId, setMonitorId] = useState("");
   const [deviceView, setDeviceView] = useState<DeviceView>({});
   const [factNavigation, setFactNavigation] = useState<FactNavigation>({});
@@ -59,6 +66,8 @@ export default function HomePage() {
       if (me.authenticated && me.username) {
         setAuthenticated(true);
         setUsername(me.username);
+        setRole(me.role);
+        if (me.role) setActiveTab("incidents");
       } else {
         setAuthenticated(false);
         setUsername("");
@@ -76,7 +85,7 @@ export default function HomePage() {
   }, [checkAuth]);
 
   const loadBadges = useCallback(async () => {
-    if (!authenticated) return;
+    if (!authenticated || role) return;
     try {
       const overview = await apiFetch<OverviewResponse>("/api/v1/overview");
       setBadges(prev=>({...prev,
@@ -86,7 +95,7 @@ export default function HomePage() {
     } catch {
       // Ignore badge refresh errors
     }
-  }, [authenticated]);
+  }, [authenticated,role]);
 
   useEffect(() => {
     if (authenticated) {
@@ -95,7 +104,7 @@ export default function HomePage() {
   }, [authenticated, refreshKey, activeTab, loadBadges]);
 
   useEffect(()=>{
-    if (!authenticated) return;
+    if (!authenticated || role) return;
     const controller = new AbortController();
     const load = () => apiFetch<{hostCount:number;serviceCount:number;apiCount:number}>("/api/v1/alerts?summary=1",{signal:controller.signal})
       .then(({hostCount,serviceCount,apiCount})=>setBadges(prev=>({...prev,alerts:hostCount+serviceCount+apiCount})))
@@ -103,12 +112,31 @@ export default function HomePage() {
     void load();
     const timer = setInterval(load,30000);
     return ()=>{controller.abort();clearInterval(timer);};
-  },[authenticated,refreshKey]);
+  },[authenticated,refreshKey,role]);
 
-  const handleLoginSuccess = useCallback((loggedInUser: string) => {
+  useEffect(()=>{
+    if (!authenticated) return;
+    const c=new AbortController();
+    const load=async ()=>{
+      try {
+        const {unread}=await apiFetch<{unread:number}>("/api/v1/incidents/inbox?summary=1",{signal:c.signal});
+        if (!c.signal.aborted) setBadges(prev=>({...prev,inbox:unread}));
+      } catch (e) {
+        if (!c.signal.aborted && e instanceof Error && "status" in e && e.status===401) setAuthenticated(false);
+      }
+    };
+    void load();
+    const timer=setInterval(load,30000);
+    return ()=>{c.abort();clearInterval(timer);};
+  },[authenticated,activeTab]);
+
+  const handleLoginSuccess = useCallback((loggedInUser: string,memberRole?:string) => {
+    setRole(memberRole);
+    setIncidentId("");
+    setIncidentScope(undefined);
     setUsername(loggedInUser);
     setAuthenticated(true);
-    setActiveTab("overview");
+    setActiveTab(memberRole?"incidents":"health");
     setRefreshKey((k) => k + 1);
   }, []);
 
@@ -120,7 +148,9 @@ export default function HomePage() {
     } finally {
       setAuthenticated(false);
       setUsername("");
-      setActiveTab("overview");
+      setActiveTab("health");
+      setBusinessId("");
+      setIncidentScope(undefined);
       setDeviceView({});
       setFactNavigation({});
       setSelectedAssetId(undefined);
@@ -133,13 +163,13 @@ export default function HomePage() {
   useEffect(() => {
     const restore = (event: PopStateEvent) => {
       const view = event.state?.oculaDeviceView;
-      if (!view || !authenticated) return;
+      if (!view || !authenticated || role) return;
       setActiveTab(view.tab);
       setDeviceView(view.device);
     };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, [authenticated]);
+  }, [authenticated,role]);
 
   const navigateDevice = useCallback((tab: NavTabId, device: DeviceView = {}) => {
     if (activeTab === "devices" || tab === "devices") {
@@ -157,6 +187,9 @@ export default function HomePage() {
   }, [activeTab, deviceView]);
 
   const handleSidebarTabChange = useCallback((tab: NavTabId) => {
+    setBusinessId("");
+    setIncidentId("");
+    setIncidentScope(undefined);
     if (tab === "monitors") setMonitorId("");
     if (tab === "facts") setFactNavigation({});
     if (tab === "graph") {
@@ -236,10 +269,21 @@ export default function HomePage() {
     <AppShell
       activeTab={activeTab}
       onTabChange={handleSidebarTabChange}
-      username={username}
+      username={username} role={role}
       onLogout={handleLogout}
       badges={badges}
     >
+      {activeTab === "health" && <BusinessHealthTab onIncidents={scope=>{
+        setIncidentScope(scope);
+        setActiveTab("incidents");
+      }} onOpen={id=>{
+        setBusinessId(id);
+        setActiveTab("businesses");
+      }} />}
+      {activeTab==="members" && !role && <IncidentMembers/>}
+      {activeTab==="inbox" && <IncidentInbox onOpen={id=>{setIncidentId(id);setActiveTab("incidents");}}/>}
+      {activeTab === "incidents" && <IncidentsTab key={incidentScope?.id || incidentId} initialId={incidentId}
+        initialScope={incidentScope} onFact={role?undefined:handleSelectFact}/>}
       {activeTab === "overview" && (
         <OverviewTab
           key={`overview-${refreshKey}`}
@@ -248,7 +292,7 @@ export default function HomePage() {
         />
       )}
       {(activeTab === "businesses" || activeTab === "topology") &&
-        <BusinessTab key={refreshKey} topology={activeTab==="topology"} switchView={setActiveTab} />}
+        <BusinessTab key={refreshKey} initialScope={businessId} topology={activeTab==="topology"} switchView={setActiveTab} />}
       {activeTab === "graph" && (
         <GraphExplorerTab
           key={`graph-${graphAssetId ?? "all"}-${graphDataType ?? "all"}-${refreshKey}`}
@@ -290,8 +334,9 @@ export default function HomePage() {
           onScanCompleted={handleDataImported}
         />
       )}
+      {activeTab==="agents" && !role && <CollectorsTab management/>}
       {activeTab === "collectors" && (
-        <CollectorsTab onDataImported={handleDataImported} />
+        <CollectorsTab onAgents={()=>setActiveTab("agents")} onDataImported={handleDataImported} />
       )}
     </AppShell>
   );

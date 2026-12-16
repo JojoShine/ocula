@@ -38,6 +38,8 @@ fi
 chmod +x "${BIN_DIR}/ocula-agent"
 
 (
+  awk -F'"' '/^const agentVersion = / {print $2}' cmd/ocula-agent/main.go > "${DIST_DIR}/version.txt"
+  test -s "${DIST_DIR}/version.txt"
   cd "${DIST_DIR}"
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum ocula-agent-linux-amd64 ocula-agent-linux-arm64 ocula-agent-darwin-arm64 ocula-agent-darwin-amd64 > checksums.sha256

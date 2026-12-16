@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -40,6 +41,8 @@ type Config struct {
 	HeartbeatInterval  time.Duration
 	HTTPClient         *http.Client
 	Logger             *log.Logger
+	OnLogCollections   func([]protocol.LogCollection)
+	LogStats           func() []protocol.LogCollectionStats
 	OnLogCollection    func(*protocol.LogCollection)
 	LogCollectionStats func() *protocol.LogCollectionStats
 }
@@ -140,9 +143,24 @@ func (r *Reporter) Stats() protocol.HeartbeatStats {
 		DroppedCount:  r.droppedCount.Load(),
 		FailedBatches: r.failedBatches.Load(),
 		UptimeSec:     int64(time.Since(r.startTime).Seconds()),
-		LogSources:    true,
+		LogSources:    true, SmartLogs: true,
 	}
-	if r.cfg.LogCollectionStats != nil {
+	if r.cfg.LogStats != nil {
+		stats.LogCollections = r.cfg.LogStats()
+		total := protocol.LogCollectionStats{State: "waiting_source"}
+		for i, item := range stats.LogCollections {
+			if i == 0 || total.State == "collecting" {
+				total.State = item.State
+			}
+			total.ConfirmedLines += item.ConfirmedLines
+			total.SkippedLines += item.SkippedLines
+			total.Retries += item.Retries
+		}
+		if len(stats.LogCollections) == 1 {
+			total.Path = stats.LogCollections[0].Path
+		}
+		stats.LogCollection = &total
+	} else if r.cfg.LogCollectionStats != nil {
 		stats.LogCollection = r.cfg.LogCollectionStats()
 	}
 	return stats
@@ -387,16 +405,30 @@ func (r *Reporter) postHeartbeat(ctx context.Context, payload protocol.Heartbeat
 		return nil, fmt.Errorf("heartbeat returned HTTP %d", resp.StatusCode)
 	}
 	var reply struct {
-		Probe      *protocol.LogSourceProbe `json:"logSourceProbe"`
-		Collection json.RawMessage          `json:"logCollection"`
+		Probe       *protocol.LogSourceProbe `json:"logSourceProbe"`
+		Collections []protocol.LogCollection `json:"logCollections"`
+		Collection  json.RawMessage          `json:"logCollection"`
 	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&reply) != nil {
+	if json.NewDecoder(io.LimitReader(resp.Body, 256<<10)).Decode(&reply) != nil {
 		return nil, nil
 	}
-	if r.cfg.OnLogCollection != nil && len(reply.Collection) > 0 {
+	if r.cfg.OnLogCollections != nil && reply.Collections != nil {
+		if len(reply.Collections) > 8 {
+			return nil, errors.New("too many log sources")
+		}
+		r.cfg.OnLogCollections(reply.Collections)
+	} else if (r.cfg.OnLogCollection != nil || r.cfg.OnLogCollections != nil) && len(reply.Collection) > 0 {
 		var collection *protocol.LogCollection
 		if json.Unmarshal(reply.Collection, &collection) == nil {
-			r.cfg.OnLogCollection(collection)
+			if r.cfg.OnLogCollections != nil {
+				var sources []protocol.LogCollection
+				if collection != nil {
+					sources = append(sources, *collection)
+				}
+				r.cfg.OnLogCollections(sources)
+			} else {
+				r.cfg.OnLogCollection(collection)
+			}
 		}
 	}
 	return reply.Probe, nil

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { ArrowRight, Boxes, Cable, Globe, Network, Server, X } from "lucide-react";
+import { dependencies, elevated } from "@/lib/diagnosis";
 import { buildTopology, type TopologyNode } from "@/lib/business-topology";
 import type { Inventory } from "@/lib/business";
 import { Select } from "./ui/Select";
@@ -16,6 +17,52 @@ function tone(node:TopologyNode) {
   if (node.alerts || ["异常","采集失败","资源异常"].includes(node.state)) return "bg-rose-500";
   if (["正常","监控正常"].includes(node.state)) return "bg-emerald-500";
   return node.state ? "bg-amber-500" : "bg-sky-500";
+}
+
+function CallPaths({data,focus,select}:{data:Inventory;focus:string;select:(id:string)=>void}) {
+  const links=data.links??[];
+  const systems=new Map(data.systems.map(s=>[s.id,s]));
+  const resources=new Map(data.resources.map(r=>[r.key,r]));
+  const name=(id:string)=>systems.get(id)?.name??"未知业务";
+  const {upstream,downstream}=dependencies(links,focus);
+  const visible=links.filter(l=>!focus || l.businessId===focus || l.callerId===focus ||
+    upstream.includes(l.businessId) || downstream.includes(l.callerId));
+  const node=(id:string)=>{
+    const s=systems.get(id);
+    return <button className={"rounded-lg border px-3 py-2 text-left font-medium hover:border-cyan-500 "+
+      (s?.state==="资源异常"?"border-rose-500 text-rose-600 dark:text-rose-300":focus===id?"border-cyan-500 bg-cyan-500/10":"border-slate-300 dark:border-slate-700")}
+      onClick={()=>select(id===focus?"":id)}>{name(id)}</button>;
+  };
+  return <section className="space-y-3 border-b border-slate-200 pb-4 dark:border-slate-800">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="font-semibold">业务调用链路</h3>
+      <span className={muted}>近 24 小时 · 红色表示调用错误率偏高或当前资源异常</span>
+    </div>
+    {focus && <p className="break-words text-xs leading-6">
+      潜在受影响上游 · {upstream.map(name).join("、")||"未观测到"}　 下游依赖 · {downstream.map(name).join("、")||"未观测到"}
+    </p>}
+    {!visible.length && <p className={muted}>暂无调用汇总。可从被调业务详情记录实测调用，或由授权采集源上报。</p>}
+    <div className="max-h-96 space-y-2 overflow-auto">
+      {visible.map((l,i)=>{
+        const hops=l.monitorIds.map(id=>resources.get("monitor:"+id));
+        const alert=elevated(l)||hops.some(r=>r?.alerts || r?.state==="异常") ||
+          [l.callerId,l.businessId].some(id=>systems.get(id)?.state==="资源异常");
+        return <div key={i} className={"flex flex-wrap items-center gap-2 rounded-xl border p-3 "+
+          (alert?"border-rose-500/40 bg-rose-500/5":"border-slate-200 dark:border-slate-800")}>
+          {node(l.callerId)}
+          {hops.map((r,j)=><span key={j} className="inline-flex min-w-0 items-center gap-2">
+            <ArrowRight size={15} className="shrink-0"/>
+            <span className="break-all text-xs">{r?r.name+" · "+r.state:"节点已移除"}</span>
+          </span>)}
+          <ArrowRight size={15}/>{node(l.businessId)}
+          <span className={"ml-auto text-xs tabular-nums "+(alert?"text-rose-700 dark:text-rose-300":muted)}>
+            {l.requests.toLocaleString()} 次调用 · 5xx {l.failures.toLocaleString()} 次（{(l.failures*100/l.requests).toFixed(2)}%）
+          </span>
+        </div>;
+      })}
+    </div>
+    {!!visible.length && <p className={muted}>箭头表示上报的调用方向和网络节点顺序。未提供节点时仅显示两端。上游范围按依赖推算，需结合事件核实。</p>}
+  </section>;
 }
 
 export function BusinessTopology({data,filter,change,inspect}:{
@@ -73,8 +120,9 @@ export function BusinessTopology({data,filter,change,inspect}:{
         onChange={id=>{pick("");change(id);}} options={[{value:"",label:"全部业务系统"},...data.systems.map(b=>({value:b.id,label:b.name}))]}/>
       <p className={muted}>{apis.reduce((n,a)=>n+(a.count??0),0)} 个 API · {systems.length} 个业务 · {resources.length} 项资源 · {resources.filter(r=>r.owners.length>1).length} 项共享</p>
     </div>
+    <CallPaths data={data} focus={selected?.type==="业务"?selected.key:filter} select={id=>{pick("");change(id);}}/>
     <div className={muted+" flex flex-wrap items-center gap-x-4 gap-y-2"}>
-      <span>点击节点高亮关联。连线表示 API 归属与资源关联，不代表实际调用或故障传播。</span>
+      <span>下图展示 API 归属和资源关联，点击节点高亮关联项。</span>
       {[["正常","bg-emerald-500"],["异常或风险","bg-rose-500"],["缺少数据或暂停","bg-amber-500"]].map(([label,c])=>
         <span className="inline-flex items-center gap-1.5" key={label}><span className={"size-2 rounded-full "+c}/>{label}</span>)}
     </div>

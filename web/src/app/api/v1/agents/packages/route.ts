@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { listAgentPackages } from "@/lib/agent-deploy";
+import { listAgentPackages, releaseVersion } from "@/lib/agent-deploy";
 import { jsonError, requireAdminSession } from "@/lib/api-auth";
 import { appPath } from "@/lib/app-path";
 
@@ -12,6 +12,7 @@ export async function GET(req: Request) {
   try {
     const { distRoot, packages } = await listAgentPackages();
     return NextResponse.json({
+      version:await releaseVersion(distRoot),
       distRoot,
       packages,
       installScriptPath: appPath("/api/v1/agents/install.sh"),

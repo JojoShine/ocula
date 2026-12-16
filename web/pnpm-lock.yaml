@@ -20,6 +20,9 @@ dependencies:
   next:
     specifier: ^15.3.3
     version: 15.5.29(@types/node@22.20.7)(react-dom@19.3.1)(react@19.3.1)
+  nodemailer:
+    specifier: 10.6.7
+    version: 10.6.7
   react:
     specifier: ^19.1.0
     version: 19.3.1
@@ -1701,6 +1704,11 @@ packages:
     resolution: {integrity: sha512-qgSZT38oj+YV4qyFmdPQEGRFQRP1l8a0wccOECrcrdGl9KldZlCXrEz7uOviThiOWR1KyqiQYeLrf7M9xRi1bg==}
     engines: {node: '>=18'}
     dev: true
+
+  /nodemailer@10.6.7:
+    resolution: {integrity: sha512-oM3qCUHeOdWD7Y88IymeI/zl33dbg585hKl49e1inGhb5Z9fSOGSdrXXTCkbw6389t6Dhwf369nyF1z2tGnvLQ==}
+    engines: {node: '>=20.0.0'}
+    dev: false
 
   /normalize-path@3.0.0:
     resolution: {integrity: sha512-6eZs5Ls3WtCisHWp9S2GUy8dqkpGi4BVSz3GaqiE6ezub0512ESztXUwUB6C6IKbQkY2Pnb/mD4WYojCRwcwLA==}

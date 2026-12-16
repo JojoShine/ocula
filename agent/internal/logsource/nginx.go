@@ -4,9 +4,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
-	"time"
 	"unicode"
 
 	"ocula/agent/internal/protocol"
@@ -19,34 +19,15 @@ const (
 )
 
 func discover(configs, defaults []string) []protocol.LogSourceCandidate {
-	var candidates []protocol.LogSourceCandidate
-	seen := make(map[string]bool)
-	add := func(path, source string) {
-		path = filepath.Clean(path)
-		if len(candidates) >= maxCandidates || seen[path] || !validPath(path) {
-			return
-		}
-		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
-			seen[path] = true
-			candidates = append(candidates, protocol.LogSourceCandidate{
-				Path: path, Source: source, ModifiedAt: info.ModTime().UTC().Format(time.RFC3339),
-			})
-		}
-	}
-
-	visitNginxConfigs(configs, func(prefix string, tokens []string) {
-		if len(tokens) >= 2 && tokens[0] == "access_log" && tokens[1] != "off" &&
-			!strings.HasPrefix(tokens[1], "syslog:") && !strings.Contains(tokens[1], "$") {
-			add(resolve(prefix, tokens[1]), "nginx_config")
-		}
-	})
-	for _, path := range defaults {
-		add(path, "common_path")
-	}
-	return candidates
+	return smartDiscover("", configs, defaults).Candidates
 }
 
 func configuredLogFormat(path string) string {
+	if formats := discoveredFormats.Load(); formats != nil {
+		if format := (*formats)[path]; format != "" {
+			return format
+		}
+	}
 	return nginxLogFormat(commonConfigs, path)
 }
 
@@ -60,11 +41,7 @@ func nginxLogFormat(configs []string, path string) string {
 		}
 		switch tokens[0] {
 		case "log_format":
-			parts := tokens[2:]
-			if strings.HasPrefix(parts[0], "escape=") {
-				parts = parts[1:]
-			}
-			formats[tokens[1]] = strings.Join(parts, "")
+			formats[tokens[1]] = formatText(tokens[2:])
 		case "access_log":
 			if resolve(prefix, tokens[1]) == filepath.Clean(path) {
 				conflict = conflict || (name != "" && name != tokens[2])
@@ -79,6 +56,17 @@ func nginxLogFormat(configs []string, path string) string {
 }
 
 func visitNginxConfigs(configs []string, visit func(prefix string, tokens []string)) {
+	visitConfigs(configs, "", visit)
+}
+
+func formatText(parts []string) string {
+	if len(parts) > 0 && strings.HasPrefix(parts[0], "escape=") {
+		parts = parts[1:]
+	}
+	return strings.Join(parts, "")
+}
+
+func visitConfigs(configs []string, root string, visit func(prefix string, tokens []string)) {
 	visited := make(map[string]bool)
 	for _, config := range configs {
 		configRoot := filepath.Dir(config)
@@ -86,7 +74,7 @@ func visitNginxConfigs(configs []string, visit func(prefix string, tokens []stri
 		if filepath.Base(prefix) == "conf" {
 			prefix = filepath.Dir(prefix)
 		}
-		pending := []string{config}
+		pending := []string{root + config}
 		for len(pending) > 0 && len(visited) < maxConfigs {
 			current := pending[0]
 			pending = pending[1:]
@@ -94,9 +82,10 @@ func visitNginxConfigs(configs []string, visit func(prefix string, tokens []stri
 				continue
 			}
 			visited[current] = true
+			visit(prefix, []string{"file_start"})
 			nginxDirectives(readConfig(current), func(tokens []string) {
 				if len(tokens) >= 2 && tokens[0] == "include" && !strings.Contains(tokens[1], "$") && len(pending) < maxConfigs {
-					includes := configIncludes(resolve(configRoot, tokens[1]))
+					includes := configIncludes(root + resolve(configRoot, tokens[1]))
 					pending = append(pending, includes[:min(len(includes), maxConfigs-len(pending))]...)
 				}
 				visit(prefix, tokens)
@@ -189,8 +178,17 @@ func nginxDirectives(config string, visit func([]string)) {
 			comment = true
 		case char == ';' || char == '{' || char == '}':
 			flush()
-			if char == ';' {
+			switch char {
+			case ';':
 				visit(tokens)
+			case '{':
+				block := ""
+				if len(tokens) > 0 {
+					block = tokens[0]
+				}
+				visit([]string{"{", block})
+			case '}':
+				visit([]string{"}"})
 			}
 			tokens = nil
 		case unicode.IsSpace(char):
@@ -198,5 +196,91 @@ func nginxDirectives(config string, visit func([]string)) {
 		default:
 			token.WriteRune(char)
 		}
+	}
+}
+
+// Keep the virtual host with the log directive even when listen or server_name
+// comes later in the same server block. Ambiguous hostnames stay unset.
+func (d *inventory) nginx(p serviceProcess, root, cfg, prefix string) {
+	type virtualHost struct {
+		name             string
+		port             int
+		named, listening bool
+	}
+	type directive struct {
+		path, format string
+		site         *virtualHost
+	}
+	var logs []directive
+	formats := make(map[string]string)
+	var site *virtualHost
+	depth := 0
+	visitConfigs([]string{cfg}, root, func(_ string, tokens []string) {
+		if len(tokens) == 0 {
+			return
+		}
+		switch tokens[0] {
+		case "file_start":
+			site = nil
+			depth = 0
+		case "{":
+			if tokens[1] == "server" {
+				site = &virtualHost{}
+				depth = 1
+			} else if site != nil {
+				depth++
+			}
+		case "}":
+			if site != nil {
+				depth--
+				if depth == 0 {
+					site = nil
+				}
+			}
+		case "server_name":
+			if site != nil {
+				if !site.named && len(tokens) == 2 {
+					site.name = accessHost(tokens[1])
+				} else {
+					site.name = ""
+				}
+				site.named = true
+			}
+		case "listen":
+			if site != nil && len(tokens) >= 2 {
+				value := tokens[1]
+				n, err := strconv.ParseUint(value[strings.LastIndexByte(value, ':')+1:], 10, 16)
+				if err != nil || (site.listening && site.port != int(n)) {
+					site.port = 0
+				} else {
+					site.port = int(n)
+				}
+				site.listening = true
+			}
+		case "log_format":
+			if len(tokens) > 2 {
+				formats[tokens[1]] = formatText(tokens[2:])
+			}
+		case "access_log":
+			if len(tokens) < 2 || tokens[1] == "off" || strings.HasPrefix(tokens[1], "syslog:") || strings.Contains(tokens[1], "$") || len(logs) >= maxCandidates {
+				return
+			}
+			log := directive{path: resolve(prefix, tokens[1]), site: site}
+			if len(tokens) > 2 {
+				log.format = tokens[2]
+			}
+			logs = append(logs, log)
+		}
+	})
+	for _, log := range logs {
+		proc := p
+		name := ""
+		if log.site != nil {
+			name = log.site.name
+			if log.site.port != 0 {
+				proc.Port = log.site.port
+			}
+		}
+		d.add(proc, log.path, "nginx_config", formats[log.format], name)
 	}
 }

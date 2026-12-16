@@ -77,3 +77,16 @@ func TestLogDeliveryRejectsSuccessfulHTTPWithoutMatchingReceipt(t *testing.T) {
 		}
 	}
 }
+
+func TestHeartbeatMultipleCollectionsAndLegacyFallback(t *testing.T) {
+	for _, body := range []string{`{"logCollections":[{"path":"/first"},{"path":"/second"}],"logCollection":{"path":"/first"}}`, `{"logCollection":{"path":"/first"}}`, `{"logCollections":[]}`} {
+		hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }))
+		count := -1
+		r := New(Config{ServerURL: hub.URL, Mode: protocol.ModeLogs, OnLogCollections: func(s []protocol.LogCollection) { count = len(s) }})
+		err := r.SendHeartbeat(context.Background())
+		hub.Close()
+		if err != nil || !r.Stats().SmartLogs || count != strings.Count(strings.Split(body, `],"logCollection"`)[0], `"path"`) {
+			t.Fatalf("response %s: %d %v", body, count, err)
+		}
+	}
+}

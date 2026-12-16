@@ -22,7 +22,7 @@ import { OculaLogo } from "@/components/ui/OculaLogo";
 import { THEME_STORAGE_KEY } from "@/components/AppShell";
 
 export interface LoginViewProps {
-  onLoginSuccess: (username: string) => void;
+  onLoginSuccess: (username: string,role?:string) => void;
 }
 
 export function LoginView({ onLoginSuccess }: LoginViewProps) {
@@ -64,7 +64,7 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
     e.preventDefault();
     const trimmedUser = username.trim();
     if (!trimmedUser || !password) {
-      setError("请输入管理员账号与密码。");
+      setError("请输入登录账号与密码。");
       return;
     }
 
@@ -79,7 +79,7 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
         }),
       });
       if (res.ok) {
-        onLoginSuccess(res.username || trimmedUser);
+        onLoginSuccess(res.username || trimmedUser,res.role);
       } else {
         setError("登录验证未通过，请检查账号密码。");
       }
@@ -151,7 +151,7 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
               htmlFor="ocula-username"
               className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400"
             >
-              管理员账号
+              登录账号
             </label>
             <Input
               id="ocula-username"
@@ -184,7 +184,7 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
               required
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="请输入管理员密码"
+              placeholder="请输入密码"
               leftIcon={<Lock className="h-4 w-4" />}
               rightElement={
                 <button
@@ -215,7 +215,7 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
         </form>
 
         <div className="mt-6 border-t border-slate-200 pt-4 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-          单管理员本地部署模式 · 会话由 HttpOnly 安全 Cookie 保护
+          会话由 HttpOnly 安全 Cookie 保护
         </div>
       </div>
     </div>

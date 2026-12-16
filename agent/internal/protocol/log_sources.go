@@ -8,10 +8,21 @@ type LogSourceProbe struct {
 	Source *LogCollection `json:"source,omitempty"`
 }
 
+type LogService struct {
+	Service string `json:"service,omitempty"`
+	Port    int    `json:"port,omitempty"`
+}
+
 type LogSourceCandidate struct {
-	Path       string `json:"path"`
-	Source     string `json:"source"`
-	ModifiedAt string `json:"modifiedAt"`
+	LogService
+	Writing      bool                   `json:"writing,omitempty"`
+	Mounted      bool                   `json:"mounted,omitempty"`
+	Host         string                 `json:"host,omitempty"`
+	Size         int64                  `json:"size"`
+	Verification *LogSourceVerification `json:"verification,omitempty"`
+	Path         string                 `json:"path"`
+	Source       string                 `json:"source"`
+	ModifiedAt   string                 `json:"modifiedAt"`
 }
 
 type LogSourceVerification struct {
@@ -23,6 +34,7 @@ type LogSourceVerification struct {
 }
 
 type LogSourceResult struct {
+	Services     []LogService           `json:"services,omitempty"`
 	ID           string                 `json:"id"`
 	Action       string                 `json:"action"`
 	Candidates   []LogSourceCandidate   `json:"candidates,omitempty"`

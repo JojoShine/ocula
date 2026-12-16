@@ -3,6 +3,9 @@ import { z } from "zod";
 import { jsonError, parseJsonBody, requireAdminSession, writeAuditLog } from "@/lib/api-auth";
 import { assignEndpoint, businessRule, type ApiGroup, type Business, type BusinessRule, type Inventory, type Resource } from "@/lib/business";
 import { ACTIONABLE_FACT_WHERE } from "@/lib/fact-eligibility";
+import { businessHealth, type BusinessHealth, type HealthEndpoint } from "@/lib/business-health";
+import { callEdges } from "@/lib/incident-diagnosis";
+import { businessEndpoints, visitBuckets } from "@/lib/business-traffic";
 import { freshHost } from "@/lib/host-metrics";
 import { allowedHosts } from "@/lib/service-check";
 import { parseEntry } from "@/lib/business-setup";
@@ -12,15 +15,16 @@ import prisma from "@/lib/prisma";
 
 const ids = {select:{id:true}};
 const activeAlerts = {select:{alerts:{where:{resolvedAt:null}}}};
-async function inventory(now:number):Promise<Resource[]> {
+async function inventory(now:number,health:boolean):Promise<Resource[]> {
   const [agents,devices,monitors,counts] = await Promise.all([
     prisma.agentNode.findMany({where:{status:"active"},select:{id:true,name:true,statsJson:true,_count:activeAlerts}}),
     prisma.sshDevice.findMany({select:{id:true,name:true,host:true,paused:true,sampledAt:true,lastError:true,_count:activeAlerts}}),
     prisma.serviceMonitor.findMany({select:{id:true,name:true,kind:true,host:true,port:true,path:true,paused:true,_count:activeAlerts,
       checks:{orderBy:{at:"desc"},take:1,select:{at:true,ok:true}}}}),
-    prisma.$queryRaw<{id:string;total:number;success:number}[]>`
+    prisma.$queryRaw<{id:string;total:number;success:number;successMs?:number}[]>`
       SELECT "monitorId" id, count(*)::int total, count(*) FILTER(WHERE ok)::int success
-      FROM "ServiceCheck" WHERE "at">=${new Date(now-86400000)} GROUP BY "monitorId"`,
+        ${health ? Prisma.sql`, sum(ms) FILTER(WHERE ok)::float8 AS "successMs"` : Prisma.empty}
+      FROM "ServiceCheck" WHERE "at">=${new Date(now-86400000)} AND "at"<=${new Date(now)} GROUP BY "monitorId"`,
   ]);
   const resources:Resource[] = [];
   for (const a of agents) {
@@ -39,7 +43,7 @@ async function inventory(now:number):Promise<Resource[]> {
       label:m.name,host:m.host,port:m.port,path:m.path,paused:m.paused,
       type:kinds[m.kind as keyof typeof kinds],alerts:m.paused?0:m._count.alerts,
       state:m.paused?"已暂停":!last?"待采样":now- +last.at>120000?"采样过期":last.ok?"正常":"异常",
-      total:stats?.total??0,success:stats?.success??0});
+      total:stats?.total??0,success:stats?.success??0,...(health ? {successMs:stats?.successMs??0} : {})});
   }
   return resources;
 }
@@ -51,14 +55,16 @@ export async function GET(req:Request) {
   const {page,pageSize} = parsePaginationParams(params,{defaultPageSize:10,maxPageSize:50});
   const scope = params.get("scope");
   const search = (params.get("q")??"").trim().toLowerCase().slice(0,200);
-  const [groups,resources,endpoints,risks] = await Promise.all([
+  const at = Date.now();
+  const health = params.get("health")==="1";
+  const topology = params.get("topology")==="1";
+  const [groups,resources,endpoints,risks,visits,links] = await Promise.all([
     prisma.businessSystem.findMany({orderBy:{name:"asc"},include:{agents:ids,devices:ids,monitors:ids}}),
-    inventory(Date.now()),
-    prisma.$queryRaw<{id:string;host:string;method:string;normalizedPath:string;observedPort:number;businessId:string|null;hitCount:number}[]>`
-      SELECT e.id,a.host,e.method,e."normalizedPath",e."observedPort",e."businessId",e."hitCount"
-      FROM "ApiEndpoint" e JOIN "Asset" a ON e."assetId"=a.id WHERE NOT a."inventoryExcluded" AND e."resourceKind"='api'
-      ORDER BY e."lastSeenAt" DESC,e.id`,
+    inventory(at,health),
+    businessEndpoints(prisma),
     prisma.riskFact.groupBy({by:["endpointId"],where:ACTIONABLE_FACT_WHERE,_count:{id:true}}),
+    health ? visitBuckets(prisma,at) : [],
+    topology ? callEdges(new Date(at-86400000),new Date(at)) : undefined,
   ]);
   const systems:Business[] = groups.map(({agents,devices,monitors,rules,...g})=>{
     const keys = [...agents.map(a=>"agent:"+a.id),...devices.map(d=>"ssh:"+d.id),...monitors.map(m=>"monitor:"+m.id)];
@@ -74,8 +80,8 @@ export async function GET(req:Request) {
   const riskCounts = new Map(risks.map(r=>[r.endpointId,r._count.id]));
   const byId = new Map(systems.map(g=>[g.id,g]));
   const matches:Inventory["rows"] = [];
-  const topology = params.get("topology")==="1";
   const apiGroups = new Map<string,ApiGroup>();
+  const assigned = new Map<string,HealthEndpoint>();
   let unassigned=0,conflicts=0;
   for (const e of endpoints) {
     const {id,reason} = assignEndpoint(e,systems);
@@ -84,6 +90,7 @@ export async function GET(req:Request) {
     if (target) {
       target.apis++;
       target.risks+=count;
+      if (health) assigned.set(e.id,{...e,businessId:target.id});
       if (topology) {
         const key = [target.id,e.host,e.observedPort].join("|");
         const group = apiGroups.get(key) ?? {businessId:target.id,host:e.host,port:e.observedPort,count:0,risks:0};
@@ -96,8 +103,10 @@ export async function GET(req:Request) {
     if (search && !(e.method+" "+e.host+(e.observedPort?":"+e.observedPort:"")+e.normalizedPath).toLowerCase().includes(search)) continue;
     matches.push({...e,assigned:id,reason,risks:count});
   }
+  if (health) return Response.json({at,systems:businessHealth(systems,resources,assigned,visits)} satisfies BusinessHealth,
+    {headers:{"Cache-Control":"no-store"}});
   const current = Math.min(page,Math.max(1,Math.ceil(matches.length/pageSize)));
-  return Response.json({systems,resources,monitorHosts:allowedHosts(),apiGroups:[...apiGroups.values()],count:endpoints.length,unassigned,conflicts,total:matches.length,page:current,
+  return Response.json({systems,resources,links,monitorHosts:allowedHosts(),apiGroups:[...apiGroups.values()],count:endpoints.length,unassigned,conflicts,total:matches.length,page:current,
     rows:matches.slice((current-1)*pageSize,current*pageSize)} satisfies Inventory,{headers:{"Cache-Control":"no-store"}});
 }
 
