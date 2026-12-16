@@ -703,6 +703,7 @@ interface HarNameValue {
 interface HarEntry {
   startedDateTime?: string;
   serverIPAddress?: string;
+  time?: number;
   request?: {
     method?: string;
     url?: string;
@@ -767,7 +768,7 @@ export function parseHarToIngestEvents(harInput: unknown): IngestEvent[] {
     const normalizedPath = normalizePath(rawPath);
     const idTokenSample = extractPathIdTokenSample(rawPath);
     const headers = Array.isArray(req.headers) ? req.headers : [];
-    const sourceIp = entry.serverIPAddress || "";
+    const sourceIp = ""; // HAR serverIPAddress is the destination.
     const { authType, actorHash } = inferAuthTypeAndActor(headers, sourceIp);
 
     const findingMap = new Map<string, IngestFinding>();
@@ -938,6 +939,16 @@ export function parseHarToIngestEvents(harInput: unknown): IngestEvent[] {
       idTokenSample,
       findings,
       securitySignals,
+      attackTrace: {
+        targetIp: typeof entry.serverIPAddress==="string" ? entry.serverIPAddress.slice(0,64) : undefined,
+        targetPort: Number(parsedUrl.port) || (parsedUrl.protocol==="https:" ? 443 : 80),
+        durationMs: typeof entry.time==="number" && entry.time>=0 && Number.isFinite(entry.time) ? entry.time : undefined,
+        userAgent: headers.find(h=>h.name.toLowerCase()==="user-agent")?.value?.slice(0,1024),
+        xff: headers.filter(h=>h.name.toLowerCase()==="x-forwarded-for").map(h=>h.value).join(",").slice(0,1024),
+        realIp: headers.find(h=>h.name.toLowerCase()==="x-real-ip")?.value?.slice(0,64),
+        requestId: headers.find(h=>h.name.toLowerCase()==="x-request-id")?.value?.slice(0,128),
+        traceparent: headers.find(h=>h.name.toLowerCase()==="traceparent")?.value?.slice(0,128),
+      },
       ...(traversalResponse ? { traversalResponse } : {}),
       maskedRequest: {
         queryKeys: Array.from(new Set(queryKeys)),

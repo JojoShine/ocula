@@ -43,6 +43,7 @@ type capturedReqMeta struct {
 	headers    http.Header
 	body       []byte
 	truncated  bool
+	peerIP     string
 	sourceIP   string
 }
 
@@ -230,7 +231,9 @@ func NewProxyHandler(cfg ProxyConfig, sink EventSink) (http.Handler, error) {
 				reqText, reqGzipTrunc := decodeBodyIfGzipWithTrunc(meta.body, meta.headers.Get("Content-Encoding"))
 				resText, resGzipTrunc := decodeBodyIfGzipWithTrunc(respBody, resHeaders.Get("Content-Encoding"))
 
+				elapsed := time.Since(meta.occurredAt).Milliseconds()
 				ev := detector.BuildEvent(detector.HTTPExchange{
+					AttackTrace:         protocol.AttackTrace{PeerIP: meta.peerIP, DurationMS: &elapsed},
 					OccurredAt:          meta.occurredAt,
 					Host:                meta.host,
 					Method:              meta.method,
@@ -270,7 +273,8 @@ func NewProxyHandler(cfg ProxyConfig, sink EventSink) (http.Handler, error) {
 		if host == "" {
 			host = target.Host
 		}
-		meta := &capturedReqMeta{
+		peer, _, _ := net.SplitHostPort(r.RemoteAddr)
+		meta := &capturedReqMeta{peerIP: peer,
 			occurredAt: time.Now().UTC(),
 			host:       host,
 			method:     r.Method,

@@ -3,6 +3,9 @@ import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
+import { retired } from "@/lib/rule-sources";
+import { FIELD_THRESHOLD } from "@/lib/field-threshold";
+import { thresholdSchema } from "@/lib/runtime-rules";
 import {
   jsonError,
   parseJsonBody,
@@ -27,7 +30,7 @@ const CreateRuleSchema = z.object({
   cveId: z.string().trim().max(64).nullable().optional(),
   inTheWild: z.boolean().default(false),
   enabled: z.boolean().default(true),
-  mode: z.enum(["enforce", "observe"]).default("enforce"),
+  mode: z.enum(["enforce", "observe"]).optional(),
   ruleConfigJson: z.record(z.unknown()).default({}),
   remediation: z.string().trim().min(1).max(2000),
 });
@@ -37,11 +40,13 @@ export async function GET(req: Request) {
   if (!auth.ok) return auth.response;
 
   const params = new URL(req.url).searchParams;
-  const {range, pagination} = await optionalPagination(params, () => prisma.riskRule.count());
+  const where = {category:{not:retired}, sourceId:params.get("sourceId") || undefined};
+  const {range, pagination} = await optionalPagination(params, () => prisma.riskRule.count({where}));
   const rules = await prisma.riskRule.findMany({
-    ...range,
+    ...range, where,
     orderBy: [{ isBuiltin: "desc" }, { createdAt: "desc" }, { id: "asc" }],
     include: {
+      source: { select: { name:true, enabled:true } },
       _count: {
         select: {
           riskFacts: {
@@ -73,6 +78,10 @@ export async function POST(req: Request) {
   }
 
   const data = parsed.data;
+  if (data.code.startsWith("EXT_") || data.category === retired) return jsonError("外部规则编号和归档分类为系统保留");
+  if (data.category === FIELD_THRESHOLD && !thresholdSchema.safeParse(data.ruleConfigJson).success) {
+    return jsonError("请选择有效的字段位置、数据类型和正整数阈值", 400);
+  }
   const existing = await prisma.riskRule.findUnique({
     where: { code: data.code },
   });
@@ -91,7 +100,7 @@ export async function POST(req: Request) {
       cveId: data.cveId ?? null,
       inTheWild: data.inTheWild,
       enabled: data.enabled,
-      mode: data.mode,
+      mode: data.mode ?? (data.category === FIELD_THRESHOLD ? "observe" : "enforce"),
       isBuiltin: false,
       ruleConfigJson: data.ruleConfigJson as Prisma.InputJsonValue,
       remediation: data.remediation,

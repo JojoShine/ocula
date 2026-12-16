@@ -16,17 +16,21 @@ const unknown = "归属地未知";
 let database: ReturnType<typeof IP2Region.open> | undefined;
 
 export async function ipLocation(ip: string | null): Promise<string> {
-  if (!ip || !isIP(ip)) return unknown;
-  if (local.check(ip, ip.includes(":") ? "ipv6" : "ipv4")) return "内网地址";
+  return (await ipProfile(ip)).location;
+}
+
+export async function ipProfile(ip:string|null): Promise<{location:string;isp?:string;asn?:number}> {
+  if (!ip || !isIP(ip)) return {location:unknown};
+  if (local.check(ip, ip.includes(":") ? "ipv6" : "ipv4")) return {location:"内网地址"};
   try {
     database ??= IP2Region.open({ mappedIPv6: "ipv4" });
     const result = (await database).lookup(ip);
-    if (!result) return unknown;
+    if (!result) return {location:unknown};
     const code = result.country?.code;
     const country = (code && countries.of(code)) || result.country?.name;
     const parts = [country, ...(result.subdivisions ?? []).map(s => s.name), result.city?.name];
-    return [...new Set(parts.filter(Boolean))].join(" · ") || unknown;
+    return {location:[...new Set(parts.filter(Boolean))].join(" · ") || unknown,isp:result.isp || result.organization,asn:result.asn};
   } catch {
-    return unknown;
+    return {location:unknown};
   }
 }

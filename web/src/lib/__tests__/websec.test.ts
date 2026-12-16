@@ -314,8 +314,8 @@ describe("Ocula V1.1 Web Security Rules & Signals", () => {
     windowStore = new SlidingWindowStore();
   });
 
-  it("exposes 32 built-in risk rules and valid protocol schemas", () => {
-    expect(BUILTIN_RISK_RULES).toHaveLength(32);
+  it("exposes 31 built-in risk rules and valid protocol schemas", () => {
+    expect(BUILTIN_RISK_RULES).toHaveLength(31);
     expect(WEAK_PASSWORD_SET.size).toBeGreaterThanOrEqual(100);
 
     const expectedNewCodes = [

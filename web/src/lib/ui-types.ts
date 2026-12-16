@@ -29,8 +29,7 @@ export type ScanProfileId =
   | "exposures"
   | "headers_cors"
   | "tls"
-  | "api_reverify"
-  | "nuclei_cve";
+  | "api_reverify";
 
 export type ScanJobStatus =
   | "queued"
@@ -527,9 +526,6 @@ export interface ScansListResponse {
   pageSize?: number;
   totalPages?: number;
   pagination?: PaginationMeta;
-  nucleiAvailable: boolean;
-  nucleiPath: string | null;
-  scannerRuntime?: { platform: string; arch: string };
   authorizedAssetsCount: number;
   authorizedAssets: ScanAuthorizedAssetDTO[];
 }

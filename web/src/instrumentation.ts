@@ -1,5 +1,9 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
+    const { startSourceSync } = await import("./lib/rule-sources");
+    startSourceSync();
+    const { startAttackExpiry } = await import("./lib/attack-retention");
+    startAttackExpiry();
     const { startHostMonitor } = await import("./lib/host-scheduler");
     startHostMonitor();
     const { startServiceMonitor } = await import("./lib/service-scheduler");

@@ -2,7 +2,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  parseNucleiJsonl,
+  ALL_SCAN_PROFILES,
   runApiReverifyProbes,
   runExposureProbes,
   runHeadersCorsProbes,
@@ -136,6 +136,8 @@ describe("active-scanner & active-probes", () => {
       const envFinding = findings.find((f) => f.path === "/.env");
       expect(envFinding).toBeDefined();
       expect(envFinding?.evidenceSnippet).toContain("[REDACTED]");
+      expect(envFinding?.rawSnapshot?.responseBody).toContain("SuperSecret123");
+      expect(JSON.stringify(envFinding)).not.toContain("rawSnapshot");
     },
     20_000
   );
@@ -193,52 +195,8 @@ describe("active-scanner & active-probes", () => {
     10_000
   );
 
-  it("parseNucleiJsonl parses valid CVE JSONL lines, ignores malformed lines, and masks sensitive output", () => {
-    const sampleOutput = [
-      "not-json-noise-line",
-      "{invalid json",
-      JSON.stringify({
-        "template-id": "CVE-2024-12345",
-        "matched-at": "https://app.example.com/api/debug/config",
-        info: {
-          name: "Example Debug Config Exposure",
-          severity: "CRITICAL",
-          description: "Leaked DB_PASSWORD=SuperSecret123 and phone 13800138000",
-          tags: ["cve", "exposure"],
-        },
-        "extracted-results": [
-          "ALIYUN_ACCESS_KEY_ID=LTAI5tTestKey000111222",
-          "13800138000",
-        ],
-      }),
-      JSON.stringify({
-        "template-id": "tech-detect-nginx",
-        "matched-at": "https://app.example.com/",
-        info: {
-          name: "Nginx Version Info",
-          severity: "info",
-          tags: ["tech"],
-        },
-      }),
-    ].join("\n");
-
-    const findings = parseNucleiJsonl(sampleOutput);
-    expect(findings).toHaveLength(2);
-
-    const cve = findings[0];
-    expect(cve.ruleCode).toBe("ACTIVE_NUCLEI_CVE_MATCH");
-    expect(cve.severity).toBe("critical");
-    expect(cve.path).toBe("/api/debug/config");
-    expect(cve.title).toContain("CVE-2024-12345");
-
-    const serialized = JSON.stringify(cve);
-    expect(serialized).not.toContain("SuperSecret123");
-    expect(serialized).not.toContain("LTAI5tTestKey000111222");
-    expect(serialized).not.toContain("13800138000");
-
-    // Non-standard Nuclei severity ("info") normalizes to "low"
-    const tech = findings[1];
-    expect(tech.severity).toBe("low");
+  it("offers only the four built-in checks", () => {
+    expect(ALL_SCAN_PROFILES).toEqual(["exposures", "headers_cors", "tls", "api_reverify"]);
   });
 
   it("computeNextWeeklyRun calculates in-week and next-week schedules accurately", () => {

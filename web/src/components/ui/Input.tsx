@@ -18,7 +18,7 @@ export interface TextareaProps
   size?: InputSize;
 }
 
-const BASE_FIELD_CLASSES =
+export const BASE_FIELD_CLASSES =
   "w-full min-w-0 rounded-lg border border-slate-200 bg-white text-slate-900 placeholder:text-slate-400 transition-colors hover:border-slate-300 focus:outline-none focus:border-cyan-500 focus:ring-2 focus:ring-cyan-500/20 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 dark:hover:border-slate-600 dark:focus:border-cyan-400 dark:focus:ring-cyan-400/20";
 
 export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(

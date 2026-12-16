@@ -65,18 +65,20 @@ export async function recordVisit({ endpointId, agentId, event, findings, path, 
       sensitive, hashes, incomplete: !!event.responseValuesIncomplete || (sensitive > 0 && !hashes.length),
       anonymous: anonymous && sensitive > 0, resumed, alerts: [],
     } });
-    if (!mature && !hashes.length) return [];
+    const checkVolume = mature && (enabled("BEHAVIOR_SURGE") || enabled("BEHAVIOR_ANON"));
+    const checkDistinct = enabled("BEHAVIOR_DISTINCT") && actor && hashes.length;
+    if (!checkVolume && !checkDistinct && !(mature && (enabled("BEHAVIOR_RATE") || enabled("BEHAVIOR_DORMANT")))) return [];
     const [stats] = await tx.$queryRaw<Stats[]>`
       SELECT count(*)::int AS requests, count(*) FILTER (WHERE anonymous)::int AS anonymous,
         count(*) FILTER (WHERE actor = ${actor} AND "occurredAt" > ${minute})::int AS actor,
         count(*) FILTER (WHERE ip = ${ip} AND "occurredAt" > ${minute})::int AS ip,
         bool_or(resumed) AS dormant
       FROM "ApiVisit" WHERE "endpointId" = ${endpointId} AND "occurredAt" > ${start} AND "occurredAt" <= ${end}`;
-    const distinct = actor && hashes.length ? (await tx.$queryRaw<{n:number}[]>`
+    const distinct = checkDistinct && actor ? (await tx.$queryRaw<{n:number}[]>`
       SELECT count(DISTINCT h)::int AS n FROM "ApiVisit" v, unnest(v.hashes) h
       WHERE "endpointId" = ${endpointId} AND actor = ${actor} AND "agentId" = ${agentId}
       AND "occurredAt" > ${start} AND "occurredAt" <= ${end}`)[0].n : 0;
-    const ref = mature && stats.requests > 100 ? await windowReference(tx, endpointId, end) : null;
+    const ref = checkVolume && stats.requests > 100 ? await windowReference(tx, endpointId, end) : null;
     const candidates = analyze({ ...stats, distinct, mature }, ref).filter(x => enabled(x.code));
     if (!candidates.length) return [];
     const recent = await tx.apiVisit.findMany({ where: { endpointId, occurredAt: { gt: start, lte: end },

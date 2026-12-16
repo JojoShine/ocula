@@ -13,13 +13,7 @@ import {
   ensureScanSchedulerStarted,
 } from "@/lib/scan-scheduler";
 
-const ScanProfileEnum = z.enum([
-  "exposures",
-  "headers_cors",
-  "tls",
-  "api_reverify",
-  "nuclei_cve",
-]);
+const ScanProfileEnum = z.enum(ALL_SCAN_PROFILES);
 
 const UpdateScheduleSchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),

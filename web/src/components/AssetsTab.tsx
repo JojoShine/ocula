@@ -109,6 +109,7 @@ export function AssetsTab({
   const [shadowOnly, setShadowOnly] = useState(false);
   const [exposureFilter, setExposureFilter] = useState<string>("");
   const [resourceKind, setResourceKind] = useState<ResourceKind>("api");
+  const [sensitiveOnly, setSensitiveOnly] = useState(false);
   const [endpointShadowOnly, setEndpointShadowOnly] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
@@ -193,6 +194,7 @@ export function AssetsTab({
   useEffect(() => {
     setEndpointPage(1);
     setResourceKind("api");
+    setSensitiveOnly(false);
   }, [selectedId]);
 
   useEffect(() => {
@@ -312,7 +314,7 @@ export function AssetsTab({
   };
   const [resources, setResources] = useState<{ key: string; data?: ResourcePage; error?: string }>();
   const resourceQuery = new URLSearchParams({
-    view: "resources", assetId: selectedAsset?.id ?? "", kind: resourceKind, shadow: endpointShadowOnly ? "1" : "0",
+    sensitive: sensitiveOnly ? "1" : "0", view: "resources", assetId: selectedAsset?.id ?? "", kind: resourceKind, shadow: endpointShadowOnly ? "1" : "0",
     page: String(endpointPage), pageSize: String(endpointPageSize),
   }).toString();
   useEffect(() => {
@@ -793,11 +795,15 @@ export function AssetsTab({
                   </h4>
                 </div>
                 <Select<ResourceKind> ariaLabel="资源类别" size="sm" className="w-44" value={resourceKind}
-                  onChange={kind => { setResourceKind(kind); setEndpointPage(1); setEndpointShadowOnly(false); }}
+                  onChange={kind => { setResourceKind(kind); setEndpointPage(1); setEndpointShadowOnly(false); setSensitiveOnly(false); }}
                   options={(Object.keys(resourceLabels) as ResourceKind[]).map(value => {
                     const count = selectedAsset.resourceCounts?.[value] ?? 0;
                     return { value, label: resourceLabels[value] + " (" + count + ")" };
                   })}/>
+                {resourceKind === "api" && <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                  <Checkbox checked={sensitiveOnly} onChange={e => { setSensitiveOnly(e.target.checked); setEndpointPage(1); }} />
+                  仅看敏感数据流转
+                </label>}
                 {resourceKind === "api" && <div className="inline-flex items-center">
                   <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
                     <Checkbox
@@ -813,6 +819,9 @@ export function AssetsTab({
                 </div>}
               </div>
 
+              {sensitiveOnly && <p className="px-5 pt-3 text-xs text-slate-500 dark:text-slate-400">
+                字段命中表示观察到敏感数据流转，不能单独证明越权或泄露。
+              </p>}
               {resourceKind !== "api" && <p className="px-5 pt-3 text-xs text-slate-500 dark:text-slate-400">
                 {resourceKind === "missing" ? "仅记录到 404 或 410 响应，收到其他状态后会重新分类。" : "此类资源单独统计，保留风险检测和历史证据。"}
               </p>}
@@ -895,7 +904,7 @@ export function AssetsTab({
                                   <span
                                     key={sf.id}
                                     title={`${getDirectionLabel(sf.direction)} (${sf.direction}) · ${sf.jsonPath} · 单次最大 ${sf.maxBatchCount} 条 · 命中 ${sf.hitCount} 次${sf.dataType === "password" && sf.direction === "request_body" ? " · 采集点观察到密码字段，链路加密状态需单独核实" : ""}`}
-                                    className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium ${
+                                    className={`inline-flex max-w-full flex-wrap items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium ${
                                       LEVEL_BADGE_CLASS[sf.level] ??
                                       LEVEL_BADGE_CLASS.L1
                                     }`}
@@ -905,6 +914,7 @@ export function AssetsTab({
                                     <span className="font-mono text-[10px] opacity-80">
                                       ({getDirectionLabel(sf.direction)})
                                     </span>
+                                    {sensitiveOnly && <span className="break-all">{sf.jsonPath} · 单次最多 {sf.maxBatchCount} 条 · 命中 {sf.hitCount} 次</span>}
                                   </span>
                                 ))}
                               </div>

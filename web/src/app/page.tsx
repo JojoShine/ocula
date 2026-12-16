@@ -12,7 +12,6 @@ import {
   apiFetch,
   type AuthMeResponse,
   type NavTabId,
-  type OverviewResponse,
 } from "@/lib/ui-types";
 
 function TabLoading() {
@@ -50,6 +49,9 @@ export default function HomePage() {
   const [username, setUsername] = useState("");
 
   const [activeTab, setActiveTab] = useState<NavTabId>("health");
+  const [fromHome, setFromHome] = useState(false);
+  const [unlinked, setUnlinked] = useState(false);
+  const [fromBusiness, setFromBusiness] = useState(false);
   const [businessId, setBusinessId] = useState("");
   const [incidentScope, setIncidentScope] = useState<{id:string;name:string}>();
   const [monitorId, setMonitorId] = useState("");
@@ -92,35 +94,6 @@ export default function HomePage() {
     void checkAuth();
   }, [checkAuth]);
 
-  useEffect(() => {
-    if (!authenticated || role) return;
-    const controller = new AbortController();
-    const load = async () => {
-      try {
-        const { kpi } = await apiFetch<{ kpi: Pick<OverviewResponse["kpi"], "openFactsTotal" | "shadowAssets"> }>(
-          "/api/v1/overview?summary=1", { signal: controller.signal }
-        );
-        if (!controller.signal.aborted) setBadges(prev => ({ ...prev, facts: kpi.openFactsTotal, assets: kpi.shadowAssets }));
-      } catch (e) {
-        if (!controller.signal.aborted && e instanceof Error && "status" in e && e.status === 401) setAuthenticated(false);
-      }
-    };
-    void load();
-    const timer = setInterval(load, 30000);
-    return () => { controller.abort(); clearInterval(timer); };
-  }, [authenticated, refreshKey, role]);
-
-  useEffect(()=>{
-    if (!authenticated || role) return;
-    const controller = new AbortController();
-    const load = () => apiFetch<{hostCount:number;serviceCount:number;apiCount:number}>("/api/v1/alerts?summary=1",{signal:controller.signal})
-      .then(({hostCount,serviceCount,apiCount})=>setBadges(prev=>({...prev,alerts:hostCount+serviceCount+apiCount})))
-      .catch(()=>{ /* Keep the last known count. */ });
-    void load();
-    const timer = setInterval(load,30000);
-    return ()=>{controller.abort();clearInterval(timer);};
-  },[authenticated,refreshKey,role]);
-
   const viewingInbox = activeTab === "inbox";
   useEffect(()=>{
     if (!authenticated) return;
@@ -157,8 +130,12 @@ export default function HomePage() {
       setAuthenticated(false);
       setUsername("");
       setActiveTab("health");
+      setFromHome(false);
+      setUnlinked(false);
+      setFromBusiness(false);
       setBusinessId("");
       setIncidentScope(undefined);
+      setMonitorId("");
       setDeviceView({});
       setFactNavigation({});
       setSelectedAssetId(undefined);
@@ -182,7 +159,7 @@ export default function HomePage() {
   const navigateDevice = useCallback((tab: NavTabId, device: DeviceView = {}) => {
     if (activeTab === "devices" || tab === "devices") {
       if (tab === activeTab && !device.id && !device.form) {
-        if (deviceView.fromAlerts) { setDeviceView({}); return; }
+        if (deviceView.fromAlerts || deviceView.fromBusiness) { setDeviceView({}); return; }
         if (deviceView.id || deviceView.form) window.history.go(deviceView.id && deviceView.form ? -2 : -1);
         return;
       }
@@ -195,6 +172,10 @@ export default function HomePage() {
   }, [activeTab, deviceView]);
 
   const handleSidebarTabChange = useCallback((tab: NavTabId) => {
+    setFromHome(false);
+    setUnlinked(false);
+    setFromBusiness(false);
+    setSelectedAssetId(undefined);
     setBusinessId("");
     setIncidentId("");
     setIncidentScope(undefined);
@@ -280,14 +261,27 @@ export default function HomePage() {
       username={username} role={role}
       onLogout={handleLogout}
       badges={badges}
+      backHome={fromHome && activeTab!=="health" && !role ? ()=>handleSidebarTabChange("health") : undefined}
     >
-      {activeTab === "health" && <BusinessHealthTab onNavigateTab={handleSidebarTabChange} onIncidents={scope=>{
-        setIncidentScope(scope);
-        setActiveTab("incidents");
-      }} onOpen={id=>{
-        setBusinessId(id);
-        setActiveTab("businesses");
-      }} />}
+      {!role && (activeTab==="health" || fromHome) && <div hidden={activeTab!=="health"}>
+        <BusinessHealthTab visible={activeTab==="health"} onNavigateTab={tab=>{
+          handleSidebarTabChange(tab);
+          setFromHome(true);
+          setUnlinked(tab==="alerts");
+        }} onTask={id=>{
+          handleSidebarTabChange("incidents");
+          setFromHome(true);
+          setIncidentId(id);
+        }} onIncidents={scope=>{
+          handleSidebarTabChange("incidents");
+          setFromHome(true);
+          setIncidentScope(scope);
+        }} onOpen={id=>{
+          handleSidebarTabChange("businesses");
+          setFromHome(true);
+          setBusinessId(id);
+        }} />
+      </div>}
       {activeTab==="members" && !role && <IncidentMembers/>}
       {activeTab==="inbox" && <IncidentInbox onOpen={id=>{setIncidentId(id);setActiveTab("incidents");}}/>}
       {activeTab === "incidents" && <IncidentsTab key={incidentScope?.id || incidentId} initialId={incidentId}
@@ -300,7 +294,17 @@ export default function HomePage() {
         />
       )}
       {(activeTab === "businesses" || activeTab === "topology") &&
-        <BusinessTab key={refreshKey} initialScope={businessId} topology={activeTab==="topology"} switchView={setActiveTab} />}
+        <BusinessTab key={refreshKey+"-"+businessId} initialScope={businessId} topology={activeTab==="topology"} switchView={setActiveTab}
+          onIncidents={scope=>{
+            setIncidentId("");setIncidentScope(scope);setActiveTab("incidents");
+          }}
+          onResource={(scope,key)=>{
+            const [kind,id]=key.split(":");
+            setFromBusiness(true);
+            setBusinessId(scope);
+            if (kind==="monitor") {setMonitorId(id);setActiveTab("monitors");}
+            else navigateDevice("devices",{id:kind+"-"+id,fromBusiness:true});
+          }}/>}
       {activeTab === "graph" && (
         <GraphExplorerTab
           key={`graph-${graphAssetId ?? "all"}-${graphDataType ?? "all"}-${refreshKey}`}
@@ -326,15 +330,16 @@ export default function HomePage() {
           onInspectInGraph={handleInspectInGraph}
         />
       )}
-      {activeTab === "monitors" && <MonitorsTab key={refreshKey} initialId={monitorId}
-        backToAlerts={()=>{setMonitorId("");setActiveTab("alerts");}} />}
-      {activeTab === "alerts" && <AlertsTab key={refreshKey} onFact={handleSelectFact}
-        onService={id=>{setMonitorId(id);setActiveTab("monitors");}}
+      {activeTab === "monitors" && <MonitorsTab key={refreshKey+"-"+monitorId} initialId={monitorId}
+        fromBusiness={fromBusiness} backToAlerts={()=>{setMonitorId("");setActiveTab(fromBusiness?"businesses":"alerts");}} />}
+      {activeTab === "alerts" && <AlertsTab key={refreshKey+"-"+unlinked} unlinked={unlinked} onFact={handleSelectFact}
+        onService={id=>{setFromBusiness(false);setMonitorId(id);setActiveTab("monitors");}}
         onDevice={id=>navigateDevice("devices",{id,fromAlerts:true})} />}
       {activeTab === "behavior" && <BehaviorTab key={refreshKey} onSelectFact={handleSelectFact} />}
       {activeTab === "devices" && <DevicesTab key={refreshKey} view={deviceView} navigate={navigateDevice} />}
       {activeTab === "network" && <NetworkTab key={refreshKey} />}
-      {activeTab === "attack-events" && <AttackEventsTab key={refreshKey} />}
+      {activeTab === "attack-events" && <AttackEventsTab key={refreshKey} onFact={handleSelectFact}
+        onIncident={id=>{setIncidentScope(undefined);setIncidentId(id);setActiveTab("incidents");}}/>}
       {activeTab === "scans" && (
         <ActiveScanTab
           key={`scans-${refreshKey}`}
@@ -344,7 +349,7 @@ export default function HomePage() {
       )}
       {activeTab==="agents" && !role && <CollectorsTab management/>}
       {activeTab === "collectors" && (
-        <CollectorsTab onAgents={()=>setActiveTab("agents")} onDataImported={handleDataImported} />
+        <CollectorsTab onDataImported={handleDataImported} />
       )}
     </AppShell>
   );

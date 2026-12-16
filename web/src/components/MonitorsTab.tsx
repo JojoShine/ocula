@@ -115,7 +115,7 @@ function Timeline({data,hours}:{data:Result;hours:number}) {
   </div>;
 }
 
-export function MonitorsTab({initialId,backToAlerts}:{initialId:string;backToAlerts:()=>void}) {
+export function MonitorsTab({initialId,backToAlerts,fromBusiness}:{initialId:string;fromBusiness?:boolean;backToAlerts:()=>void}) {
   const [id,choose] = useState(initialId);
   const [adding,add] = useState(false);
   const [hours,range] = useState(24);
@@ -157,7 +157,7 @@ export function MonitorsTab({initialId,backToAlerts}:{initialId:string;backToAle
   }
   return <section className="min-w-0 space-y-4 text-sm tabular-nums">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      {id||adding ? <button className={button} onClick={back}><ArrowLeft size={15}/>{id&&initialId?"返回告警中心":"返回监控列表"}</button> :
+      {id||adding ? <button className={button} onClick={back}><ArrowLeft size={15}/>{id&&initialId?fromBusiness?"返回业务详情":"返回告警明细":"返回监控列表"}</button> :
         <button className={primary} onClick={()=>add(true)}><Plus size={16}/>添加监控</button>}
       {!adding && <div className="flex flex-wrap gap-1 text-xs">{[1,24,168,720].map(h=>
         <button key={h} aria-pressed={h===hours} className={"rounded-lg px-2.5 py-2 "+(h===hours?"bg-cyan-700 text-white":"hover:bg-slate-400/10")} onClick={()=>range(h)}>{h<168?h+" 小时":h/24+" 天"}</button>)}

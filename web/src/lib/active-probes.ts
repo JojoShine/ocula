@@ -1,28 +1,15 @@
 import crypto from "crypto";
-import { execFile } from "child_process";
-import fs from "fs/promises";
-import { constants as fsConstants } from "fs";
 import tls from "tls";
-import { promisify } from "util";
 import { inspectBodyText, sanitizeText } from "./detector";
 import type { EphemeralRawPayload } from "./ephemeral-vault";
 
-const execFileAsync = promisify(execFile);
-
-export type ScanProfile =
-  | "exposures"
-  | "headers_cors"
-  | "tls"
-  | "api_reverify"
-  | "nuclei_cve";
-
-export const ALL_SCAN_PROFILES: ScanProfile[] = [
+export const ALL_SCAN_PROFILES = [
   "exposures",
   "headers_cors",
   "tls",
   "api_reverify",
-  "nuclei_cve",
-];
+] as const;
+export type ScanProfile = (typeof ALL_SCAN_PROFILES)[number];
 
 export interface ProbeFinding {
   ruleCode: string;
@@ -731,169 +718,4 @@ export async function runApiReverifyProbes(
   }
 
   return findings;
-}
-
-export async function detectNucleiBinary(): Promise<{
-  available: boolean;
-  path: string | null;
-}> {
-  const envPath = process.env.OCULA_NUCLEI_PATH?.trim();
-  if (envPath) {
-    try {
-      await fs.access(envPath, fsConstants.X_OK);
-      return { available: true, path: envPath };
-    } catch {
-      return { available: false, path: null };
-    }
-  }
-  try {
-    const { stdout } = await execFileAsync("which", ["nuclei"], { timeout: 3_000 });
-    const found = stdout.trim().split(/\r?\n/)[0]?.trim();
-    return found ? { available: true, path: found } : { available: false, path: null };
-  } catch {
-    return { available: false, path: null };
-  }
-}
-
-function normalizeNucleiSeverity(raw?: string): "critical" | "high" | "medium" | "low" {
-  const s = (raw ?? "").toLowerCase();
-  if (s === "critical" || s === "high" || s === "medium" || s === "low") return s;
-  return "low";
-}
-
-export function parseNucleiJsonl(output: string): ProbeFinding[] {
-  const findings: ProbeFinding[] = [];
-  for (const rawLine of output.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line.startsWith("{")) continue;
-    try {
-      const rec = JSON.parse(line) as Record<string, unknown>;
-      const info = (rec.info ?? {}) as Record<string, unknown>;
-      const templateId = String(rec["template-id"] ?? "unknown-template");
-      const name = String(info.name ?? templateId);
-      const matchedAt = String(rec["matched-at"] ?? rec.host ?? "/");
-      let path = "/";
-      let queryString = "";
-      try {
-        const parsedMatched = new URL(matchedAt);
-        path = parsedMatched.pathname || "/";
-        queryString = parsedMatched.search ? parsedMatched.search.slice(1) : "";
-      } catch {
-        path = matchedAt.startsWith("/") ? matchedAt : "/";
-      }
-      const rawSnippet = [
-        templateId,
-        info.description ? String(info.description) : "",
-        Array.isArray(rec["extracted-results"])
-          ? rec["extracted-results"].join(", ")
-          : "",
-      ]
-        .filter(Boolean)
-        .join(" | ");
-
-      const nucleiRawRequest =
-        typeof rec.request === "string" && rec.request.length > 0
-          ? rec.request.slice(0, RAW_SNAPSHOT_MAX_CHARS)
-          : `NUCLEI ${templateId} ${matchedAt}`.slice(0, RAW_SNAPSHOT_MAX_CHARS);
-      const nucleiRawResponse =
-        typeof rec.response === "string" && rec.response.length > 0
-          ? rec.response.slice(0, RAW_SNAPSHOT_MAX_CHARS)
-          : line.slice(0, RAW_SNAPSHOT_MAX_CHARS);
-
-      const nucleiRawSnapshot: EphemeralRawPayload = {
-        requestHeaders: {
-          "X-Probe-Engine": "nuclei",
-          "X-Template-Id": templateId.slice(0, 256),
-        },
-        queryString: queryString.slice(0, RAW_SNAPSHOT_MAX_CHARS),
-        responseHeaders: {
-          "x-nuclei-template": templateId.slice(0, 256),
-          "x-nuclei-matched-at": matchedAt.slice(0, 1024),
-        },
-        responseBody: nucleiRawResponse,
-        requestSnippet: nucleiRawRequest,
-        responseSnippet: nucleiRawResponse,
-      };
-
-      findings.push(
-        attachRawSnapshot(
-          {
-            ruleCode: "ACTIVE_NUCLEI_CVE_MATCH",
-            severity: normalizeNucleiSeverity(String(info.severity ?? "low")),
-            title: maskActiveEvidence(`Nuclei 命中: ${name} (${templateId})`),
-            summary: maskActiveEvidence(String(info.description ?? `命中模板 ${templateId}`)),
-            path: maskActiveEvidence(path),
-            method: "GET",
-            evidenceSnippet: maskActiveEvidence(rawSnippet),
-            evidenceDetails: {
-              templateId: maskActiveEvidence(templateId),
-              matchedAt: maskActiveEvidence(matchedAt),
-              tags: Array.isArray(info.tags) ? info.tags.map((t) => String(t)) : [],
-            },
-          },
-          nucleiRawSnapshot
-        )
-      );
-    } catch {
-      // Ignore malformed JSONL lines safely
-    }
-  }
-  return findings;
-}
-
-export async function runNucleiProbe(
-  baseUrl: string,
-  signal?: AbortSignal
-): Promise<{ findings: ProbeFinding[]; skippedReason?: string }> {
-  const detected = await detectNucleiBinary();
-  if (!detected.available || !detected.path) {
-    return {
-      findings: [],
-      skippedReason: "未检测到本机 nuclei 可执行文件，已跳过 Nuclei CVE 模板扫描。",
-    };
-  }
-  if (signal?.aborted) {
-    return { findings: [], skippedReason: "任务已中止" };
-  }
-
-  const args = [
-    "-u",
-    baseUrl,
-    "-tags",
-    "exposure,misconfig,cve,tech",
-    "-exclude-tags",
-    "dos,fuzz,intrusive",
-    "-rl",
-    "5",
-    "-c",
-    "3",
-    "-timeout",
-    "5",
-    "-jsonl",
-    "-silent",
-  ];
-
-  try {
-    const { stdout } = await execFileAsync(detected.path, args, {
-      timeout: 60_000,
-      maxBuffer: 5 * 1024 * 1024,
-      signal,
-    });
-    return { findings: parseNucleiJsonl(stdout) };
-  } catch (err) {
-    if (signal?.aborted) {
-      return { findings: [], skippedReason: "Nuclei 扫描已被用户中止" };
-    }
-    const stdout =
-      typeof err === "object" && err !== null && "stdout" in err
-        ? String((err as { stdout?: unknown }).stdout ?? "")
-        : "";
-    if (stdout.trim()) {
-      return { findings: parseNucleiJsonl(stdout) };
-    }
-    return {
-      findings: [],
-      skippedReason: `Nuclei 执行异常已安全跳过: ${maskActiveEvidence(String(err))}`,
-    };
-  }
 }

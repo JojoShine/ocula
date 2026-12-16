@@ -13,7 +13,6 @@ import {
   shredPersistentRawEvidence,
   storePersistentRawEvidence,
 } from "../ephemeral-vault";
-import { parseNucleiJsonl } from "../active-probes";
 import { SlidingWindowStore, ingestEvents } from "../ingest";
 import { EphemeralRawSchema, type IngestEvent } from "../protocol";
 
@@ -787,33 +786,5 @@ describe("ephemeral-vault.ts", () => {
       if (prevTtl === undefined) delete process.env.OCULA_VAULT_TTL_DAYS;
       else process.env.OCULA_VAULT_TTL_DAYS = prevTtl;
     }
-  });
-
-  it("populates rawSnapshot on active probe findings while keeping serialized finding masked", () => {
-    const sampleLine = JSON.stringify({
-      "template-id": "CVE-2025-99999",
-      "matched-at": "https://app.example.com/debug?phone=13800138000",
-      info: {
-        name: "Debug Secret Leak",
-        severity: "critical",
-        description: "DB_PASSWORD=SuperSecret99",
-      },
-      "extracted-results": ["13800138000"],
-    });
-
-    const findings = parseNucleiJsonl(sampleLine);
-    expect(findings).toHaveLength(1);
-    const finding = findings[0];
-
-    // Serialized finding remains 100% masked
-    const serialized = JSON.stringify(finding);
-    expect(serialized).not.toContain("13800138000");
-    expect(serialized).not.toContain("SuperSecret99");
-
-    // Non-enumerable rawSnapshot holds raw details for encrypted vault storage
-    expect(finding.rawSnapshot).toBeDefined();
-    expect(finding.rawSnapshot?.queryString).toBe("phone=13800138000");
-    expect(finding.rawSnapshot?.responseBody).toContain("SuperSecret99");
-    expect(finding.rawSnapshot?.responseBody).toContain("13800138000");
   });
 });

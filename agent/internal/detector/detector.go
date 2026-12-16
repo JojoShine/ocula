@@ -723,8 +723,11 @@ func InferAuthTypeAndActor(headers http.Header, sourceIP string) (authType strin
 	return protocol.AuthTypeNone, "act_anonymous"
 }
 
+var traceCredential = regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+\S+|(?:token|password|passwd|secret|key|cookie|session|authorization)\s*[:=]\s*[^;]+`)
+
 // HTTPExchange is the common normalized input from proxy, mirror, or HAR replay.
 type HTTPExchange struct {
+	AttackTrace         protocol.AttackTrace
 	OccurredAt          time.Time
 	Host                string
 	Method              string
@@ -1083,14 +1086,33 @@ func BuildEvent(ex HTTPExchange) protocol.IngestEvent {
 	)
 	var traversalResponse *protocol.TraversalResponse
 	var attackRequestID string
+	var trace *protocol.AttackTrace
 	if slices.ContainsFunc(securitySignals, func(signal protocol.SecuritySignal) bool {
-		return signal.SignalType == protocol.SignalPathTraversal
+		switch signal.SignalType {
+		case protocol.SignalPathTraversal, protocol.SignalCmdInjectionOrSSRF, protocol.SignalXSSPayload, protocol.SignalSQLiPayload:
+			return true
+		}
+		return false
 	}) {
+		trace = &ex.AttackTrace
+		trace.UserAgent = truncateUTF8(SanitizeText(traceCredential.ReplaceAllString(ex.RequestHeaders.Get("User-Agent"), "[masked]")), 1024)
+		trace.XFF = strings.Join(ex.RequestHeaders.Values("X-Forwarded-For"), ",")
+		if len(trace.XFF) > 1024 {
+			trace.XFF = "invalid"
+		}
+		trace.RealIP = strings.Join(ex.RequestHeaders.Values("X-Real-IP"), ",")
+		if len(trace.RealIP) > 64 {
+			trace.RealIP = "invalid"
+		}
+		trace.RequestID = truncateUTF8(ex.RequestHeaders.Get("X-Request-Id"), 128)
+		trace.Traceparent = truncateUTF8(ex.RequestHeaders.Get("Traceparent"), 128)
 		var id [16]byte
 		if _, err := rand.Read(id[:]); err == nil {
 			attackRequestID = hex.EncodeToString(id[:])
 		}
-		traversalResponse = assessTraversalResponse(ex, rawPath, rawQuery)
+		if slices.ContainsFunc(securitySignals, func(s protocol.SecuritySignal) bool { return s.SignalType == protocol.SignalPathTraversal }) {
+			traversalResponse = assessTraversalResponse(ex, rawPath, rawQuery)
+		}
 	}
 
 	var ephemeralRaw *protocol.EphemeralRaw
@@ -1120,6 +1142,7 @@ func BuildEvent(ex HTTPExchange) protocol.IngestEvent {
 		IDTokenSample:            idTokenSample,
 		Findings:                 findings,
 		SecuritySignals:          securitySignals,
+		AttackTrace:              trace,
 		AttackRequestID:          attackRequestID,
 		TraversalResponse:        traversalResponse,
 		MaskedRequest: protocol.MaskedRequest{

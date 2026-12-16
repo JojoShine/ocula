@@ -175,7 +175,7 @@ function Detail({item,onFact,open,refresh}:{refresh:()=>void;item:IncidentDetail
 
 export function IncidentsTab({initialScope,initialId,onFact}:Props) {
   const [scope,setScope] = useState(initialScope);
-  const [status,setStatus] = useState(initialScope?"active":"open");
+  const [status,setStatus] = useState("open");
   const [kind,setKind] = useState("all");
   const [query,search] = useState("");
   const [page,turn] = useState(1);
@@ -209,20 +209,18 @@ export function IncidentsTab({initialScope,initialId,onFact}:Props) {
     return ()=>{c.abort();clearTimeout(timer);};
   },[key,revision,id,query]);
   return <section className="min-w-0 space-y-4 text-sm tabular-nums">
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      {id ? <button className={button} onClick={()=>open("")}><ArrowLeft size={15}/>返回事件列表</button> :
-        <div className="flex flex-wrap gap-1">{Object.entries(statuses).map(([value,name])=>
-          <button key={value} aria-pressed={status===value} onClick={()=>{setStatus(value);turn(1);}}
-            className="rounded-lg px-3 py-2 text-xs hover:bg-slate-400/10 aria-pressed:bg-cyan-700 aria-pressed:text-white">{name}</button>)}</div>}
-      <button className={button} onClick={()=>refresh(n=>n+1)}><RefreshCw size={15}/>刷新</button>
+    <div className="flex flex-wrap items-center gap-3">
+      {id ? <button className={button} onClick={()=>open("")}><ArrowLeft size={15}/>返回事件列表</button> : <>
+        {scope ? <><strong className="break-all">{scope.name}</strong><button className={link} onClick={()=>{setScope(undefined);turn(1);}}>全部业务</button></> :
+          <Input className="sm:w-60" value={query} maxLength={100} aria-label="搜索业务" placeholder="搜索业务" onChange={e=>{search(e.target.value);turn(1);}}/>}
+        <Select ariaLabel="筛选事件状态" className="w-32" value={status} onChange={v=>{setStatus(v);turn(1);}}
+          options={Object.entries(statuses).map(([value,label])=>({value,label}))}/>
+        <Select ariaLabel="筛选信号来源" className="w-40" value={kind} onChange={v=>{setKind(v);turn(1);}}
+          options={Object.entries({all:"全部来源",...kinds}).map(([value,label])=>({value,label}))}/>
+      </>}
+      <button className={button+" ml-auto"} onClick={()=>refresh(n=>n+1)}><RefreshCw size={15}/>刷新</button>
     </div>
-    {!id && <div className="flex flex-wrap items-center gap-3">
-      {scope ? <><strong className="break-all">{scope.name}</strong><button className={link} onClick={()=>{setScope(undefined);turn(1);}}>全部业务</button></> :
-        <Input className="sm:w-60" value={query} maxLength={100} aria-label="搜索业务" placeholder="搜索业务" onChange={e=>{search(e.target.value);turn(1);}}/>}
-      <Select ariaLabel="筛选信号来源" className="w-40" value={kind} onChange={v=>{setKind(v);turn(1);}}
-        options={Object.entries({all:"全部来源",...kinds}).map(([value,label])=>({value,label}))}/>
-      <span className={muted}>每分钟聚合 · 仅展示已关联业务的异常</span>
-    </div>}
+    {!id && <p className={muted}>每分钟按业务聚合{onFact && " · 未关联事件的异常可在告警明细中查看"}</p>}
     {error && <p role="alert" className="text-rose-600 dark:text-rose-300">{error}{result && "，当前显示上次结果。"}</p>}
     {!result && !error && <p>读取事件中…</p>}
     {result && ("signals" in result ? <Detail refresh={()=>refresh(n=>n+1)} item={result} onFact={onFact} open={open}/> :

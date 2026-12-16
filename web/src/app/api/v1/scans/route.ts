@@ -6,18 +6,12 @@ import {
   requireAdminSession,
   writeAuditLog,
 } from "@/lib/api-auth";
-import { ALL_SCAN_PROFILES, detectNucleiBinary } from "@/lib/active-probes";
+import { ALL_SCAN_PROFILES } from "@/lib/active-probes";
 import { launchScanJobInBackground } from "@/lib/active-scanner";
 import { ensureScanSchedulerStarted } from "@/lib/scan-scheduler";
 import { buildPaginationMeta, parsePaginationParams } from "@/lib/pagination";
 
-const ScanProfileEnum = z.enum([
-  "exposures",
-  "headers_cors",
-  "tls",
-  "api_reverify",
-  "nuclei_cve",
-]);
+const ScanProfileEnum = z.enum(ALL_SCAN_PROFILES);
 
 const CreateScanJobSchema = z.object({
   assetIds: z.array(z.string().trim().min(1)).max(200).optional(),
@@ -36,14 +30,13 @@ export async function GET(req: Request) {
     maxPageSize: 100,
   });
 
-  const [total, initialJobs, nuclei, authorizedAssets] = await Promise.all([
+  const [total, initialJobs, authorizedAssets] = await Promise.all([
     prisma.scanJob.count(),
     prisma.scanJob.findMany({
       orderBy: [{ createdAt: "desc" }],
       skip,
       take,
     }),
-    detectNucleiBinary(),
     prisma.asset.findMany({
       where: { scanAuthorized: true },
       orderBy: [{ lastScannedAt: "desc" }, { lastSeenAt: "desc" }],
@@ -74,9 +67,6 @@ export async function GET(req: Request) {
     pageSize: pagination.pageSize,
     totalPages: pagination.totalPages,
     pagination,
-    nucleiAvailable: nuclei.available,
-    nucleiPath: nuclei.path,
-    scannerRuntime: { platform: process.platform, arch: process.arch },
     authorizedAssetsCount: authorizedAssets.length,
     authorizedAssets,
   });

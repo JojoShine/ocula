@@ -121,3 +121,23 @@
   .guide-prose pre { @apply overflow-auto rounded-lg bg-slate-100 p-4 text-xs leading-6 dark:bg-slate-800/60; }
   .guide-prose :not(pre) > code { @apply rounded bg-slate-100 px-1 py-0.5 text-xs dark:bg-slate-800; }
 }
+
+.attack-list { container: attack-list / inline-size; }
+@container attack-list (max-width: 680px) {
+  .attack-list table, .attack-list tbody, .attack-list tr, .attack-list td {
+    display: block;
+    min-width: 0;
+  }
+  .attack-list thead { display: none; }
+  .attack-list tr.attack-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.75rem;
+    padding: 0.875rem;
+  }
+  .attack-list .attack-row td { padding: 0; }
+  .attack-row td:nth-child(3), .attack-row td:nth-child(4) { text-align: right; }
+  .attack-row td:nth-child(4) { grid-area: 3 / 2; }
+  .attack-row td:nth-child(6) { grid-area: 1 / 2; }
+  .attack-row td:first-child { align-self: center; }
+}

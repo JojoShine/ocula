@@ -369,7 +369,9 @@ func (r *HTTPStreamReassembler) tryParseFlowLocked(flow *tcpFlow, now time.Time)
 		includeRaw := r.cfg.IncludeEphemeralRaw && (strings.TrimSpace(r.cfg.RawEvidenceHost) == "" ||
 			(matchesRawEvidenceHost(headReq.authority, r.cfg.RawEvidenceHost) &&
 				matchesRawEvidenceHost(headReq.host, r.cfg.RawEvidenceHost)))
+		elapsed := max(int64(0), now.Sub(headReq.occurredAt).Milliseconds())
 		ev := detector.BuildEvent(detector.HTTPExchange{
+			AttackTrace:         protocol.AttackTrace{PeerIP: clientEP.ipString(), TargetIP: serverEP.ipString(), TargetPort: serverEP.port, DurationMS: &elapsed},
 			OccurredAt:          headReq.occurredAt,
 			Host:                headReq.host,
 			Method:              headReq.method,

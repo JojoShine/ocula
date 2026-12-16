@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -170,6 +171,10 @@ func ParseHAR(r io.Reader, salt string, includeEphemeralRaw ...bool) ([]protocol
 			}
 		}
 
+		var trace protocol.AttackTrace
+		if target := net.ParseIP(entry.ServerIPAddress); target != nil {
+			trace.TargetIP = target.String()
+		}
 		ev := detector.BuildEvent(detector.HTTPExchange{
 			OccurredAt:          occurred,
 			Host:                u.Host,
@@ -182,7 +187,7 @@ func ParseHAR(r io.Reader, salt string, includeEphemeralRaw ...bool) ([]protocol
 			ResponseHeaders:     resHeaders,
 			ResponseBody:        resBody,
 			ResponseBytes:       resBytes,
-			SourceIP:            entry.ServerIPAddress,
+			AttackTrace:         trace,
 			Salt:                salt,
 			IncludeEphemeralRaw: includeRaw,
 		})

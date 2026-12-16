@@ -5,13 +5,9 @@ import { ACTIONABLE_FACT_WHERE, ELIGIBLE_FACT_WHERE } from "@/lib/fact-eligibili
 import { defaults, labels } from "@/lib/host-history";
 import { parsePaginationParams } from "@/lib/pagination";
 import prisma from "@/lib/prisma";
+import { active, monitored, liveService, unlinkedAlerts } from "@/lib/alert-scope";
 
-const monitored: Prisma.HostAlertWhereInput = {
-  OR:[{agent:{status:"active"}},{ssh:{paused:false}},{ssh:{lastError:{not:null}}}],
-};
-const liveService = {monitor:{paused:false}};
-const active = {OR:[monitored,liveService],resolvedAt:null};
-const filter = z.enum(["active","pending","confirmed","resolved"]);
+const filter = z.enum(["active","unlinked","pending","confirmed","resolved"]);
 const source = z.enum(["all","host","api","service"]);
 
 export async function GET(req:Request) {
@@ -29,11 +25,12 @@ export async function GET(req:Request) {
   const {page,pageSize} = parsePaginationParams(params,{defaultPageSize:10,maxPageSize:50});
   const resolved = status.data==="resolved";
   const ack = status.data==="confirmed";
-  const hosts: Prisma.HostAlertWhereInput = resolved ? {resolvedAt:{not:null}} :
+  const outside = status.data==="unlinked" ? await unlinkedAlerts() : undefined;
+  const hosts: Prisma.HostAlertWhereInput = outside ? outside.hosts : resolved ? {resolvedAt:{not:null}} :
     {...active,...(status.data==="active"?{}:{ackAt:ack?{not:null}:null})};
   if (kind.data==="host") hosts.monitorId=null;
   if (kind.data==="service") hosts.monitorId={not:null};
-  const facts: Prisma.RiskFactWhereInput = status.data==="active" ? ACTIONABLE_FACT_WHERE :
+  const facts: Prisma.RiskFactWhereInput = outside ? outside.facts : status.data==="active" ? ACTIONABLE_FACT_WHERE :
     {...ELIGIBLE_FACT_WHERE,status:{in:resolved?["fixed","mitigated"]:ack?["confirmed"]:["open","reopened"]}};
   const [hostTotal,apiTotal,limits] = await Promise.all([
     kind.data==="api" ? 0 : prisma.hostAlert.count({where:hosts}),

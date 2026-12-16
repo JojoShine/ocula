@@ -2,6 +2,9 @@ import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
+import { retired } from "@/lib/rule-sources";
+import { FIELD_THRESHOLD } from "@/lib/field-threshold";
+import { thresholdSchema } from "@/lib/runtime-rules";
 import {
   jsonError,
   parseJsonBody,
@@ -54,6 +57,15 @@ export async function PATCH(
   }
 
   const data = parsed.data;
+  if (existing.category === retired || data.category === retired) return jsonError("已归档的外部规则不可修改",409);
+  if (existing.sourceId && Object.keys(data).some(key => key !== "enabled" && key !== "mode")) {
+    return jsonError("外部规则的定义由规则源维护，只能调整启停和运行模式",409);
+  }
+
+  if (!data.resetToBaseline && (data.category ?? existing.category) === FIELD_THRESHOLD &&
+      (existing.isBuiltin || !thresholdSchema.safeParse(data.ruleConfigJson ?? existing.ruleConfigJson).success)) {
+    return jsonError("字段阈值仅适用于自定义规则，需要有效的字段位置、数据类型和正整数阈值", 400);
+  }
 
   if (data.resetToBaseline) {
     if (!existing.isBuiltin) {
@@ -130,7 +142,7 @@ export async function PATCH(
   }
 
   const updated = await prisma.riskRule.update({
-    where: { id },
+    where: { id, category: { not: retired } },
     data: {
       ...(data.name !== undefined ? { name: data.name } : {}),
       ...(data.description !== undefined

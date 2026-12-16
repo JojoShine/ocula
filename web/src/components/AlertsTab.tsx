@@ -8,7 +8,7 @@ import { Pagination } from "./ui/Pagination";
 import { apiFetch, formatDateTime, type Severity } from "@/lib/ui-types";
 import { labels, resources, type Limits } from "@/lib/host-history";
 
-const statuses = {active:"进行中",pending:"待确认",confirmed:"已确认",resolved:"已恢复 / 已修复"};
+const statuses = {active:"进行中",unlinked:"未关联事件",pending:"待确认",confirmed:"已确认",resolved:"已恢复 / 已修复"};
 const levels = {critical:"严重",high:"高危",medium:"中危",low:"低危"};
 type Row = {
   id:string; deviceId?:string; monitorId?:string; title:string; name:string; severity:Severity; status:keyof typeof statuses;
@@ -20,9 +20,9 @@ const panel = "rounded-xl border bg-white dark:bg-slate-900 ";
 const border = "border-slate-200 dark:border-slate-800";
 const button = "inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-sm hover:border-cyan-500 disabled:opacity-50 dark:border-slate-700";
 
-export function AlertsTab({onDevice,onFact,onService}:{onService:(id:string)=>void;onDevice:(id:string)=>void;onFact:(id:string)=>void}) {
+export function AlertsTab({onDevice,onFact,onService,unlinked}:{unlinked?:boolean;onService:(id:string)=>void;onDevice:(id:string)=>void;onFact:(id:string)=>void}) {
   const [source,choose] = useState("all");
-  const [status,filter] = useState("active");
+  const [status,filter] = useState(unlinked?"unlinked":"active");
   const [page,turn] = useState(1);
   const [size,resize] = useState(10);
   const [revision,refresh] = useState(0);
@@ -60,7 +60,7 @@ export function AlertsTab({onDevice,onFact,onService}:{onService:(id:string)=>vo
   ] as const;
   return <section className="min-w-0 space-y-4 text-sm tabular-nums">
     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-4">{counts.map(([id,label,count,Icon])=>
-      <button key={id} aria-pressed={source===id} onClick={()=>{choose(id);turn(1);filter("active");}}
+      <button key={id} aria-pressed={source===id} onClick={()=>{choose(id);turn(1);if(status!=="unlinked")filter("active");}}
         className={panel+" p-3 text-left sm:p-4 "+(source===id?"border-cyan-500 ring-1 ring-inset ring-cyan-500":border+" hover:border-cyan-500")}>
         <span className={muted+" flex items-center gap-2"}><Icon size={16} className="hidden text-cyan-600 dark:text-cyan-400 sm:block"/>{label}</span>
         <strong className="mt-2 block text-2xl">{count??"—"}</strong>
@@ -90,7 +90,7 @@ export function AlertsTab({onDevice,onFact,onService}:{onService:(id:string)=>vo
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert" className="text-rose-500">{error}</p>}
     {data ? <div className={panel+border+" min-w-0 p-3"}>
-      <div className={muted+" mb-3"}>上方为进行中的告警数 · 每 30 秒刷新 · 确认后仍持续监测，API 风险在风险事实中处置</div>
+      <div className={muted+" mb-3"}>上方为进行中的告警数 · 每 30 秒刷新 · 确认后仍持续监测，API 风险在风险发现中处置</div>
       <DataTable label="告警列表" header={<><th>级别</th><th>告警与来源</th><th>状态</th><th>时间</th><th className="text-right">操作</th></>}>
         {!data.rows.length && <tr><td colSpan={5} className="text-center"><p className={muted+" py-8"}>当前筛选下暂无告警</p></td></tr>}
         {data.rows.map(r=><tr key={(r.deviceId||r.monitorId?"monitor":"api")+r.id}>

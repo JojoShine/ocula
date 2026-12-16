@@ -110,7 +110,30 @@ model SensitiveField {
   @@index([dataType, level])
 }
 
+model RuleRevision {
+  id       Int    @id
+  revision BigInt @default(0)
+}
+
+model RuleSource {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  url       String?  @unique
+  enabled   Boolean  @default(false)
+  version   Int
+  digest    String
+  etag      String?
+  bytes     Int
+  checkedAt DateTime @default(now())
+  syncedAt  DateTime @default(now())
+  lastError String?
+  revision  Int      @default(0)
+  rules     RiskRule[]
+}
+
 model RiskRule {
+  sourceId          String?
+  source            RuleSource? @relation(fields: [sourceId], references: [id], onDelete: Restrict)
   id                String     @id @default(cuid())
   code              String     @unique
   name              String
@@ -133,6 +156,7 @@ model RiskRule {
 
   riskFacts         RiskFact[]
 
+  @@index([sourceId])
   @@index([enabled, severity])
   @@index([category])
   @@index([mode])
@@ -216,6 +240,12 @@ model AttackObservation {
   blocked            Boolean  @default(false)
   decisionVersion    Int      @default(1)
   legacyEvidenceId   String?  @unique
+  sourceIp           String?
+  sourceBasis        String   @default("unknown")
+  trace              Json?
+  evidenceId         String?
+
+  @@index([sourceIp, occurredAt(sort: Desc)])
 
   asset Asset @relation(fields: [assetId], references: [id], onDelete: Cascade)
 
@@ -371,7 +401,7 @@ model ScanSchedule {
   dayOfWeek            Int       @default(1) // 0=周日 .. 6=周六
   hour                 Int       @default(3)
   minute               Int       @default(0)
-  profiles             String[]  @default(["exposures", "headers_cors", "tls", "api_reverify", "nuclei_cve"])
+  profiles             String[]  @default(["exposures", "headers_cors", "tls", "api_reverify"])
   includeAllAuthorized Boolean   @default(true)
   lastRunAt            DateTime?
   nextRunAt            DateTime?

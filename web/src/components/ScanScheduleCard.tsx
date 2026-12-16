@@ -5,7 +5,7 @@ import { CalendarClock, CheckCircle2, Loader2, Save } from "lucide-react";
 import { Select, type SelectOption } from "@/components/ui/Select";
 import { apiFetch, formatDateTime, type ScanProfileId, type ScanScheduleDTO } from "@/lib/ui-types";
 
-const DEFAULT_PROFILES: ScanProfileId[] = ["exposures", "headers_cors", "tls", "api_reverify", "nuclei_cve"];
+const DEFAULT_PROFILES: ScanProfileId[] = ["exposures", "headers_cors", "tls", "api_reverify"];
 const DAY_OPTIONS: SelectOption[] = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"].map((d, i) => ({
   value: String(i),
   label: `每${d}`,

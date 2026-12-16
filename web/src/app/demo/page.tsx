@@ -32,7 +32,11 @@ function DemoContent({tab,id}:{tab:Tab;id:string}) {
   const openAsset=(id:string)=>go("assets",id);
   const openFact=(id:string)=>go("facts",id);
   switch(tab){
-    case "health": return <BusinessHealthTab sample={health} onOpen={openAsset}
+    case "health": return <BusinessHealthTab sample={health} onTask={id=>go("incidents",id)}
+      sampleBrief={{tasks:findings.map(({service:s,rule})=>({id:s.id,businessName:s.name,importance:s.importance,
+        severity:"high",stage:"working",assignee:s.owner,openedAt:new Date(Date.now()-600000).toISOString(),
+        endedAt:null,uncertain:false,title:s.failures?"订单查询错误率升高":rule.name})).reverse(),
+        total:findings.length,unlinked:0,newApis:0,attacks:0,blocked:0,impacts:0}} onOpen={openAsset}
       onNavigateTab={go} onIncidents={s=>go("incidents",s.id)}/>;
     case "overview": return <Overview sample={report} onSelectFact={openFact}
       onNavigateTab={(tab,context)=>go(tab,context?.assetId??context?.dataType??findings.find(f=>f.rule.code===context?.ruleCode)?.service.id)}/>;

@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { AlertTriangle, Eye, RefreshCw, RotateCcw, ShieldCheck } from "lucide-react";
+import { directions, fieldTypes, FIELD_THRESHOLD } from "@/lib/field-threshold";
 import { DataTable } from "@/components/ui/DataTable";
 import { ConfirmButton } from "@/components/ui/ConfirmDialog";
 import { Input } from "@/components/ui/Input";
@@ -9,7 +10,7 @@ import { Pagination } from "@/components/ui/Pagination";
 import { Select, type SelectOption } from "@/components/ui/Select";
 import { TermTooltip } from "@/components/ui/TermTooltip";
 import {
-  apiFetch, formatDateTime, formatRelativeTime, SEVERITY_BADGE_CLASS, SEVERITY_LABEL,
+  apiFetch, getDataTypeLabel, formatDateTime, formatRelativeTime, SEVERITY_BADGE_CLASS, SEVERITY_LABEL,
   type AssetItemDTO, type PaginationMeta, type Severity,
 } from "@/lib/ui-types";
 
@@ -20,6 +21,8 @@ type WhitelistTtlValue = "7" | "30" | "90" | "permanent";
 interface RuleItem {
   id: string; code: string; name: string; category: string; severity: string;
   enabled: boolean; isBuiltin: boolean; inTheWild?: boolean; factsCount?: number;
+  source?: { name: string; enabled: boolean } | null;
+  ruleConfigJson?: { direction: keyof typeof directions; dataType: string; minCount: number };
   ruleVersion?: string; mode?: RuleMode | string; localOverrideJson?: Record<string, unknown> | null;
 }
 
@@ -33,6 +36,8 @@ interface WhitelistItem {
   asset?: { id: string; host: string; serviceName: string | null } | null;
   endpoint?: { id: string; method: string; normalizedPath: string } | null;
 }
+
+const defaultCondition = { category: "custom", direction: "response_body", dataType: "cn_phone", minCount: "10" };
 
 const CARD_CLS = "rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900";
 
@@ -71,7 +76,7 @@ function formatVersion(v?: string): string {
   return raw.startsWith("v") ? raw : `v${raw}`;
 }
 
-export function RulesWhitelistsPanel() {
+export function RulesWhitelistsPanel({sourceId}: {sourceId?:string} = {}) {
   const [rules, setRules] = useState<RuleItem[]>([]);
   const [whitelists, setWhitelists] = useState<WhitelistItem[]>([]);
   const [targets, setTargets] = useState<SelectOption<string>[]>([]);
@@ -90,6 +95,7 @@ export function RulesWhitelistsPanel() {
   const [wlPage, setWlPage] = useState(1);
   const [wlPageSize, setWlPageSize] = useState(10);
 
+  const [condition, setCondition] = useState(defaultCondition);
   const [ruleForm, setRuleForm] = useState({
     code: "", name: "", severity: "high" as Severity, mode: "observe" as RuleMode,
     description: "", remediation: "",
@@ -132,7 +138,7 @@ export function RulesWhitelistsPanel() {
     const {signal} = controller;
     setRulesLoading(true);
     apiFetch<{rules: RuleItem[]; pagination: PaginationMeta}>(
-      `/api/v1/rules?page=${rulePage}&pageSize=${rulePageSize}`, {signal}
+      `/api/v1/rules?page=${rulePage}&pageSize=${rulePageSize}` + (sourceId ? "&sourceId=" + encodeURIComponent(sourceId) : ""), {signal}
     ).then(data => {
       if (signal.aborted) return;
       setRules(data.rules);
@@ -142,9 +148,10 @@ export function RulesWhitelistsPanel() {
       if (!signal.aborted) setError(err instanceof Error ? err.message : "加载列表失败");
     }).finally(() => { if (!signal.aborted) setRulesLoading(false); });
     return () => controller.abort();
-  }, [rulePage, rulePageSize, ruleVersion]);
+  }, [rulePage, rulePageSize, ruleVersion, sourceId]);
 
   useEffect(() => {
+    if (sourceId) return;
     const controller = new AbortController();
     const {signal} = controller;
     setWlLoading(true);
@@ -159,7 +166,7 @@ export function RulesWhitelistsPanel() {
       if (!signal.aborted) setError(err instanceof Error ? err.message : "加载列表失败");
     }).finally(() => { if (!signal.aborted) setWlLoading(false); });
     return () => controller.abort();
-  }, [wlPage, wlPageSize, wlVersion]);
+  }, [wlPage, wlPageSize, wlVersion, sourceId]);
 
   async function patchRule(rule: RuleItem, payload: Record<string, unknown>, errMsg: string) {
     setBusyId(rule.id);
@@ -181,7 +188,10 @@ export function RulesWhitelistsPanel() {
     if (!ruleForm.code.trim() || !ruleForm.name.trim() || !ruleForm.description.trim() || !ruleForm.remediation.trim()) return;
     setError(null);
     try {
-      await apiFetch("/api/v1/rules", { method: "POST", body: JSON.stringify(ruleForm) });
+      const { category, direction, dataType, minCount } = condition;
+      const ruleConfigJson = category === FIELD_THRESHOLD ? { direction, dataType, minCount: Number(minCount) } : {};
+      await apiFetch("/api/v1/rules", { method: "POST", body: JSON.stringify({ ...ruleForm, category, ruleConfigJson }) });
+      setCondition(defaultCondition);
       setRuleForm({ code: "", name: "", severity: "high", mode: "observe", description: "", remediation: "" });
       refreshRules(n => n + 1);
     } catch (err) {
@@ -252,7 +262,7 @@ export function RulesWhitelistsPanel() {
       )}
 
       {/* 1. 新建自定义规则 */}
-      <form onSubmit={handleCreateRule} className={`${CARD_CLS} space-y-3`}>
+      {!sourceId && <form onSubmit={handleCreateRule} className={`${CARD_CLS} space-y-3`}>
         <div className="flex items-center justify-between gap-2">
           <h3 className="inline-flex items-center text-sm font-semibold text-slate-900 dark:text-slate-100">
             <span>新建自定义规则</span>
@@ -276,8 +286,32 @@ export function RulesWhitelistsPanel() {
           <Input size="md" value={ruleForm.description} onChange={(e) => setRuleForm({ ...ruleForm, description: e.target.value })} placeholder="风险描述" required />
           <Input size="md" value={ruleForm.remediation} onChange={(e) => setRuleForm({ ...ruleForm, remediation: e.target.value })} placeholder="修复建议" required />
         </div>
+        <div className="grid items-end gap-3 text-xs text-slate-600 sm:grid-cols-2 lg:grid-cols-4 dark:text-slate-300">
+          <div>匹配方式
+            <Select ariaLabel="匹配方式" className="mt-1.5 w-full" value={condition.category}
+              options={[{value: "custom", label: "仅登记"}, {value: FIELD_THRESHOLD, label: "敏感字段数量"}]}
+              onChange={category => setCondition({ ...condition, category })} />
+          </div>
+          {condition.category === FIELD_THRESHOLD ? <>
+            <div>字段位置
+              <Select ariaLabel="字段位置" className="mt-1.5 w-full" value={condition.direction}
+                options={Object.entries(directions).map(([value, label]) => ({value, label}))}
+                onChange={direction => setCondition({ ...condition, direction })} />
+            </div>
+            <div>数据类型
+              <Select ariaLabel="数据类型" className="mt-1.5 w-full" value={condition.dataType}
+                options={fieldTypes.map(value => ({value, label: getDataTypeLabel(value)}))}
+                onChange={dataType => setCondition({ ...condition, dataType })} />
+            </div>
+            <label>单次命中至少（条）
+              <Input className="mt-1.5" type="number" required min={1} max={1000000} step={1} value={condition.minCount}
+                onChange={e => setCondition({ ...condition, minCount: e.target.value })}/>
+            </label>
+            <p className="col-span-full">对有字段检测结果的流量和 HAR 生效。每个请求及其响应独立计数，同类字段按命中次数累加，包含重复值。</p>
+          </> : <p className="self-center sm:mt-5 lg:col-span-3">仅保存规则说明。选择「敏感字段数量」后可自动检测。</p>}
+        </div>
         <button type="submit" className="h-9 rounded-lg bg-cyan-600 px-4 text-sm font-medium text-white transition-colors hover:bg-cyan-500 active:bg-cyan-700 dark:bg-cyan-600 dark:text-white dark:hover:bg-cyan-500">添加规则</button>
-      </form>
+      </form>}
 
       {/* 2. 检测规则治理列表 */}
       <div className={CARD_CLS}>
@@ -318,8 +352,8 @@ export function RulesWhitelistsPanel() {
                       </span>
                     )}
                   </div>
-                  <div className="mt-0.5 font-mono text-xs text-slate-500 dark:text-slate-400">
-                    {r.code} {r.isBuiltin ? "· 内置" : "· 自定义"}
+                  <div className="mt-0.5 break-all font-mono text-xs text-slate-500 dark:text-slate-400">
+                    {r.code} {r.source ? "· " + r.source.name + (r.source.enabled ? "" : "（来源已暂停）") : r.isBuiltin ? "· 内置" : "· 自定义"}
                   </div>
                 </td>
                 <td>
@@ -327,7 +361,9 @@ export function RulesWhitelistsPanel() {
                     {SEVERITY_LABEL[r.severity] ?? r.severity}
                   </span>
                 </td>
-                <td className="text-xs text-slate-600 dark:text-slate-400">{r.category}</td>
+                <td className="text-xs text-slate-600 dark:text-slate-400">{r.category === FIELD_THRESHOLD && r.ruleConfigJson
+                  ? <>{directions[r.ruleConfigJson.direction]} · {getDataTypeLabel(r.ruleConfigJson.dataType)} ≥ {r.ruleConfigJson.minCount} 条</>
+                  : r.category === "custom" ? "仅登记" : r.category}</td>
                 <td className="text-xs tabular-nums">{r.factsCount ?? 0}</td>
                 <td className="text-right">
                   <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
@@ -370,6 +406,7 @@ export function RulesWhitelistsPanel() {
         />
       </div>
 
+      {!sourceId && <>
       {/* 3. 新建白名单 */}
       <form onSubmit={handleCreateWhitelist} className={`${CARD_CLS} space-y-3`}>
         <h3 className="flex items-center text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -515,6 +552,7 @@ export function RulesWhitelistsPanel() {
           className="mt-3"
         />
       </div>
+      </>}
     </div>
   );
 }

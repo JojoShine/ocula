@@ -76,7 +76,7 @@ function DeviceForm({item,publicKey,close}: {item: DeviceRow | null; publicKey:s
   </form>;
 }
 
-export interface DeviceView { fromAlerts?: boolean; id?: string; form?: boolean }
+export interface DeviceView { fromBusiness?: boolean; fromAlerts?: boolean; id?: string; form?: boolean }
 
 interface DevicesProps {
   view: DeviceView;
@@ -163,7 +163,7 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
         <span>SSH 接入 <b>{data ? sshCount : "—"}</b></span>
         <span>探针接入 <b>{data ? data.pagination.total - sshCount : "—"}</b></span>
       </span> : <button type="button" data-back className={button+" inline-flex items-center gap-2"} onClick={back}>
-        <ArrowLeft size={16}/>{form && id ? "返回设备详情" : view.fromAlerts ? "返回告警中心" : "返回设备列表"}
+        <ArrowLeft size={16}/>{form && id ? "返回设备详情" : view.fromBusiness ? "返回业务详情" : view.fromAlerts ? "返回告警明细" : "返回设备列表"}
       </button>}
       {!form && <div className="flex flex-wrap items-center gap-2">
         <button aria-label="刷新设备" className={button} onClick={()=>change(n=>n+1)}><RefreshCw size={16}/></button>

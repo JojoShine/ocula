@@ -1,5 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import prisma from "./prisma";
+import { scanCoverage } from "./scan-coverage";
 import { normalizePath, sanitizeJsonValue } from "./detector";
 import { storePersistentRawEvidence } from "./ephemeral-vault";
 import {
@@ -8,7 +9,6 @@ import {
   runApiReverifyProbes,
   runExposureProbes,
   runHeadersCorsProbes,
-  runNucleiProbe,
   runTlsProbe,
   type ProbeFinding,
   type ProbeStats,
@@ -303,7 +303,7 @@ export async function executeScanJob(jobId: string): Promise<void> {
     ).filter((p): p is ScanProfile => VALID_PROFILE_SET.has(p));
 
     const rules = await prisma.riskRule.findMany({
-      where: { enabled: true },
+      where: { enabled: true, code: { startsWith: "ACTIVE_" } },
       select: { id: true, code: true, severity: true, inTheWild: true, mode: true, remediation: true },
     });
     const ruleMap = new Map(rules.map((r) => [r.code, r]));
@@ -343,12 +343,6 @@ export async function executeScanJob(jobId: string): Promise<void> {
             controller.signal,
             stats
           );
-        } else if (profile === "nuclei_cve") {
-          const res = await runNucleiProbe(targetUrl, controller.signal);
-          findings = res.findings;
-          if (res.skippedReason) {
-            log("warn", res.skippedReason, { assetHost: asset.host, profile });
-          }
         }
 
         profileCounts[profile] = (profileCounts[profile] ?? 0) + findings.length;
@@ -444,13 +438,15 @@ export function buildScanReportMarkdown(
     else counts.low += 1;
   }
 
+  const coverage = scanCoverage(job);
   const lines: string[] = [
     "# Ocula 模拟外部通报自查整改清单",
     "",
     "## 一、扫描任务概览",
     `- **任务 ID**：\`${String(job.id ?? "-")}\``,
     `- **触发方式 / 发起人**：${String(job.trigger ?? "manual")} / ${String(job.actor ?? "-")}`,
-    `- **任务状态**：${String(job.status ?? "-")}`,
+    `- **任务状态**：${coverage?.label ?? String(job.status ?? "-")}`,
+    ...(coverage ? [`- ${coverage.note}`] : []),
     `- **执行时间**：${String(job.startedAt ?? "-")} ~ ${String(job.finishedAt ?? "-")}`,
     `- **只读请求数 / 命中风险数 / 新增事实数**：${String(job.requestsSent ?? 0)} / ${findings.length} / ${String(job.newFactsCount ?? 0)}`,
     "",
@@ -481,7 +477,7 @@ export function buildScanReportMarkdown(
   );
 
   if (findings.length === 0) {
-    lines.push("本次自查未发现风险项。");
+    lines.push(coverage ? "本次报告没有风险条目，检查范围见任务概览。" : "本次自查未发现风险项。");
   } else {
     findings.forEach((f, idx) => {
       const sev = String(f.severity ?? "low").toUpperCase();

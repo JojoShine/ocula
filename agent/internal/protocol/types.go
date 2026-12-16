@@ -117,6 +117,19 @@ type TraversalResponse struct {
 	FileDisclosed bool   `json:"fileDisclosed"`
 }
 
+// AttackTrace describes the observed hop, separate from client-supplied forwarding headers.
+type AttackTrace struct {
+	PeerIP      string `json:"peerIp,omitempty"`
+	TargetIP    string `json:"targetIp,omitempty"`
+	TargetPort  uint16 `json:"targetPort,omitempty"`
+	DurationMS  *int64 `json:"durationMs,omitempty"`
+	UserAgent   string `json:"userAgent,omitempty"`
+	XFF         string `json:"xff,omitempty"`
+	RealIP      string `json:"realIp,omitempty"`
+	RequestID   string `json:"requestId,omitempty"`
+	Traceparent string `json:"traceparent,omitempty"`
+}
+
 // IngestEvent aligns 1:1 with web/src/lib/protocol.ts IngestEventSchema.
 type IngestEvent struct {
 	OccurredAt            string             `json:"occurredAt"`
@@ -133,6 +146,7 @@ type IngestEvent struct {
 	IDTokenSample         *string            `json:"idTokenSample,omitempty"`
 	Findings              []IngestFinding    `json:"findings"`
 	SecuritySignals       []SecuritySignal   `json:"securitySignals,omitempty"`
+	AttackTrace           *AttackTrace       `json:"attackTrace,omitempty"`
 	AttackRequestID       string             `json:"attackRequestId,omitempty"`
 	TraversalResponse     *TraversalResponse `json:"traversalResponse,omitempty"`
 	MaskedRequest         MaskedRequest      `json:"maskedRequest"`

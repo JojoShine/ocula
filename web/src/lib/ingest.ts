@@ -1,4 +1,5 @@
-import { BEHAVIOR_RULES, type BehaviorRuleCode } from "./behavior-rules";
+import { runtimeRules, matchThresholds } from "./runtime-rules";
+import type { BehaviorRuleCode } from "./behavior-rules";
 import { classify, responseKind } from "./endpoint-kind";
 import { recordVisit } from "./behavior";
 import { parseAssetAuthority } from "./asset-host";
@@ -6,7 +7,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import { z } from "zod";
 import prisma from "./prisma";
 import { TRAVERSAL_RULE } from "./attack-outcome";
-import { recordTraversalObservation } from "./attack-observations";
+import { recordRequestObservation, recordTraversalObservation } from "./attack-observations";
 import ephemeralVault, {
   hasRawPayloadContent,
   storePersistentRawEvidence,
@@ -36,7 +37,6 @@ import { BASIC_AUTH_MASK, WEAK_PASSWORD_MASK } from "./websec";
 import { CLEARTEXT_PASSWORD_RULE, isCredentialSubmission } from "./credential-evidence";
 import { sanitizeRequestBodyPreview } from "./request-packet";
 import {
-  BUILTIN_RULE_VERSION,
   detectWhitelistDrift,
   parseLocalOverride,
   toTimestampMs,
@@ -120,212 +120,6 @@ const REDTEAM_PROBE_STATUSES = new Set([401, 403]);
 const WINDOW_MS = 60_000;
 const RECENT_EVIDENCE_KEEP_COUNT = 20;
 const ALREADY_MASKED_PATTERN = /(\*{3,}|\[REDACTED[^\]]*\])/;
-
-interface BuiltinRuleDefault {
-  code: BuiltinRuleCode;
-  name: string;
-  description: string;
-  category: string;
-  severity: "critical" | "high" | "medium" | "low";
-  owaspApiTag: string;
-  inTheWild: boolean;
-  remediation: string;
-}
-
-const BUILTIN_RULE_DEFAULTS: BuiltinRuleDefault[] = [
-  ...BEHAVIOR_RULES,
-  {
-    code: "UNAUTH_SENSITIVE_PLAINTEXT",
-    name: "未鉴权接口返回高敏明文数据",
-    description: "接口在未鉴权情况下返回 L3/L4 级高敏明文数据。",
-    category: "authentication",
-    severity: "critical",
-    owaspApiTag: "API2:2023",
-    inTheWild: false,
-    remediation: "强制启用统一鉴权校验并对高敏字段实施服务端脱敏。",
-  },
-  {
-    code: "BULK_SENSITIVE_EXPORT",
-    name: "单次响应大批量明文导出敏感数据",
-    description: "单次响应的 L3/L4 级敏感数据达到 20 条，手机号按不同号码计数。",
-    category: "data_exposure",
-    severity: "high",
-    owaspApiTag: "API3:2023",
-    inTheWild: false,
-    remediation: "限制分页上限并启用导出审批与限流审计。",
-  },
-  {
-    code: "QUERY_SENSITIVE_LEAK",
-    name: "URL Query 明文传输敏感信息或凭证",
-    description: "在 URL Query 参数中明文传递敏感信息或凭据。",
-    category: "data_exposure",
-    severity: "high",
-    owaspApiTag: "API3:2023",
-    inTheWild: false,
-    remediation: "将敏感参数迁移至 HTTPS 请求体或标准鉴权头。",
-  },
-  {
-    code: "SECRET_KEY_RESPONSE_LEAK",
-    name: "接口响应泄露密钥、私钥或密码字段",
-    description: "接口响应体泄露云 AK、私钥、JWT、密码或密钥字段。",
-    category: "secret_leak",
-    severity: "critical",
-    owaspApiTag: "API3:2023",
-    inTheWild: false,
-    remediation: "从响应模型剔除密钥字段并立即吊销轮换已泄露凭据。",
-  },
-  {
-    code: "SHADOW_API_SENSITIVE_FLOW",
-    name: "影子接口携带高敏数据流转",
-    description: "未纳管接口存在 L3/L4 数据流转。携带明确凭据的成功 GET 请求仅返回 1–4 条手机号且无其他安全信号时，默认按中危处理。",
-    category: "inventory",
-    severity: "high",
-    owaspApiTag: "API9:2023",
-    inTheWild: false,
-    remediation: "核实接口归属，下线废弃端点或补录台账并纳入统一鉴权。",
-  },
-  {
-    code: "EXCESSIVE_PII_EXPOSURE",
-    name: "过度数据暴露：单接口暴露多类高敏字段",
-    description: "同一接口响应同时出现 3 种及以上不同敏感数据类型。",
-    category: "data_exposure",
-    severity: "medium",
-    owaspApiTag: "API3:2023",
-    inTheWild: false,
-    remediation: "按场景裁剪响应 DTO，遵循数据最小化原则。",
-  },
-  {
-    code: "IDOR_TRAVERSAL_BURST",
-    name: "高频不同 ID 遍历敏感接口（疑似 IDOR）",
-    description: "60 秒内同一主体对同一路径参数敏感接口遍历 30 个及以上不同对象 ID。",
-    category: "authorization",
-    severity: "high",
-    owaspApiTag: "API1:2023",
-    inTheWild: false,
-    remediation: "实施对象级权限校验（BOLA/IDOR）并对遍历行为限流封禁。",
-  },
-  {
-    code: "AUTOMATED_REDTEAM_BURST",
-    name: "短时高频鉴权失败",
-    description: "60 秒内同一资产上的同一来源触发 25 次及以上 HTTP 401 或 403。",
-    category: "threat_detection",
-    severity: "medium",
-    owaspApiTag: "API4:2023",
-    inTheWild: true,
-    remediation: "启用 WAF 限流/封禁，关闭非必要调试端点并核查认证日志。",
-  },
-  {
-    code: "WEAK_PASSWORD_LOGIN",
-    name: "登录/改密请求使用常见弱口令",
-    description: "登录、认证或改密请求命中常见 Top-100+ 弱口令字典。",
-    category: "authentication",
-    severity: "high",
-    owaspApiTag: "API2:2023",
-    inTheWild: true,
-    remediation: "强制密码复杂度与弱口令黑名单拦截，推动存量弱口令改密并启用 MFA。",
-  },
-  {
-    code: "CLEARTEXT_BASIC_AUTH",
-    name: "使用 HTTP Basic Auth 明文传输认证凭据",
-    description: "请求使用 HTTP Basic Auth（Base64 可逆编码）传输认证凭据。",
-    category: "authentication",
-    severity: "medium",
-    owaspApiTag: "API2:2023",
-    inTheWild: false,
-    remediation: "弃用 Basic Auth，升级至短生命周期 OAuth2 / JWT Bearer Token 并强制 HTTPS。",
-  },
-  CLEARTEXT_PASSWORD_RULE,
-  {
-    code: "LOGIN_BRUTE_FORCE_BURST",
-    name: "登录/认证接口高频爆破试探",
-    description: "60 秒内单源对登录/认证接口发起 15 次及以上高频爆破试探。",
-    category: "behavior_anomaly",
-    severity: "high",
-    owaspApiTag: "API4:2023",
-    inTheWild: true,
-    remediation: "对登录接口启用 IP/账号维度的速率限制、失败锁定与验证码挑战。",
-  },
-  {
-    code: "XSS_ATTACK_DETECTED",
-    name: "请求参数或内容包含跨站脚本（XSS）攻击载荷",
-    description: "请求参数、请求头或请求体中检测到跨站脚本 XSS 攻击载荷。",
-    category: "web_attack",
-    severity: "medium",
-    owaspApiTag: "OWASP-A03",
-    inTheWild: false,
-    remediation: "对输入实施白名单校验，输出至 HTML/JS 上下文时严格转义并配置 CSP。",
-  },
-  {
-    code: "XSS_REFLECTED_CONFIRMED",
-    name: "反射型 XSS 实锤：攻击载荷在 200 响应中未转义原样回显",
-    description: "请求携带的 XSS 载荷在 HTTP 200 响应中未转义原样回显。",
-    category: "web_attack",
-    severity: "critical",
-    owaspApiTag: "OWASP-A03",
-    inTheWild: true,
-    remediation: "立即对响应中的用户输入做 HTML 实体编码，并配置严格 CSP 与 nosniff。",
-  },
-  {
-    code: "SQLI_ATTACK_DETECTED",
-    name: "请求携带 SQL 注入攻击载荷",
-    description: "请求中检测到 UNION SELECT、永真条件、时间盲注或堆叠查询等 SQL 注入载荷。",
-    category: "web_attack",
-    severity: "high",
-    owaspApiTag: "OWASP-A03",
-    inTheWild: true,
-    remediation: "全面使用参数化查询或 ORM 绑定变量，严禁字符串拼接 SQL。",
-  },
-  {
-    code: "SQL_ERROR_RESPONSE_LEAK",
-    name: "服务端响应泄露底层数据库 SQL 错误信息",
-    description: "服务端响应体直接返回底层数据库语法或执行报错信息。",
-    category: "info_exposure",
-    severity: "high",
-    owaspApiTag: "OWASP-A05",
-    inTheWild: false,
-    remediation: "统一拦截数据库异常并返回脱敏错误码，详细报错仅记录在服务端日志。",
-  },
-  {
-    code: "PATH_TRAVERSAL_OR_LFI",
-    name: "请求命中路径穿越或任意文件读取特征",
-    description: "请求路径、参数或请求体中包含 ../、/etc/passwd 或 win.ini 等目录穿越特征。",
-    category: "web_attack",
-    severity: "high",
-    owaspApiTag: "OWASP-A01",
-    inTheWild: true,
-    remediation: "禁止直接拼接用户输入至文件路径，使用白名单映射并校验规范化根目录。",
-  },
-  {
-    code: "CMD_INJECTION_OR_SSRF",
-    name: "请求命中命令注入、JNDI 或云元数据 SSRF 攻击特征",
-    description: "请求命中系统命令注入、Log4j/JNDI 或云元数据 SSRF 攻击特征。",
-    category: "web_attack",
-    severity: "critical",
-    owaspApiTag: "OWASP-A10",
-    inTheWild: true,
-    remediation: "禁止直接调用系统 Shell、升级 JNDI 组件并限制出向域名与云元数据访问。",
-  },
-  {
-    code: "SENSITIVE_DEBUG_PATH_EXPOSED",
-    name: "敏感配置或调试管理路径返回 200 暴露",
-    description: "/.env、/.git、/actuator、/swagger 等敏感配置或调试路径返回 200 暴露。",
-    category: "info_exposure",
-    severity: "high",
-    owaspApiTag: "API9:2023",
-    inTheWild: true,
-    remediation: "生产环境关闭调试端点并拦截隐藏文件访问，轮换可能泄露的凭据。",
-  },
-  {
-    code: "STACK_TRACE_LEAK",
-    name: "服务端响应泄露完整代码异常堆栈或框架调试页",
-    description: "服务端响应泄露代码异常调用栈或框架 Debug 页面。",
-    category: "info_exposure",
-    severity: "medium",
-    owaspApiTag: "OWASP-A05",
-    inTheWild: false,
-    remediation: "关闭生产环境 Debug 模式，使用统一错误拦截器返回标准化错误响应。",
-  },
-];
 
 interface IdorEntry {
   ts: number;
@@ -736,7 +530,7 @@ function filterSignedManagementFindings(event: IngestEvent, findings: IngestFind
 
 interface RuleHit {
   behavior?: Prisma.InputJsonObject;
-  code: BuiltinRuleCode;
+  code: string;
   affectedRecords: number;
   matchedFindings: IngestFinding[];
   matchedSignals?: SecuritySignal[];
@@ -756,6 +550,7 @@ const ReviewedSuccessResponses = z.object({
 
 function isReviewedSuccessResponse(config: unknown, event: IngestEvent, hit: RuleHit): boolean {
   if (
+    !config || typeof config !== "object" || !("reviewedSuccessResponses" in config) ||
     event.statusCode !== 200 || !event.maskedResponseSnippet ||
     !hit.matchedFindings.length || hit.matchedSignals?.length ||
     hit.matchedFindings.some((finding) => finding.direction !== "response_body" || finding.matchedCount !== 1)
@@ -811,17 +606,138 @@ function countBulkResponseFindings(
   return others + (inspectedOccurrences === phoneOccurrences ? inspected.distinctPhoneCount : 0);
 }
 
+function evaluateSensitiveRules(
+  event: Omit<IngestEvent, "authType"> & { authType: ObservedAuthType },
+  findings: IngestFinding[],
+  responseFindings: IngestFinding[],
+  endpoint: { normalizedPath: string; isShadow: boolean },
+  enabled: ReadonlyMap<string, unknown>
+): RuleHit[] {
+  const hits: RuleHit[] = [];
+  const highFindings = findings.filter((f) => isHighSensitivity(f.level));
+  const responseHighFindings = responseFindings.filter((f) => isHighSensitivity(f.level));
+  const parsedAuthority = parseAssetAuthority(event.host);
+  const canonicalHost = parsedAuthority
+    ? parsedAuthority.port === 0
+      ? parsedAuthority.host
+      : `${parsedAuthority.host}:${parsedAuthority.port}`
+    : event.host;
+  const isReviewedPrototypeMock = isReviewedPrototypeMockPreviewHit({
+    host: canonicalHost,
+    method: event.method,
+    pathTemplate: endpoint.normalizedPath,
+    responseSnippet: event.ephemeralRaw?.responseSnippet || event.maskedResponseSnippet,
+    responseDataTypes: responseFindings.map((f) => f.dataType),
+  });
+  const isBenignAuthJwtOnly = isBenignAuthJwtOnlyResponse(
+    endpoint.normalizedPath,
+    responseHighFindings.map((f) => f.dataType)
+  );
+
+  // 1. UNAUTH_SENSITIVE_PLAINTEXT
+  if (
+    enabled.has("UNAUTH_SENSITIVE_PLAINTEXT") &&
+    !isReviewedPrototypeMock &&
+    !isBenignAuthJwtOnly &&
+    event.authType === "none" &&
+    responseHighFindings.length > 0
+  ) {
+    const total = responseHighFindings.reduce((sum, f) => sum + f.matchedCount, 0);
+    hits.push({
+      code: "UNAUTH_SENSITIVE_PLAINTEXT",
+      affectedRecords: Math.max(1, total),
+      matchedFindings: responseHighFindings,
+    });
+  }
+
+  // 2. BULK_SENSITIVE_EXPORT
+  const responseHighTotal = enabled.has("BULK_SENSITIVE_EXPORT") && responseHighFindings.length
+    ? countBulkResponseFindings(event, responseHighFindings) : 0;
+  if (responseHighTotal >= 20) {
+    hits.push({
+      code: "BULK_SENSITIVE_EXPORT",
+      affectedRecords: responseHighTotal,
+      matchedFindings: responseHighFindings,
+    });
+  }
+
+  // 3. QUERY_SENSITIVE_LEAK
+  const queryFindings = findings.filter((f) => f.direction === "query");
+  if (enabled.has("QUERY_SENSITIVE_LEAK") && queryFindings.length > 0) {
+    hits.push({
+      code: "QUERY_SENSITIVE_LEAK",
+      affectedRecords: Math.max(
+        1,
+        queryFindings.reduce((sum, f) => sum + f.matchedCount, 0)
+      ),
+      matchedFindings: queryFindings,
+    });
+  }
+
+  // 4. SECRET_KEY_RESPONSE_LEAK
+  const secretFindings = responseFindings.filter((f) => SECRET_DATA_TYPES.has(f.dataType));
+  if (
+    enabled.has("SECRET_KEY_RESPONSE_LEAK") && secretFindings.length > 0 &&
+    !isBenignAuthJwtResponseSecretHit(
+      endpoint.normalizedPath,
+      secretFindings.map((f) => f.dataType)
+    )
+  ) {
+    hits.push({
+      code: "SECRET_KEY_RESPONSE_LEAK",
+      affectedRecords: Math.max(
+        1,
+        secretFindings.reduce((sum, f) => sum + f.matchedCount, 0)
+      ),
+      matchedFindings: secretFindings,
+    });
+  }
+
+  // 5. SHADOW_API_SENSITIVE_FLOW
+  if (
+    enabled.has("SHADOW_API_SENSITIVE_FLOW") &&
+    !isReviewedPrototypeMock &&
+    endpoint.isShadow &&
+    highFindings.length > 0 &&
+    !isBenignAuthCredentialShadowFlow(endpoint.normalizedPath, highFindings)
+  ) {
+    hits.push({
+      code: "SHADOW_API_SENSITIVE_FLOW",
+      affectedRecords: Math.max(
+        1,
+        highFindings.reduce((sum, f) => sum + f.matchedCount, 0)
+      ),
+      matchedFindings: highFindings,
+    });
+  }
+
+  // 6. EXCESSIVE_PII_EXPOSURE
+  const distinctResponseTypes = new Set(responseFindings.map((f) => f.dataType));
+  if (enabled.has("EXCESSIVE_PII_EXPOSURE") && distinctResponseTypes.size >= 3) {
+    hits.push({
+      code: "EXCESSIVE_PII_EXPOSURE",
+      affectedRecords: Math.max(
+        distinctResponseTypes.size,
+        responseFindings.reduce((sum, f) => sum + f.matchedCount, 0)
+      ),
+      matchedFindings: responseFindings,
+    });
+  }
+  return hits;
+}
+
 function evaluateBuiltinRules(
   event: Omit<IngestEvent, "authType"> & { authType: ObservedAuthType },
   findings: IngestFinding[],
   signals: SecuritySignal[],
   endpoint: { id: string; assetId: string; normalizedPath: string; isShadow: boolean },
   occurredAtMs: number,
-  windowStore: SlidingWindowStore
+  windowStore: SlidingWindowStore,
+  enabled: ReadonlyMap<string, unknown>
 ): RuleHit[] {
   const hits: RuleHit[] = [];
 
-  if (event.plaintextHttp && isCredentialSubmission(event.method, endpoint.normalizedPath)) {
+  if (enabled.has(CLEARTEXT_PASSWORD_RULE.code) && event.plaintextHttp && isCredentialSubmission(event.method, endpoint.normalizedPath)) {
     const passwords = findings.filter((finding) => finding.direction === "request_body" &&
       finding.dataType === "password" && PASSWORD_FIELD_PATH.test(finding.jsonPath));
     if (passwords.length > 0) {
@@ -849,122 +765,16 @@ function evaluateBuiltinRules(
   }
 
   const responseFindings = findings.filter((f) => f.direction === "response_body");
-  const highFindings = findings.filter((f) => isHighSensitivity(f.level));
-  const responseHighFindings = responseFindings.filter((f) => isHighSensitivity(f.level));
-  const parsedAuthority = parseAssetAuthority(event.host);
-  const canonicalHost = parsedAuthority
-    ? parsedAuthority.port === 0
-      ? parsedAuthority.host
-      : `${parsedAuthority.host}:${parsedAuthority.port}`
-    : event.host;
-  const isReviewedPrototypeMock = isReviewedPrototypeMockPreviewHit({
-    host: canonicalHost,
-    method: event.method,
-    pathTemplate: endpoint.normalizedPath,
-    responseSnippet: event.ephemeralRaw?.responseSnippet || event.maskedResponseSnippet,
-    responseDataTypes: responseFindings.map((f) => f.dataType),
-  });
-  const isBenignAuthJwtOnly = isBenignAuthJwtOnlyResponse(
-    endpoint.normalizedPath,
-    responseHighFindings.map((f) => f.dataType)
-  );
-
-  // 1. UNAUTH_SENSITIVE_PLAINTEXT
-  if (
-    !isReviewedPrototypeMock &&
-    !isBenignAuthJwtOnly &&
-    event.authType === "none" &&
-    responseHighFindings.length > 0
-  ) {
-    const total = responseHighFindings.reduce((sum, f) => sum + f.matchedCount, 0);
-    hits.push({
-      code: "UNAUTH_SENSITIVE_PLAINTEXT",
-      affectedRecords: Math.max(1, total),
-      matchedFindings: responseHighFindings,
-    });
-  }
-
-  // 2. BULK_SENSITIVE_EXPORT
-  const responseHighTotal = countBulkResponseFindings(event, responseHighFindings);
-  if (responseHighTotal >= 20) {
-    hits.push({
-      code: "BULK_SENSITIVE_EXPORT",
-      affectedRecords: responseHighTotal,
-      matchedFindings: responseHighFindings,
-    });
-  }
-
-  // 3. QUERY_SENSITIVE_LEAK
-  const queryFindings = findings.filter((f) => f.direction === "query");
-  if (queryFindings.length > 0) {
-    hits.push({
-      code: "QUERY_SENSITIVE_LEAK",
-      affectedRecords: Math.max(
-        1,
-        queryFindings.reduce((sum, f) => sum + f.matchedCount, 0)
-      ),
-      matchedFindings: queryFindings,
-    });
-  }
-
-  // 4. SECRET_KEY_RESPONSE_LEAK
-  const secretFindings = responseFindings.filter((f) => SECRET_DATA_TYPES.has(f.dataType));
-  if (
-    secretFindings.length > 0 &&
-    !isBenignAuthJwtResponseSecretHit(
-      endpoint.normalizedPath,
-      secretFindings.map((f) => f.dataType)
-    )
-  ) {
-    hits.push({
-      code: "SECRET_KEY_RESPONSE_LEAK",
-      affectedRecords: Math.max(
-        1,
-        secretFindings.reduce((sum, f) => sum + f.matchedCount, 0)
-      ),
-      matchedFindings: secretFindings,
-    });
-  }
-
-  // 5. SHADOW_API_SENSITIVE_FLOW
-  if (
-    !isReviewedPrototypeMock &&
-    endpoint.isShadow &&
-    highFindings.length > 0 &&
-    !isBenignAuthCredentialShadowFlow(endpoint.normalizedPath, highFindings)
-  ) {
-    hits.push({
-      code: "SHADOW_API_SENSITIVE_FLOW",
-      affectedRecords: Math.max(
-        1,
-        highFindings.reduce((sum, f) => sum + f.matchedCount, 0)
-      ),
-      matchedFindings: highFindings,
-    });
-  }
-
-  // 6. EXCESSIVE_PII_EXPOSURE
-  const distinctResponseTypes = new Set(responseFindings.map((f) => f.dataType));
-  if (distinctResponseTypes.size >= 3) {
-    hits.push({
-      code: "EXCESSIVE_PII_EXPOSURE",
-      affectedRecords: Math.max(
-        distinctResponseTypes.size,
-        responseFindings.reduce((sum, f) => sum + f.matchedCount, 0)
-      ),
-      matchedFindings: responseFindings,
-    });
+  if (findings.length) {
+    hits.push(...evaluateSensitiveRules(event, findings, responseFindings, endpoint, enabled));
   }
 
   // 7. IDOR_TRAVERSAL_BURST
-  const hasPathParam =
-    endpoint.normalizedPath.includes("{id}") || endpoint.normalizedPath.includes("{uuid}");
-  const idToken =
-    event.idTokenSample && event.idTokenSample.trim().length > 0
-      ? event.idTokenSample.trim()
-      : extractPathIdTokenSample(event.rawPath);
+  const hasPathParam = enabled.has("IDOR_TRAVERSAL_BURST") && responseFindings.length > 0 &&
+    (endpoint.normalizedPath.includes("{id}") || endpoint.normalizedPath.includes("{uuid}"));
+  const idToken = hasPathParam ? event.idTokenSample?.trim() || extractPathIdTokenSample(event.rawPath) : null;
 
-  if (hasPathParam && idToken && responseFindings.length > 0) {
+  if (idToken) {
     const subjects: string[] = [];
     if (event.actorHash && event.actorHash.trim().length > 0) {
       subjects.push(`actor:${event.actorHash.trim()}`);
@@ -992,7 +802,7 @@ function evaluateBuiltinRules(
   }
 
   // 8. AUTOMATED_REDTEAM_BURST
-  if (REDTEAM_PROBE_STATUSES.has(event.statusCode)) {
+  if (enabled.has("AUTOMATED_REDTEAM_BURST") && REDTEAM_PROBE_STATUSES.has(event.statusCode)) {
     const probeKey =
       event.sourceIp && event.sourceIp.trim().length > 0
         ? `ip:${event.sourceIp.trim()}`
@@ -1030,7 +840,7 @@ function evaluateBuiltinRules(
   }
   for (const [signalType, sigList] of groupedSignals.entries()) {
     const ruleCode = SIGNAL_TO_RULE_CODE[signalType];
-    if (!ruleCode) continue;
+    if (!ruleCode || !enabled.has(ruleCode)) continue;
     hits.push({
       code: ruleCode,
       affectedRecords: Math.max(1, sigList.length),
@@ -1043,7 +853,7 @@ function evaluateBuiltinRules(
   const isLoginAuthPath =
     LOGIN_AUTH_PATH_REGEX.test(endpoint.normalizedPath) ||
     LOGIN_AUTH_PATH_REGEX.test(event.rawPath);
-  if (isLoginAuthPath) {
+  if (isLoginAuthPath && enabled.has("LOGIN_BRUTE_FORCE_BURST")) {
     const hasPasswordKey =
       (event.requestKeys ?? []).some((k) => LOGIN_PASSWORD_KEY_REGEX.test(k)) ||
       (event.maskedRequest?.queryKeys ?? []).some((k) => LOGIN_PASSWORD_KEY_REGEX.test(k)) ||
@@ -1381,38 +1191,7 @@ export async function ingestEvents(
     return result;
   }
 
-  // Load existing rules and ensure any missing built-in rules exist (respecting disabled rules)
-  const ruleMap = new Map<string, Awaited<ReturnType<typeof db.riskRule.findMany>>[number]>();
-  if (!options.metadataOnly) {
-    const existingRules = await db.riskRule.findMany();
-    for (const rule of existingRules) ruleMap.set(rule.code, rule);
-
-    for (const def of BUILTIN_RULE_DEFAULTS) {
-      if (!ruleMap.has(def.code)) {
-        const created = await db.riskRule.upsert({
-          where: { code: def.code },
-          update: {},
-          create: {
-            code: def.code,
-            name: def.name,
-            description: def.description,
-            category: def.category,
-            severity: def.severity,
-            owaspApiTag: def.owaspApiTag,
-            cveId: null,
-            inTheWild: def.inTheWild,
-            enabled: true,
-            isBuiltin: true,
-            ruleVersion: BUILTIN_RULE_VERSION,
-            mode: "enforce",
-            ruleConfigJson: {},
-            remediation: def.remediation,
-          },
-        });
-        ruleMap.set(created.code, created);
-      }
-    }
-  }
+  const snapshot = options.metadataOnly ? null : await runtimeRules(options.db);
 
   const whitelists = options.metadataOnly ? [] : (await db.ingestWhitelist.findMany({
     where: { status: "active" },
@@ -1569,7 +1348,8 @@ export async function ingestEvents(
     });
     result.edgesUpserted += 1;
 
-    if (options.metadataOnly) continue;
+    if (!snapshot) continue;
+    const { rules: ruleMap, thresholds } = snapshot;
 
     // Edge: actor -> CALLED -> endpoint
     const actorIdentifier =
@@ -1661,13 +1441,15 @@ export async function ingestEvents(
         isShadow: endpoint.isShadow,
       },
       occurredAtMs,
-      windowStore
+      windowStore,
+      ruleMap
     );
+    ruleHits.push(...matchThresholds(thresholds, sanitizedFindings));
     if (options.liveTraffic && agentId && !asset.inventoryExcluded && asset.exposure !== "internal") {
       ruleHits.push(...await recordVisit({
         endpointId: endpoint.id, agentId, event, findings: sanitizedFindings, path: normalizedPath,
         host: observedPort ? host + ":" + observedPort : host, anonymous: eventAuthType === "none", now: nowMs,
-        enabled: code => resourceKind === "api" && !!ruleMap.get(code)?.enabled,
+        enabled: code => resourceKind === "api" && ruleMap.has(code),
       }));
     }
     if (options.attackAuditTrusted && event.attackRequestId && event.traversalAudit?.length &&
@@ -1683,7 +1465,7 @@ export async function ingestEvents(
 
     for (const hit of ruleHits) {
       const rule = ruleMap.get(hit.code);
-      if (!rule || !rule.enabled || isReviewedSuccessResponse(rule.ruleConfigJson, event, hit)) {
+      if (!rule || isReviewedSuccessResponse(rule.ruleConfigJson, event, hit)) {
         continue;
       }
 
@@ -1711,6 +1493,33 @@ export async function ingestEvents(
       );
       if (exempted) {
         result.skippedByWhitelist += 1;
+        continue;
+      }
+
+      const signal = sanitizedSignals[0];
+      if (hit.code === "CMD_INJECTION_OR_SSRF" && method === "GET" &&
+          event.rawPath === normalizedPath && normalizedPath === "/_next/image" &&
+          event.statusCode === 400 && event.maskedResponseSnippet?.trim() === '"url" parameter is not allowed' &&
+          sanitizedSignals.length === 1 && signal.signalType === "cmd_injection_or_ssrf" &&
+          signal.direction === "query" && signal.location === "$.query.url" &&
+          /^https?:\/\/169\.254\.169\.254(?:\/|$)/i.test(signal.sampleSnippet)) {
+        await recordRequestObservation(db, event, {
+          assetId: asset.id, agentId, service: `${asset.id}:${observedPort}`, method, path: normalizedPath,
+          port: observedPort, occurredAt: safeOccurredAt,
+        },hit.code);
+        continue;
+      }
+
+      // Keep the field inventory and visit. Only skip this reviewed shadow-flow finding.
+      const field = hit.matchedFindings[0];
+      if (hit.code === "SHADOW_API_SENSITIVE_FLOW" && rule.severity === "high" && !rule.inTheWild &&
+          !parseLocalOverride(rule.localOverrideJson)?.severity && sanitizedSignals.length === 0 &&
+          host === "tbtparent.me" && observedPort === 0 && method === "POST" &&
+          event.rawPath === normalizedPath && normalizedPath === "/task-sprite/sync" &&
+          event.statusCode === 200 && eventAuthType === "bearer" && !event.responseValuesIncomplete &&
+          event.maskedRequest.headerKeys.some(key => key.toLowerCase() === "authorization") &&
+          hit.affectedRecords <= 2 && hit.matchedFindings.length === 1 && field.direction === "response_body" &&
+          field.level === "L3" && field.dataType === "cn_phone" && field.jsonPath === "$.changes[*].task.description") {
         continue;
       }
 
@@ -1799,7 +1608,16 @@ export async function ingestEvents(
             ...(traversalImpact ? { attackImpact: traversalImpact.reason } : {}),
           },
         });
-        if (!scoped && !hit.behavior && event.ephemeralRaw && hasRawPayloadContent(event.ephemeralRaw)) {
+        if (traversalImpact) {
+          await db.attackObservation.update({where:{id:traversalImpact.id},data:{evidenceId:createdEvidence.id}});
+        } else if (["CMD_INJECTION_OR_SSRF","SQLI_ATTACK_DETECTED","XSS_ATTACK_DETECTED"].includes(hit.code)
+                   && hit.matchedSignals?.length && db.attackObservation) {
+          await recordRequestObservation(db,event,{
+            assetId:asset.id,agentId,service:`${asset.id}:${observedPort}`,method,path:normalizedPath,
+            port:observedPort,occurredAt:safeOccurredAt,
+          },hit.code,createdEvidence.id);
+        }
+        if (!hit.behavior && !scoped && event.ephemeralRaw && hasRawPayloadContent(event.ephemeralRaw)) {
           ephemeralVault.put(createdEvidence.id, event.ephemeralRaw);
           await store.saveEncryptedRawEvidence?.(createdEvidence.id, event.ephemeralRaw);
         }

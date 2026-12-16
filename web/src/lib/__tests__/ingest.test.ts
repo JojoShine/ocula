@@ -387,6 +387,77 @@ describe("ingest.ts", () => {
     expect(store.sensitiveFields).toMatchObject([{ hitCount: 2 }]);
   });
 
+  it("skips rule storage for metadata-only batches", async () => {
+    Object.assign(db, { riskRule: { findMany: () => { throw Error("unexpected rule read"); } } });
+    await ingestEvents([makeEvent()], { db, windowStore, metadataOnly: true });
+    expect(store.endpoints).toHaveLength(1);
+    expect(store.riskRules).toHaveLength(0);
+  });
+
+  it("routes only opted-in field thresholds and respects mode, direction and disabled rules", async () => {
+    const config = { direction: "response_body", dataType: "cn_phone", minCount: 5 };
+    const custom = { id: "ext", code: "CUSTOM_PHONE", name: "phones", category: "field_threshold",
+      enabled: true, isBuiltin: false, severity: "medium", mode: "observe", ruleConfigJson: config };
+    store.riskRules.push({ ...custom, id: "higher", code: "HIGHER", ruleConfigJson: { ...config, minCount: 6 } },
+      custom, { ...custom, id: "old", code: "OLD", category: "custom" },
+      { ...custom, id: "off", code: "OFF", enabled: false }, { ...custom, id: "other", code: "OTHER",
+        ruleConfigJson: { ...config, dataType: "email" } });
+    const extra = { ...phones, jsonPath: "$.other", matchedCount: 2 };
+    const run = (findings: IngestEvent["findings"]) => ingestEvents([makeEvent({findings})], { db, windowStore });
+    await run([phones, { ...extra, direction: "query" }]);
+    expect(store.riskFacts.filter(f => f.ruleId === "ext")).toHaveLength(0);
+    await run([phones, extra]);
+    expect(store.riskFacts.filter(f => ["ext", "old", "off", "other", "higher"].includes(String(f.ruleId))))
+      .toMatchObject([{ ruleId: "ext", status: "observing", maxAffectedRecords: 5 }]);
+    custom.mode = "enforce";
+    await run([phones, extra]);
+    expect(store.riskFacts.find(f => f.ruleId === "ext")).toMatchObject({status: "open", occurrenceCount: 2});
+    custom.enabled = false;
+    await run([phones, extra]);
+    expect(store.riskFacts.find(f => f.ruleId === "ext")?.occurrenceCount).toBe(2);
+  });
+
+  it("keeps explicit image metadata denials in attack events only", async () => {
+    const observations: unknown[] = [];
+    Object.assign(db, { attackObservation: { upsert: async ({ create }: { create: unknown }) => observations.push(create) } });
+    const signal = { signalType: "cmd_injection_or_ssrf", direction: "query", location: "$.query.url",
+      sampleSnippet: "http://169.254.169.254/" } as const;
+    const denied = makeEvent({ rawPath: "/_next/image", normalizedPath: "/_next/image", statusCode: 400,
+      maskedResponseSnippet: '"url" parameter is not allowed', securitySignals: [signal] });
+    await ingestEvents([denied], { db, windowStore });
+    expect(store.riskFacts).toHaveLength(0);
+    expect(observations).toMatchObject([{ outcome: "blocked", blocked: true, reason: "image_url_denied",
+      ruleCode: "CMD_INJECTION_OR_SSRF", httpStatus: 400 }]);
+    for (const change of [{ statusCode: 200 }, { maskedResponseSnippet: "Bad Request" },
+      { normalizedPath: "/other" }, { securitySignals: [{ ...signal, sampleSnippet: "other" }] },
+      { securitySignals: [signal, { ...signal, location: "$.query.other" }] }]) {
+      const before = store.factEvidences.length;
+      await ingestEvents([{ ...denied, ...change }], { db, windowStore });
+      expect(store.factEvidences.length).toBeGreaterThan(before);
+    }
+    expect(observations.filter(row=>(row as {outcome:string}).outcome==="blocked")).toHaveLength(1);
+    expect(observations.slice(1)).toEqual(Array.from({length:5},()=>expect.objectContaining({
+      outcome:"attempt",reason:"request_signal",evidenceId:expect.any(String),
+    })));
+  });
+
+  it("retains reviewed sync response phones as flows and escalates changes in context", async () => {
+    const field = { ...phones, jsonPath: "$.changes[*].task.description", matchedCount: 2 };
+    const sync = makeEvent({ host: "tbtparent.me", method: "POST", rawPath: "/task-sprite/sync",
+      normalizedPath: "/task-sprite/sync", findings: [field] });
+    await ingestEvents([sync], { db, windowStore });
+    expect(store.sensitiveFields).toMatchObject([{ jsonPath: field.jsonPath, maxBatchCount: 2 }]);
+    expect(store.endpoints[0].isShadow).toBe(true);
+    expect(store.riskFacts).toHaveLength(0);
+    for (const change of [{ authType: "none" as const }, { host: "other.example" }, { statusCode: 403 },
+      { responseValuesIncomplete: true }, { findings: [{ ...field, matchedCount: 3 }] },
+      { findings: [phones] }, { findings: [field, { ...field, dataType: "private_key" as const, level: "L4" as const }] }]) {
+      const before = store.factEvidences.length;
+      await ingestEvents([{ ...sync, ...change }], { db, windowStore });
+      expect(store.factEvidences.length).toBeGreaterThan(before);
+    }
+  });
+
   it("keeps reviewed routes in inventory while retaining independent exposure rules", async () => {
     const admin = makeEvent({ host: "www.counttech.cloud", rawPath: "/api/admins", normalizedPath: "/api/admins", findings: [phones] });
     const project = makeEvent({ host: "tbtparent.me", rawPath: "/projects/42", normalizedPath: "/projects/{id}" });

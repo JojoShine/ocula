@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowLeft, Boxes, ChevronRight, Plus, RefreshCw, Server, Workflow, X } from "lucide-react";
 import type { Business, BusinessRule, Inventory } from "@/lib/business";
 import { deploymentHosts, parseEntry, recommend } from "@/lib/business-setup";
@@ -200,7 +200,14 @@ function Assignment({row,systems,reload}:{row:Inventory["rows"][number];systems:
   </div>;
 }
 
-export function BusinessTab({topology,switchView,initialScope=""}:{topology:boolean;switchView:(tab:"businesses"|"topology")=>void;initialScope?:string}) {
+type BusinessProps = {
+  topology:boolean; switchView:(tab:"businesses"|"topology")=>void; initialScope?:string;
+  onIncidents:(scope:{id:string;name:string})=>void; onResource:(scope:string,key:string)=>void;
+};
+export function BusinessTab({topology,switchView,initialScope="",onIncidents,onResource}:BusinessProps) {
+  const [section,select] = useState("关联资源");
+  const list = useRef({page:1,scroll:0});
+  const restore = useRef(false);
   const [filter,setFilter] = useState("");
   const [scope,setScope] = useState(initialScope);
   const [editing,edit] = useState(false);
@@ -220,7 +227,11 @@ export function BusinessTab({topology,switchView,initialScope=""}:{topology:bool
   const current = data?.page??1;
   const isSystem = !!scope && !["all","unassigned","conflicts"].includes(scope);
   function open(next:string) {
-    edit(false);setScope(next);turn(1);search("");reload();
+    const main=document.querySelector("main");
+    if (overview && next) list.current={page,scroll:main?.scrollTop??0};
+    restore.current=!next;
+    if (main) main.scrollTop=0;
+    edit(false);setScope(next);turn(next?1:list.current.page);search("");select("关联资源");reload();
   }
   useEffect(()=>{
     const c = new AbortController();
@@ -234,6 +245,12 @@ export function BusinessTab({topology,switchView,initialScope=""}:{topology:bool
     const timer = setInterval(load,60000);
     return ()=>{c.abort();clearInterval(timer);clearTimeout(start);};
   },[request,query,version]);
+  useEffect(()=>{
+    if (overview && loaded===request && restore.current) {
+      document.querySelector("main")?.scrollTo(0,list.current.scroll);
+      restore.current=false;
+    }
+  },[overview,loaded,request]);
   async function remove() {
     busy(true);
     try {await post({action:"remove",id:scope});open("");}
@@ -257,12 +274,9 @@ export function BusinessTab({topology,switchView,initialScope=""}:{topology:bool
       {editing || !overview ? <button className={button} onClick={()=>editing?edit(false):open("")}><ArrowLeft size={15}/>{editing?"取消编辑":"返回业务系统"}</button>
         : <button className={primary} onClick={()=>edit(true)}><Plus size={15}/>新建业务系统</button>}
       {!editing && <div className="flex flex-wrap items-center gap-2">
-        <button className={button} onClick={()=>{setFilter(item?.id??"");switchView("topology");}}><Workflow size={15}/>查看拓扑</button>
         {item && <>
-          <button className={button} onClick={()=>edit(true)}>编辑系统</button>
-          <ConfirmButton disabled={saving} title="删除业务系统？" target={item.name}
-            description="移除该系统的规则、手动归属、资源关联、变更和相关调用汇总。原有 API、主机、监控和风险记录保留，接口重新按剩余规则匹配。删除后无法撤销。"
-            confirmLabel="删除系统" onConfirm={()=>void remove()}>删除</ConfirmButton>
+          <button className={button} onClick={()=>onIncidents({id:item.id,name:item.name})}>关联事件</button>
+          <button className={button} onClick={()=>{setFilter(item.id);switchView("topology");}}><Workflow size={15}/>查看拓扑</button>
         </>}
         {!item && <>
           <button aria-pressed={scope==="all"} className={button} onClick={()=>open("all")}>全部 API {data.count}</button>
@@ -290,24 +304,41 @@ export function BusinessTab({topology,switchView,initialScope=""}:{topology:bool
         {item && <>
           <div className={panel+" space-y-3"}>
             <Overview item={item}/>
+            <div className="flex flex-wrap gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+              {["关联资源","已关联 API","变更与调用","系统配置"].map(name=><button key={name} aria-pressed={section===name}
+                onClick={()=>select(name)} className="rounded-lg px-3 py-2 text-xs hover:bg-slate-400/10 aria-pressed:bg-cyan-700 aria-pressed:text-white">
+                {name}{name==="关联资源"?" · "+item.resources.length:name==="已关联 API"?" · "+item.apis:""}
+              </button>)}
+            </div>
+          </div>
+          {section==="系统配置" && <div className={panel+" space-y-3"}>
+            <h3 className="font-semibold">访问地址与 API 匹配规则</h3>
             {item.accessUrl && <p className="break-all">业务访问地址 · {item.accessUrl}</p>}
             <div className="flex flex-wrap gap-2">{item.rules.map((r,i)=>
               <code key={i} className="break-all rounded bg-slate-100 px-2 py-1 text-xs dark:bg-slate-800">{r.host||"任意地址"}{r.port?":"+r.port:""}{r.path??"/"}</code>)}</div>
-          </div>
-          <BusinessOperations key={item.id} item={item} data={data}/>
-          <h3 className="font-semibold">关联资源 · {item.resources.length}</h3>
+            {!item.rules.length && <p className={muted}>尚未设置匹配规则</p>}
+            <div className="flex gap-2">
+              <button className={button} onClick={()=>edit(true)}>编辑系统</button>
+              <ConfirmButton disabled={saving} title="删除业务系统？" target={item.name}
+                description="移除该系统的规则、手动归属、资源关联、变更和相关调用汇总。原有 API、主机、监控和风险记录保留，接口重新按剩余规则匹配。删除后无法撤销。"
+                confirmLabel="删除系统" onConfirm={()=>void remove()}>删除</ConfirmButton>
+            </div>
+          </div>}
+          {section==="变更与调用" && <BusinessOperations key={item.id} item={item} data={data}/>}
+          {section==="关联资源" && <>
           {!item.resources.length && <p className={muted}>可通过编辑系统关联主机、服务与 SNMP 设备。</p>}
           <div className="grid gap-3 lg:grid-cols-2">{item.resources.map(key=>{
             const r = data.resources.find(r=>r.key===key);
             if (!r) return <div key={key} className={panel}>资源不可用</div>;
             const shared = groups.filter(g=>g.id!==scope && g.resources.includes(key)).map(g=>g.name);
-            return <div className={panel+" space-y-2"} key={key}>
+            return <button onClick={()=>onResource(item.id,key)} className={panel+" space-y-2 text-left hover:border-cyan-500"} key={key}>
               <div className="flex items-center justify-between gap-2"><span className="break-all">{r.type} · {r.name}</span><State value={r.state}/></div>
               <div className={muted+" break-words"}>{r.alerts} 条告警{r.total!==undefined&&" · 24h 可用率 "+availability(r)}{shared.length>0&&" · 共享给 "+shared.join("、")}</div>
-            </div>;
-          })}</div>
+              <span className="inline-flex items-center gap-1 text-xs text-cyan-700 dark:text-cyan-300">查看监控<ChevronRight size={14}/></span>
+            </button>;
+          })}</div></>}
         </>}
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        {(!item || section==="已关联 API") && <><div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-semibold">{item?"已关联 API":scope==="all"?"全部 API":scope==="conflicts"?"规则冲突":"待认领 API"}</h3>
           <Input className="sm:w-72" aria-label="搜索业务接口" placeholder="搜索域名、方法或路径" value={query} onChange={e=>{search(e.target.value);turn(1);}}/>
         </div>
@@ -322,7 +353,7 @@ export function BusinessTab({topology,switchView,initialScope=""}:{topology:bool
             <td className="min-w-52"><Assignment key={r.reason+r.assigned} row={r} systems={groups} reload={reload}/></td>
           </tr>)}
         </DataTable>
-        {pager}
+        {pager}</>}
       </>}
   </section>;
 }

@@ -7,6 +7,7 @@ import { AgentNodes } from "./AgentNodes";
 import { AgentPackagesCard } from "@/components/AgentPackagesCard";
 import { LogSourcesPanel } from "@/components/LogSourcesPanel";
 import { SshDeployPanel } from "@/components/SshDeployPanel";
+import { RuleSourcesPanel } from "./RuleSourcesPanel";
 import { RulesWhitelistsPanel } from "@/components/RulesWhitelistsPanel";
 import { Input } from "@/components/ui/Input";
 import { Select, type SelectOption } from "@/components/ui/Select";
@@ -19,11 +20,10 @@ import {
 
 export interface CollectorsTabProps {
   management?:boolean;
-  onAgents?:()=>void;
   onDataImported?: () => void;
 }
 
-type SubTab = "deploy" | "packages" | "agents" | "log-sources" | "har" | "rules";
+type SubTab = "deploy" | "packages" | "agents" | "log-sources" | "har" | "rules" | "sources";
 
 interface HarImportResult { ok: boolean; parsedEvents: number; summary?: Record<string, unknown>; }
 
@@ -44,7 +44,7 @@ const AGENT_MODE_OPTIONS: SelectOption<ManualAgentMode>[] = [
   { value: "logs", label: "logs（只读访问日志）" },
 ];
 
-export function CollectorsTab({ onDataImported, management=false, onAgents }: CollectorsTabProps) {
+export function CollectorsTab({ onDataImported, management=false }: CollectorsTabProps) {
   const [subTab, setSubTab] = useState<SubTab>(management?"agents":"log-sources");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -88,7 +88,7 @@ export function CollectorsTab({ onDataImported, management=false, onAgents }: Co
   }, [nodeQuery]);
 
   useEffect(() => {
-    if (subTab==="har" || subTab==="rules" || subTab==="packages") return;
+    if (subTab==="har" || subTab==="rules" || subTab==="sources" || subTab==="packages") return;
     const start=setTimeout(loadAgents,subTab==="agents" && params.query ? 220 : 0);
     const timer=subTab==="deploy" ? undefined : setInterval(loadAgents,30000);
     return ()=>{clearTimeout(start);clearInterval(timer);agentRequest.current?.abort();};
@@ -157,13 +157,12 @@ export function CollectorsTab({ onDataImported, management=false, onAgents }: Co
   const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
   const serverUrl = `${origin}${appPath()}`;
   const tabs=management ? [["agents","节点与健康"],["deploy","部署与维护"],["packages","安装包下载"],["log-sources","日志源"]] as const :
-    [["log-sources","日志源"],["har","HAR 离线导入"],["rules","规则库与白名单"]] as const;
+    [["log-sources","日志源"],["har","HAR 离线导入"],["rules","规则库与白名单"],["sources","外部规则源"]] as const;
   const changes=summary?.changes??agents.reduce((count,a)=>count+(a.status==="active"?a.logChanges??0:0),0);
   function clearTarget() {setUpgrade(undefined);setUninstallTargetId(null);}
   return (
     <div className="w-full min-w-0 space-y-4">
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
-        {!management && <button className="rounded-lg px-3 py-1.5 text-sm text-cyan-700 dark:text-cyan-300" onClick={onAgents}>Agent 管理 →</button>}
         {tabs.map(([id, label]) => (
           <button key={id} type="button" onClick={() => { if (id!==subTab) clearTarget(); setSubTab(id); setError(null); }}
             className={`rounded-lg px-3.5 py-1.5 text-sm font-medium transition ${subTab === id ? "bg-cyan-600 text-white shadow-sm hover:bg-cyan-500 active:bg-cyan-700 dark:bg-cyan-600 dark:text-white dark:hover:bg-cyan-500" : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"}`}>
@@ -357,6 +356,7 @@ ocula-agent --mode proxy --server ${serverUrl} --token ${createdToken} --listen 
       )}
 
       {subTab === "rules" && <RulesWhitelistsPanel />}
+      {subTab === "sources" && <RuleSourcesPanel />}
     </div>
   );
 }

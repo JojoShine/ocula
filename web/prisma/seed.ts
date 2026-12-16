@@ -513,26 +513,6 @@ export const BUILTIN_RISK_RULES: BuiltinRiskRuleSeed[] = [
     remediation:
       "立即为该接口补齐服务端强制鉴权与权限校验，拒绝未携带有效会话或 Token 的请求，并对响应中的高敏个人与密钥字段执行最小化脱敏。",
   },
-  {
-    code: "ACTIVE_NUCLEI_CVE_MATCH",
-    name: "Nuclei 安全模板命中已知 CVE 或在野高危暴露",
-    description:
-      "使用只读无害标签（exposure,misconfig,cve,tech，排除 dos,fuzz,intrusive）运行 Nuclei 安全自查时，目标命中已知 CVE 漏洞或在野高危暴露指纹。",
-    category: "active_cve",
-    severity: "high",
-    owaspApiTag: "OWASP-A06",
-    cveId: null,
-    inTheWild: true,
-    enabled: true,
-    isBuiltin: true,
-    ruleConfigJson: {
-      profile: "nuclei_cve",
-      tags: ["exposure", "misconfig", "cve", "tech"],
-      excludeTags: ["dos", "fuzz", "intrusive"],
-    },
-    remediation:
-      "根据命中的模板 ID 与 CVE 编号核实受影响组件版本，及时升级至官方安全修复版本或实施 WAF 虚拟补丁与暴露面收敛。",
-  },
 ];
 
 export async function seedBuiltinRules(prisma: PrismaClient): Promise<number> {

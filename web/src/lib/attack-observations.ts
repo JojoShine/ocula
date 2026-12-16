@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { assessTraversal, attackObservationKey, TRAVERSAL_RULE } from "./attack-outcome";
+import { attackTrace } from "./attack-trace";
 import type { IngestEvent } from "./protocol";
 
 interface ObservationContext {
@@ -15,19 +16,41 @@ interface ObservationContext {
   requestHit: boolean;
 }
 
+function attribution(event:IngestEvent,agentId:string|null) {
+  const fields=attackTrace(event,agentId);
+  const key=fields.sourceIp ? fields.sourceBasis+":"+fields.sourceIp : event.actorHash === "act_anonymous" ? "" : event.actorHash;
+  return {...fields,sourceKind:agentId?"agent":"har",sourceKey:key?createHash("sha256").update(key).digest("hex"):""};
+}
+
+export async function recordRequestObservation(
+  db: Prisma.TransactionClient, event: IngestEvent, context: Omit<ObservationContext, "trustedAudit" | "requestHit">,
+  ruleCode:string, evidenceId?:string,
+) {
+  const { assetId, agentId, service, method, path, port, occurredAt } = context;
+  const id = attackObservationKey(agentId ?? "har", service + ":" + ruleCode, event.attackRequestId);
+  await db.attackObservation.upsert({
+    where: { id },
+    create: {
+      id, assetId, ruleCode, method, normalizedPath: path, observedPort: port, occurredAt,
+      ...attribution(event,agentId), httpStatus:event.statusCode, coverage:"unknown",
+      ...(evidenceId ? {evidenceId,outcome:"attempt",reason:"request_signal"} :
+        {outcome:"blocked",reason:"image_url_denied",blocked:true}),
+    },
+    update: {},
+  });
+}
+
 export async function recordTraversalObservation(db: Prisma.TransactionClient, event: IngestEvent, context: ObservationContext) {
   const id = attackObservationKey(context.agentId ?? "har", context.service, event.attackRequestId);
   const audit = context.trustedAudit && event.attackRequestId ? event.traversalAudit ?? [] : [];
   const assessment = assessTraversal(event.traversalResponse, audit, event.statusCode);
-  const source = event.actorHash || event.sourceIp;
-  const sourceKey = source ? createHash("sha256").update(source).digest("hex") : "";
   const { assetId, method, path, port, occurredAt } = context;
   const observation = context.requestHit
     ? await db.attackObservation.upsert({
       where: { id },
       create: {
         id, assetId, ruleCode: TRAVERSAL_RULE, method, normalizedPath: path, observedPort: port,
-        sourceKind: context.agentId ? "agent" : "har", sourceKey, occurredAt, httpStatus: event.statusCode,
+        ...attribution(event,context.agentId), occurredAt, httpStatus: event.statusCode,
         outcome: "attempt", reason: "no_impact_evidence", coverage: assessment.coverage,
       },
       update: {},
@@ -57,5 +80,5 @@ export async function recordTraversalObservation(db: Prisma.TransactionClient, e
     },
   });
   if (assessment.outcome !== "impact" || update.count !== 1) return null;
-  return { reason: assessment.reason, occurredAt: observation.occurredAt, httpStatus: observation.httpStatus };
+  return { id, reason: assessment.reason, occurredAt: observation.occurredAt, httpStatus: observation.httpStatus };
 }

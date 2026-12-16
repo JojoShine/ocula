@@ -94,6 +94,7 @@ export async function GET(req: Request) {
     }
     const filter = {
       assetId, resourceKind, asset: { inventoryExcluded: false },
+      ...(resourceKind === "api" && searchParams.get("sensitive") === "1" ? { sensitiveFields: { some: {} } } : {}),
       ...(resourceKind === "api" && searchParams.get("shadow") === "1" ? { isShadow: true } : {}),
     };
     const total = await prisma.apiEndpoint.count({ where: filter });

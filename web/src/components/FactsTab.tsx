@@ -650,7 +650,7 @@ export function FactsTab({
                       ) : item.rule.code === "PATH_TRAVERSAL_OR_LFI" && item.maxAffectedRecords === 0 ? (
                         <span>已证实影响</span>
                       ) : (
-                        <span>单次最高泄露 <strong className="text-rose-700 dark:text-rose-300">{item.maxAffectedRecords}</strong> 条</span>
+                        <span>单次最高命中 <strong className="text-rose-700 dark:text-rose-300">{item.maxAffectedRecords}</strong> 条</span>
                       )}
                       <span className="ml-auto">{formatRelativeTime(item.lastSeenAt)}</span>
                     </div>

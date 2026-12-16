@@ -118,6 +118,14 @@ export const IngestEventSchema = z.object({
   findings: z.array(IngestFindingSchema).max(500).default([]),
   securitySignals: z.array(SecuritySignalSchema).max(50).optional().default([]),
   attackRequestId: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/).optional(),
+  attackTrace: z.object({
+    peerIp:z.string().max(64).optional(), targetIp:z.string().max(64).optional(),
+    targetPort:z.number().int().min(1).max(65535).optional(),
+    durationMs:z.number().finite().nonnegative().optional(),
+    userAgent:z.string().max(1024).optional(), xff:z.string().max(1024).optional(),
+    realIp:z.string().max(64).optional(), requestId:z.string().max(128).optional(),
+    traceparent:z.string().max(128).optional(),
+  }).optional(),
   traversalResponse: z.object({
     coverage: z.enum(["full", "missing", "truncated"]),
     fileDisclosed: z.boolean(),

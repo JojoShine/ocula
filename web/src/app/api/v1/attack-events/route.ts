@@ -5,7 +5,12 @@ import { jsonError, requireAdminSession } from "@/lib/api-auth";
 import { parsePaginationParams } from "@/lib/pagination";
 import prisma from "@/lib/prisma";
 
+import {ipProfile} from "@/lib/ip-location";
+import {detail} from "./detail";
+
 interface Group {
+  sourceIp:string|null;
+  sourceBasis:string;
   assetId: string;
   host: string;
   ruleCode: string;
@@ -21,9 +26,12 @@ interface Group {
 
 const groupSchema = z.object({
   assetId: z.string().min(1).max(100),
-  ruleCode: z.literal("PATH_TRAVERSAL_OR_LFI"),
+  ruleCode: z.enum(["PATH_TRAVERSAL_OR_LFI", "CMD_INJECTION_OR_SSRF","SQLI_ATTACK_DETECTED","XSS_ATTACK_DETECTED"]),
   observedPort: z.coerce.number().int().min(0).max(65535),
   sourceKey: z.string().max(128),
+  sourceIp: z.string().max(64).optional(),
+  from: z.string().datetime().optional(),
+  to: z.string().datetime().optional(),
   bucket: z.string().datetime(),
 });
 
@@ -34,17 +42,23 @@ export async function GET(req: Request) {
   if (!auth.ok) return auth.response;
 
   const { searchParams } = new URL(req.url);
+  const id=searchParams.get("id");
+  if (id) return id.length>128 ? jsonError("无效记录",400) : detail(id);
   const { page, skip, take } = parsePaginationParams(searchParams, { defaultPageSize: 20, maxPageSize: 100 });
   if (searchParams.has("bucket")) {
     const group = groupSchema.safeParse(Object.fromEntries(searchParams));
     if (!group.success) return jsonError("Invalid attack event group", 400);
-    const { bucket, ...key } = group.data;
+    const { bucket, from, to, sourceIp, ...key } = group.data;
     const start = new Date(bucket);
     if (start.getTime() % WINDOW_MS !== 0) return jsonError("Invalid attack event window", 400);
     const items = await prisma.attackObservation.findMany({
       where: {
         ...key, asset: { inventoryExcluded: false },
-        occurredAt: { gte: start, lt: new Date(start.getTime() + WINDOW_MS) },
+        ...(sourceIp !== undefined ? {sourceIp: sourceIp || null} : {}),
+        occurredAt: {
+          gte: new Date(Math.max(+start, from ? Date.parse(from) : +start)),
+          lt: new Date(Math.min(+start + WINDOW_MS, to ? Date.parse(to) : +start + WINDOW_MS)),
+        },
       },
       select: {
         id: true, occurredAt: true, method: true, normalizedPath: true, httpStatus: true,
@@ -59,25 +73,67 @@ export async function GET(req: Request) {
   const from = searchParams.get("from") ?? new Date(now - 7 * 86_400_000).toISOString();
   const to = searchParams.get("to") ?? new Date(now).toISOString();
   const bounds = z.tuple([z.string().datetime(), z.string().datetime()]).safeParse([from, to]);
-  if (!bounds.success || Date.parse(from) >= Date.parse(to) || Date.parse(to) - Date.parse(from) > 7 * 86_400_000) {
+  if (!bounds.success || Date.parse(from) >= Date.parse(to) || Date.parse(to) - Date.parse(from) > 30 * 86_400_000) {
     return jsonError("Invalid attack event time range", 400);
   }
   const host = searchParams.get("host")?.trim().slice(0, 255);
-  const start = new Date(Math.floor(Date.parse(from) / WINDOW_MS) * WINDOW_MS);
-  const end = new Date(Math.ceil(Date.parse(to) / WINDOW_MS) * WINDOW_MS);
+  const start = new Date(from);
+  const end = new Date(to);
+  const source=searchParams.get("source");
+  const target=searchParams.get("target");
+  const view=searchParams.get("view")??"records";
+  if ((source?.length??0)>128 || (target?.length??0)>150 || !["records","sources","targets","trend"].includes(view)) {
+    return jsonError("筛选条件无效",400);
+  }
+  const sourceId=Prisma.sql`COALESCE(o."sourceIp", NULLIF(o."sourceKey",''), 'unknown')`;
+  const targetId=Prisma.sql`o."assetId" || ':' || o."observedPort"::text`;
+  const scope=Prisma.sql`
+    FROM "AttackObservation" o JOIN "Asset" a ON a.id=o."assetId"
+    WHERE NOT a."inventoryExcluded" AND o."occurredAt" >= ${start} AND o."occurredAt" < ${end}
+    ${host ? Prisma.sql`AND a.host=${host}` : Prisma.empty}
+    ${source ? Prisma.sql`AND ${sourceId}=${source}` : Prisma.empty}
+    ${target ? Prisma.sql`AND ${targetId}=${target}` : Prisma.empty}`;
+  if (view==="trend") {
+    const hourly=+end-+start<=25*3600000;
+    const rows=await prisma.$queryRaw`
+      SELECT date_bin(${hourly?"1 hour":"1 day"}::interval,o."occurredAt",${start}::timestamp) AS at,
+       count(*)::int AS requests ${scope} GROUP BY 1 ORDER BY 1`;
+    return NextResponse.json({items:rows,start,end,step:hourly?3600000:86400000});
+  }
+  const counts=Prisma.sql`
+    count(*) OVER()::int AS total, count(*)::int AS requests, count(DISTINCT o."normalizedPath")::int AS paths,
+    count(*) FILTER (WHERE o.outcome='attempt')::int AS attempts,
+    count(*) FILTER (WHERE o.outcome='blocked')::int AS blocked,
+    count(*) FILTER (WHERE o.outcome='impact')::int AS impacts`;
+  if (view!=="records") {
+    const sources=view==="sources";
+    const key=sources ? sourceId : targetId;
+    const rows=await prisma.$queryRaw<{key:string;sourceIp:string|null;total:number}[]>`
+      SELECT ${key} AS key,
+        ${sources ? Prisma.sql`min(o."sourceIp") AS "sourceIp",string_agg(DISTINCT o."sourceBasis",',') AS "sourceBasis"`
+          : Prisma.sql`min(a.host) AS host,min(o."observedPort") AS "observedPort"`},
+        count(DISTINCT ${sources?targetId:sourceId})::int AS peers,
+        count(DISTINCT NULLIF(o.trace->>'userAgent',''))::int AS clients,
+        min(o."occurredAt") AS first,max(o."occurredAt") AS last,
+        ${counts} ${scope} GROUP BY 1 ORDER BY impacts DESC,requests DESC, max(o."occurredAt") DESC,1
+        LIMIT ${take} OFFSET ${skip}`;
+    const items=await Promise.all(rows.map(async ({total:_,...row})=>({
+      ...row,...(row.sourceIp?await ipProfile(row.sourceIp):{}),
+    })));
+    return NextResponse.json({items,total:rows[0]?.total??0,page});
+  }
   const groups = await prisma.$queryRaw<(Group & {total:number})[]>`
     SELECT o."assetId", a."host", o."ruleCode", o."observedPort", o."sourceKey",
            date_bin('5 min', o."occurredAt", TIMESTAMP '2000-01-01') AS bucket,
-           count(*) OVER()::int AS total, count(*)::int AS requests, count(DISTINCT o."normalizedPath")::int AS paths,
-           count(*) FILTER (WHERE o."outcome" = 'attempt')::int AS attempts,
-           count(*) FILTER (WHERE o."outcome" = 'blocked')::int AS blocked,
-           count(*) FILTER (WHERE o."outcome" = 'impact')::int AS impacts
-    FROM "AttackObservation" o JOIN "Asset" a ON a."id" = o."assetId"
-    WHERE a."inventoryExcluded" = FALSE AND o."occurredAt" >= ${start} AND o."occurredAt" < ${end}
-      ${host ? Prisma.sql`AND a."host" = ${host}` : Prisma.empty}
-    GROUP BY 1, 2, 3, 4, 5, 6
-    ORDER BY bucket DESC, o."assetId", o."ruleCode", o."observedPort", o."sourceKey"
+           o."sourceIp",string_agg(DISTINCT o."sourceBasis",',') AS "sourceBasis",
+           bool_and(o.reason='image_url_denied') AS "imageDenied",
+           ${counts} ${scope}
+    GROUP BY 1, 2, 3, 4, 5, 6, 7
+    ORDER BY bucket DESC, o."assetId", o."ruleCode", o."observedPort", o."sourceKey", o."sourceIp"
     LIMIT ${take} OFFSET ${skip}`;
   const total = groups[0]?.total ?? 0;
-  return NextResponse.json({ items: groups.map(({total: _, ...group}) => group), page, total, hasNextPage: skip + take < total });
+  const items=await Promise.all(groups.map(async ({total:_,...group})=>({
+    ...group,...(group.sourceIp?await ipProfile(group.sourceIp):{}),
+  })));
+  return NextResponse.json({items, page, total, hasNextPage: skip + take < total});
 }

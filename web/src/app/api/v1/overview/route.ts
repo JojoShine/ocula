@@ -224,6 +224,7 @@ export async function GET(req: Request) {
       },
     }),
     prisma.riskRule.findMany({
+      where: {category:{not:"external_retired"}},
       select: {
         mode: true,
         localOverrideJson: true,
