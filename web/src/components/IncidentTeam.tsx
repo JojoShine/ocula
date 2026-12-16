@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Inbox, Mail, MailOpen } from "lucide-react";
 import { actions, roles, roleLabel } from "@/lib/incident-workflow";
 import { apiFetch, formatDateTime } from "@/lib/ui-types";
 import { Input } from "./ui/Input";
@@ -101,8 +101,23 @@ export function IncidentInbox({onOpen}:{onOpen:(id:string)=>void}) {
   return <section className={panel+" divide-y divide-slate-200 text-sm dark:divide-slate-800"}>
     {error && <p className="p-4 text-rose-500" role="alert">{error}</p>}
     {data && <>
-      <h2 className="p-4 font-semibold">{data.total?data.unread+" 条未读通知":"暂无通知"}</h2>
-      {data.rows.map(r=><button key={r.id} className="flex w-full items-center gap-3 p-4 text-left hover:bg-slate-400/10" onClick={async()=>{
+      <div className="relative isolate flex flex-wrap items-center gap-x-5 gap-y-3 overflow-hidden bg-[radial-gradient(ellipse_at_top_right,rgba(14,165,233,0.09),transparent_65%)] px-5 py-6 sm:px-7">
+        <div className="flex-1">
+          <h2 className="flex items-center gap-2 text-xs font-medium text-cyan-700 dark:text-cyan-400">
+            <Inbox size={16}/>事件通知
+          </h2>
+          <p className="mt-2 text-2xl font-semibold tracking-tight">
+            {data.total ? data.unread ? `${data.unread} 条未读通知` : "通知已全部读完" : "暂无通知"}
+          </p>
+          <p className={muted+" mt-2"}>{data.total ? `共 ${data.total} 条 · 已读 ${data.total-data.unread} 条` : "事件分派、协作进展和恢复提醒会显示在这里。"}</p>
+        </div>
+        <div aria-hidden="true" className="relative mr-10 hidden size-16 shrink-0 items-center justify-center rounded-full border border-cyan-500/40 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 sm:flex">
+          {[112,166,228,300].map(size=><span key={size} style={{width:size,height:size}}
+            className="absolute rounded-full border border-cyan-500/20"/>)}
+          {data.unread ? <Mail size={26}/> : <MailOpen size={26}/>}
+        </div>
+      </div>
+      {data.rows.map(r=><button key={r.id} className={"flex w-full items-center gap-3 p-4 text-left transition-colors hover:bg-slate-400/10 sm:px-7 "+(r.read?"text-slate-600 dark:text-slate-400":"bg-cyan-500/5 font-medium")} onClick={async()=>{
         try {
           if (!r.read) await apiFetch(url,{method:"POST",body:JSON.stringify({id:r.id})});
           onOpen(r.incidentId);

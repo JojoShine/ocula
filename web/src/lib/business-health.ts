@@ -73,3 +73,15 @@ export function businessHealth(systems:Business[], resources:Resource[], endpoin
 }
 
 export type BusinessHealth = { at:number; systems:ReturnType<typeof businessHealth> };
+
+export function summarizeTraffic(systems: BusinessHealth["systems"]) {
+  const counts = { requests: 0, known: 0, failures: 0 };
+  let apis = 0;
+  for (const row of systems) {
+    apis += row.apis;
+    counts.requests += row.current.requests;
+    counts.known += row.current.known;
+    counts.failures += row.current.failures;
+  }
+  return { ...counts, apis, rate: errorRate(counts) };
+}

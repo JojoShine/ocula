@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Business, Resource } from "../business";
-import { businessHealth, type VisitBucket } from "../business-health";
+import { businessHealth, summarizeTraffic, type VisitBucket } from "../business-health";
 
 const system: Business = {
   id:"orders", name:"订单", importance:"一般", environment:"生产", owner:"", unit:"", accessUrl:null,
@@ -85,4 +85,15 @@ it("reports missing monitor coverage alongside traffic and keeps resource issues
   expect(missing.state).toBe("数据不足");
   const [failure] = businessHealth([{...system,state:"资源异常",alerts:1}],[],endpoints,[bucket("a",0,100,25)]);
   expect(failure).toMatchObject({state:"5xx 异常",resourceState:"资源异常",alerts:1});
+});
+
+it("weights the workbench 5xx rate by known responses across all businesses", () => {
+  const rows = businessHealth([system, {...system, id: "billing", apis: 1}], [],
+    new Map([...endpoints, ["c", {...endpoints.get("a")!, businessId: "billing"}]]),
+    [bucket("a", 0, 100, 10), {...bucket("c", 0, 900, 0), requests: 1000}, bucket("a", 1, 500, 200)]);
+  expect(summarizeTraffic(rows)).toMatchObject({requests: 1100, apis: 3, rate: 1});
+  expect(summarizeTraffic([]).rate).toBeNull();
+  expect(summarizeTraffic(businessHealth([system], [], endpoints, [
+    {...bucket("a", 0, 0, 0), requests: 8},
+  ])).rate).toBeNull();
 });

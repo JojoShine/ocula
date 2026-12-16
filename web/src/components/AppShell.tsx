@@ -1,8 +1,10 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import {
   Activity, Inbox, Users, SlidersHorizontal,
+  LayoutDashboard, Bell, PanelsTopLeft, Shield, Server, Settings,
+  BookOpen, ChevronRight, Menu, Search, X,
   ListTree,
   BellRing,
   Boxes,
@@ -22,13 +24,24 @@ import {
   Sun,
   User,
 } from "lucide-react";
+import { Input } from "@/components/ui/Input";
 import { OculaLogo } from "@/components/ui/OculaLogo";
 import { roleLabel } from "@/lib/incident-workflow";
 import type { NavTabId, ThemeMode } from "@/lib/ui-types";
 
 export const THEME_STORAGE_KEY = "ocula-theme";
 
+const NAV_GROUPS = [
+  { label: "工作台", icon: LayoutDashboard },
+  { label: "事件与告警", icon: Bell },
+  { label: "业务与资产", icon: PanelsTopLeft },
+  { label: "风险分析", icon: Shield },
+  { label: "基础设施", icon: Server },
+  { label: "系统管理", icon: Settings },
+] as const;
+
 interface NavItemConfig {
+  group: (typeof NAV_GROUPS)[number]["label"];
   id: NavTabId;
   label: string;
   subtitle: string;
@@ -38,103 +51,137 @@ interface NavItemConfig {
 const NAV_ITEMS: NavItemConfig[] = [
   {
     id: "health",
+    group: "工作台",
     label: "业务总览",
     subtitle: "按业务查看请求、错误率、可用性和待处置风险",
     icon: HeartPulse,
   },
   {
-    id: "incidents",
-    label: "事件中心",
-    subtitle: "按业务关联 API、主机和服务异常，查看影响与事件时间线",
-    icon: ListTree,
-  },
-  {id:"inbox",label:"我的通知",subtitle:"分派、协作、超时提醒与恢复验证",icon:Inbox},
-  {
     id: "overview",
+    group: "工作台",
     label: "态势总览",
     subtitle: "全局风险指标、P0 优先事实与敏感数据暴露趋势",
     icon: Activity,
   },
   {
+    id: "inbox",
+    group: "工作台",
+    label: "我的通知",
+    subtitle: "分派、协作、超时提醒与恢复验证",
+    icon: Inbox,
+  },
+  {
+    id: "incidents",
+    group: "事件与告警",
+    label: "事件中心",
+    subtitle: "按业务关联 API、主机和服务异常，查看影响与事件时间线",
+    icon: ListTree,
+  },
+  {
     id: "alerts",
+    group: "事件与告警",
     label: "告警中心",
     subtitle: "主机、服务、SNMP 与 API 风险的统一跟踪和处置",
     icon: BellRing,
   },
   {
+    id: "attack-events",
+    group: "事件与告警",
+    label: "攻击事件",
+    subtitle: "查看攻击尝试、拦截与已证实影响",
+    icon: ShieldCheck,
+  },
+  {
     id: "businesses",
+    group: "业务与资产",
     label: "业务系统",
     subtitle: "管理业务归属、API 匹配规则、主机和服务依赖",
     icon: Boxes,
   },
   {
     id: "topology",
+    group: "业务与资产",
     label: "业务拓扑",
     subtitle: "查看 API 归属、业务系统和共享资源的关系",
     icon: Workflow,
   },
   {
-    id: "graph",
-    label: "知识图谱",
-    subtitle: "五层 API 资产—敏感字段—风险事实—规则交互溯源图谱",
-    icon: Network,
-  },
-  {
     id: "assets",
+    group: "业务与资产",
     label: "资产台账",
     subtitle: "API 服务资产归属、影子接口治理与鉴权暴露面盘点",
     icon: Layers,
   },
   {
+    id: "graph",
+    group: "业务与资产",
+    label: "知识图谱",
+    subtitle: "五层 API 资产—敏感字段—风险事实—规则交互溯源图谱",
+    icon: Network,
+  },
+  {
     id: "facts",
+    group: "风险分析",
     label: "风险事实",
     subtitle: "已验证的风险事实工单、脱敏证据回溯与处置流转",
     icon: ShieldAlert,
   },
   {
     id: "behavior",
+    group: "风险分析",
     label: "API 行为异常分析",
     subtitle: "接口访问基线、来源分布与高敏数据读取趋势",
     icon: ChartNoAxesCombined,
   },
-  {id:"agents",label:"Agent 管理",subtitle:"节点状态、采集健康、安装包与版本升级",icon:Radio},
+  {
+    id: "scans",
+    group: "风险分析",
+    label: "主动自查",
+    subtitle: "白名单资产受控主动自查、每周定时体检与整改清单导出",
+    icon: ScanSearch,
+  },
   {
     id: "devices",
+    group: "基础设施",
     label: "设备管理",
     subtitle: "查看主机运行指标，管理 SSH 设备与探针",
     icon: ServerCog,
   },
   {
     id: "monitors",
+    group: "基础设施",
     label: "服务与 SNMP",
     subtitle: "服务可用性、响应耗时和网络设备只读监控",
     icon: HeartPulse,
   },
   {
     id: "network",
+    group: "基础设施",
     label: "网络流量分析",
     subtitle: "对照整机收发带宽、API 请求与 HTTP 错误",
     icon: ChartSpline,
   },
   {
-    id: "attack-events",
-    label: "攻击事件",
-    subtitle: "查看攻击尝试、拦截与已证实影响",
-    icon: ShieldCheck,
-  },
-  {
-    id: "scans",
-    label: "主动自查",
-    subtitle: "白名单资产受控主动自查、每周定时体检与整改清单导出",
-    icon: ScanSearch,
+    id: "agents",
+    group: "系统管理",
+    label: "Agent 管理",
+    subtitle: "节点状态、采集健康、安装包与版本升级",
+    icon: Radio,
   },
   {
     id: "collectors",
+    group: "系统管理",
     label: "采集与规则",
     subtitle: "日志源、HAR 离线导入、检测规则与白名单管理",
     icon: SlidersHorizontal,
   },
-  {id:"members",label:"协作成员",subtitle:"管理事件处置角色和可访问的业务",icon:Users},
+  {
+    id: "members",
+    group: "系统管理",
+    label: "协作成员",
+    subtitle: "管理事件处置角色和可访问的业务",
+    icon: Users,
+  },
 ];
 
 export interface AppShellProps {
@@ -145,6 +192,117 @@ export interface AppShellProps {
   onLogout: () => void | Promise<void>;
   badges?: Partial<Record<NavTabId, number>>;
   children: React.ReactNode;
+}
+
+function NavBadge({ count, label }: { count?: number; label: string }) {
+  if (!count || count < 1) return null;
+  return (
+    <span title={`${label} ${count}`} className="ml-auto shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold tabular-nums text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+      {count > 99 ? "99+" : count}
+    </span>
+  );
+}
+
+type NavigationProps = Pick<AppShellProps, "onTabChange" | "badges" | "role"> & {
+  current: NavItemConfig;
+};
+
+function Navigation({ current, onTabChange, badges, role }: NavigationProps) {
+  const id = useId();
+  const openSection = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState<NavItemConfig["group"] | null>(current.group);
+  const [query, setQuery] = useState("");
+  const keyword = query.replace(/\s+/g, "").toLowerCase();
+  const items = role ? NAV_ITEMS.filter(item => item.id === "incidents" || item.id === "inbox") : NAV_ITEMS;
+  const contains = (text: string) => text.replace(/\s+/g, "").toLowerCase().includes(keyword);
+  const named = items.filter(item => contains(item.label) || contains(item.group));
+  const matches = named.length ? named : items.filter(item => contains(item.subtitle));
+
+  useEffect(() => {
+    if (!keyword) openSection.current?.scrollIntoView({ block: "nearest" });
+  }, [expanded, keyword]);
+
+  function select(item: NavItemConfig) {
+    setQuery("");
+    setExpanded(item.group);
+    onTabChange(item.id);
+  }
+
+  function link(item: NavItemConfig) {
+    const Icon = item.icon;
+    const active = item.id === current.id;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        aria-current={active ? "page" : undefined}
+        onClick={() => select(item)}
+        className={`flex min-h-10 w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition-colors focus-visible:ring-2 focus-visible:ring-cyan-500 ${
+          active
+            ? "bg-cyan-50 font-semibold text-cyan-800 dark:bg-cyan-950/70 dark:text-cyan-300"
+            : "text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+        }`}
+      >
+        <Icon className={`h-4 w-4 shrink-0 ${active ? "text-cyan-600 dark:text-cyan-400" : "text-slate-400"}`} />
+        <span>{item.label}</span>
+        <NavBadge label={item.label} count={badges?.[item.id]} />
+      </button>
+    );
+  }
+
+  return (
+    <nav className="flex min-h-0 flex-1 flex-col gap-3 px-3 py-4" aria-label="主导航">
+      {!role && (
+        <Input
+          type="search"
+          aria-label="搜索菜单"
+          placeholder="搜索菜单"
+          leftIcon={<Search size={16} />}
+          value={query}
+          onChange={event => setQuery(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === "Enter" && !event.nativeEvent.isComposing && matches.length === 1) {
+              select(matches[0]);
+            }
+          }}
+        />
+      )}
+      <div className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain">
+        {role ? items.map(link) : NAV_GROUPS.map(({ label, icon: Icon }, index) => {
+          const links = matches.filter(item => item.group === label);
+          if (!links.length) return null;
+          const open = expanded === label;
+          const panelId = `${id}-${index}`;
+          return (
+            <div key={label} ref={open ? openSection : undefined}>
+              {keyword ? (
+                <div className="px-3 pb-1 pt-3 text-xs font-semibold text-slate-500 dark:text-slate-400">{label}</div>
+              ) : (
+                <button
+                  type="button"
+                  aria-expanded={open}
+                  aria-controls={panelId}
+                  onClick={() => setExpanded(open ? null : label)}
+                  className={`flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm font-semibold transition-colors hover:bg-slate-100 dark:hover:bg-slate-800 ${
+                    current.group === label ? "text-cyan-700 dark:text-cyan-300" : "text-slate-800 dark:text-slate-200"
+                  }`}
+                >
+                  <Icon size={18} />
+                  <span className="flex-1">{label}</span>
+                  {!open && links.map(item => <NavBadge key={item.id} label={item.label} count={badges?.[item.id]} />)}
+                  <ChevronRight size={16} className={`text-slate-400 motion-safe:transition-transform ${open ? "rotate-90" : ""}`} />
+                </button>
+              )}
+              <div id={panelId} hidden={!keyword && !open} className="ml-5 space-y-0.5 border-l border-slate-200 pl-2 dark:border-slate-700">
+                {links.map(link)}
+              </div>
+            </div>
+          );
+        })}
+        {!matches.length && <p role="status" className="p-3 text-sm text-slate-500 dark:text-slate-400">未找到匹配的菜单</p>}
+      </div>
+    </nav>
+  );
 }
 
 export function AppShell({
@@ -195,16 +353,31 @@ export function AppShell({
     }
   };
 
-  const items=role?NAV_ITEMS.filter(i=>i.id==="incidents" || i.id==="inbox"):NAV_ITEMS;
+  const drawer = useRef<HTMLDialogElement>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const desktop = window.matchMedia("(min-width: 1024px)");
+    const closeOnDesktop = () => { if (desktop.matches) drawer.current?.close(); };
+    desktop.addEventListener("change", closeOnDesktop);
+    return () => desktop.removeEventListener("change", closeOnDesktop);
+  }, [menuOpen]);
+
+  const selectTab = (tab: NavTabId) => {
+    drawer.current?.close();
+    onTabChange(tab);
+  };
+
   const currentNav =
     NAV_ITEMS.find((item) => item.id === activeTab) ?? NAV_ITEMS[0];
   const isWorkbenchTab =
     activeTab === "graph" || activeTab === "assets" || activeTab === "facts";
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-slate-50 text-slate-900 transition-colors duration-150 dark:bg-slate-950 dark:text-slate-100">
+    <div className="flex h-dvh w-full overflow-hidden bg-slate-50 text-slate-900 transition-colors duration-150 dark:bg-slate-950 dark:text-slate-100">
       {/* Desktop Sidebar */}
-      <aside className="hidden h-screen w-64 shrink-0 flex-col border-r border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 lg:flex">
+      <aside className="hidden h-dvh w-64 shrink-0 flex-col border-r border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 lg:flex">
         {/* Brand Header */}
         <div className="flex h-16 shrink-0 items-center justify-between gap-2 border-b border-slate-200 px-4 dark:border-slate-800">
           <OculaLogo size={38} showWordmark subtitle="API 风险事实知识图谱" className="min-w-0" />
@@ -213,51 +386,7 @@ export function AppShell({
           </span>
         </div>
 
-        {/* Navigation Links */}
-        <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3 py-4" aria-label="主导航">
-          <div className="px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-            安全控制台
-          </div>
-          {items.map((item) => {
-            const Icon = item.icon;
-            const isActive = item.id === activeTab;
-            const badgeCount = badges?.[item.id];
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onTabChange(item.id)}
-                className={`group flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-colors ${
-                  isActive
-                    ? "border border-cyan-300 border-l-2 border-l-cyan-500 bg-cyan-50 text-cyan-800 dark:border-cyan-800/80 dark:border-l-cyan-500 dark:bg-cyan-950/60 dark:text-cyan-300"
-                    : "border border-transparent text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/80 dark:hover:text-slate-100"
-                }`}
-              >
-                <span className="flex items-center gap-3">
-                  <Icon
-                    className={`h-4 w-4 shrink-0 ${
-                      isActive
-                        ? "text-cyan-600 dark:text-cyan-400"
-                        : "text-slate-400 group-hover:text-slate-600 dark:text-slate-500 dark:group-hover:text-slate-300"
-                    }`}
-                  />
-                  <span>{item.label}</span>
-                </span>
-                {typeof badgeCount === "number" && badgeCount > 0 && (
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${
-                      isActive
-                        ? "bg-cyan-600 text-white dark:bg-cyan-600 dark:text-white"
-                        : "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300"
-                    }`}
-                  >
-                    {badgeCount > 99 ? "99+" : badgeCount}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
+        <Navigation key={activeTab} current={currentNav} role={role} badges={badges} onTabChange={selectTab} />
 
         {/* Bottom Admin & Theme Controls */}
         <div className="shrink-0 border-t border-slate-200 p-3 dark:border-slate-800">
@@ -301,17 +430,48 @@ export function AppShell({
         </div>
       </aside>
 
+      <dialog
+        ref={drawer}
+        aria-label="导航菜单"
+        onClose={() => setMenuOpen(false)}
+        onClick={event => { if (event.target === event.currentTarget) drawer.current?.close(); }}
+        className="m-0 h-dvh max-h-none w-80 max-w-[90vw] bg-white p-0 text-slate-900 shadow-xl backdrop:bg-slate-950/60 dark:bg-slate-900 dark:text-slate-100"
+      >
+        <div className="flex h-full flex-col">
+          <div className="flex h-16 shrink-0 items-center justify-between border-b border-slate-200 px-4 dark:border-slate-800">
+            <OculaLogo size={32} showWordmark />
+            <button type="button" aria-label="关闭菜单" onClick={() => drawer.current?.close()} className="rounded-lg p-2 hover:bg-slate-100 dark:hover:bg-slate-800">
+              <X size={20} />
+            </button>
+          </div>
+          {menuOpen && <Navigation key={activeTab} current={currentNav} role={role} badges={badges} onTabChange={selectTab} />}
+        </div>
+      </dialog>
+
       {/* Main Content Area */}
-      <div className="flex h-screen min-w-0 flex-1 flex-col overflow-hidden">
+      <div className="flex h-dvh min-w-0 flex-1 flex-col overflow-hidden">
         {/* Top Bar */}
         <header className="relative z-20 h-16 shrink-0 border-b border-slate-200 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-slate-900/95">
           <div className="flex h-full w-full items-center justify-between gap-4 px-5">
             <div className="flex min-w-0 items-center gap-3">
-              <div className="flex shrink-0 items-center lg:hidden">
-                <OculaLogo size={32} />
-              </div>
+              <button
+                type="button"
+                aria-label="打开菜单"
+                aria-haspopup="dialog"
+                aria-expanded={menuOpen}
+                onClick={() => { setMenuOpen(true); drawer.current?.showModal(); }}
+                className="relative -ml-2 shrink-0 rounded-lg p-2 hover:bg-slate-100 lg:hidden dark:hover:bg-slate-800"
+              >
+                <Menu size={20} />
+                {!!badges?.inbox && <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-cyan-500" />}
+              </button>
               <div className="min-w-0">
                 <h1 className="truncate text-base font-semibold text-slate-900 dark:text-slate-100">
+                  {!role && (
+                    <span className="mr-2 hidden items-center gap-2 text-sm font-normal text-slate-500 sm:inline-flex dark:text-slate-400">
+                      {currentNav.group}<ChevronRight size={14} />
+                    </span>
+                  )}
                   {currentNav.label}
                 </h1>
                 <p className="hidden truncate text-xs text-slate-500 sm:block dark:text-slate-400">
@@ -321,9 +481,21 @@ export function AppShell({
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
+              <a
+                href="https://github.com/JojoShine/ocula/blob/main/docs/User-Guide.md"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="操作指南（新窗口打开）"
+                title="操作指南"
+                className="inline-flex items-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                <BookOpen className="size-4" aria-hidden="true" />
+                <span className="hidden sm:inline">操作指南</span>
+              </a>
               <button
                 type="button"
                 onClick={toggleTheme}
+                aria-label={theme === "dark" ? "切换至亮色模式" : "切换至深色模式"}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
               >
                 {theme === "dark" ? (
@@ -350,32 +522,6 @@ export function AppShell({
             </div>
           </div>
         </header>
-
-        {/* Mobile Nav Strip */}
-        <nav
-          className="flex shrink-0 gap-1 overflow-x-auto border-b border-slate-200 bg-white px-3 py-2 lg:hidden dark:border-slate-800 dark:bg-slate-900"
-          aria-label="移动端主导航"
-        >
-          {items.map((item) => {
-            const Icon = item.icon;
-            const isActive = item.id === activeTab;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onTabChange(item.id)}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                  isActive
-                    ? "bg-cyan-600 text-white hover:bg-cyan-500 dark:bg-cyan-600 dark:text-white dark:hover:bg-cyan-500"
-                    : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                <span>{item.label}{item.id==="inbox" && !!badges?.inbox && " · "+badges.inbox}</span>
-              </button>
-            );
-          })}
-        </nav>
 
         {/* Page Body */}
         <main

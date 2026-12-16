@@ -273,7 +273,7 @@ export default function HomePage() {
       onLogout={handleLogout}
       badges={badges}
     >
-      {activeTab === "health" && <BusinessHealthTab onIncidents={scope=>{
+      {activeTab === "health" && <BusinessHealthTab onNavigateTab={handleSidebarTabChange} onIncidents={scope=>{
         setIncidentScope(scope);
         setActiveTab("incidents");
       }} onOpen={id=>{

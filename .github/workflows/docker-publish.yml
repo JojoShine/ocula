@@ -75,3 +75,26 @@ jobs:
           labels: ${{ steps.standalone.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max,scope=standalone
+
+      - name: Extract tags for the /ocula Web image
+        id: subpath
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          flavor: latest=false
+          tags: |
+            type=raw,value=subpath-ocula,enable={{is_default_branch}}
+            type=sha,prefix=subpath-ocula-sha-
+            type=semver,pattern={{version}},prefix=subpath-ocula-
+
+      - name: Build and push the /ocula Web image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: production
+          platforms: linux/amd64
+          build-args: NEXT_PUBLIC_OCULA_BASE_PATH=/ocula
+          push: true
+          tags: ${{ steps.subpath.outputs.tags }}
+          labels: ${{ steps.subpath.outputs.labels }}
+          cache-from: type=gha

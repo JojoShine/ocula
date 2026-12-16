@@ -9,9 +9,21 @@
 }
 
 .dark {
-  --scrollbar-thumb: rgba(148, 163, 184, 0.24);
-  --scrollbar-thumb-hover: rgba(148, 163, 184, 0.48);
-  --scrollbar-thumb-active: rgba(148, 163, 184, 0.62);
+  color-scheme: dark;
+  --slate-50: 250 250 250;
+  --slate-100: 237 237 237;
+  --slate-200: 221 221 221;
+  --slate-300: 196 196 196;
+  --slate-400: 161 161 161;
+  --slate-500: 136 136 136;
+  --slate-600: 92 92 92;
+  --slate-700: 53 53 53;
+  --slate-800: 38 38 38;
+  --slate-900: 10 10 10;
+  --slate-950: 0 0 0;
+  --scrollbar-thumb: rgba(161, 161, 161, 0.24);
+  --scrollbar-thumb-hover: rgba(161, 161, 161, 0.48);
+  --scrollbar-thumb-active: rgba(161, 161, 161, 0.62);
 }
 
 /* WebKit (Chrome / Safari / Edge) */
@@ -62,4 +74,19 @@
 @container topology (max-width: 720px) {
   .topology-graph, .topology-selection { display: none; }
   .topology-list { display: block; }
+}
+
+.workbench-signal {
+  mask-image: linear-gradient(to right, transparent, black 28%);
+}
+@media (max-width: 639px) {
+  .workbench-signal { mask-image: linear-gradient(to bottom, black 80%, transparent); }
+}
+.workbench-pulse { stroke-dashoffset: -22; }
+@media (prefers-reduced-motion: no-preference) {
+  .workbench-pulse { animation: signal-flow 5s linear infinite; }
+}
+@keyframes signal-flow {
+  from { stroke-dashoffset: 0; }
+  to { stroke-dashoffset: -100; }
 }

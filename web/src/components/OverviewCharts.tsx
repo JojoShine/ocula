@@ -11,7 +11,7 @@ interface OverviewChartsProps {
   data: OverviewResponse;
 }
 
-const SEV_CONFIG = [
+export const SEV_CONFIG = [
   { key: "critical", label: "严重", stroke: "#f43f5e", dot: "bg-rose-500" },
   { key: "high", label: "高危", stroke: "#f97316", dot: "bg-orange-500" },
   { key: "medium", label: "中危", stroke: "#f59e0b", dot: "bg-amber-500" },
@@ -52,25 +52,7 @@ export function OverviewCharts({ data }: OverviewChartsProps) {
     return { ...cfg, count, pct: Math.round(ratio * 100), segLen, offset };
   });
 
-  // 2. 7-day trend SVG coordinates (viewBox 320x140)
-  const trend = recentTrend.slice(-7);
-  const maxEv = Math.max(1, ...trend.map((d) => d.evidences));
-  const maxFacts = Math.max(1, ...trend.map((d) => d.newFacts));
-  const padX = 24;
-  const chartTop = 18;
-  const chartBottom = 114;
-  const chartH = chartBottom - chartTop;
-  const slotW = trend.length > 0 ? (320 - padX * 2) / trend.length : 0;
-
-  const trendPoints = trend.map((pt, idx) => {
-    const cx = padX + slotW * idx + slotW / 2;
-    const barH = Math.max(pt.evidences > 0 ? 4 : 0, (pt.evidences / maxEv) * (chartH * 0.78));
-    const lineY = chartBottom - (pt.newFacts / maxFacts) * (chartH * 0.9);
-    return { ...pt, cx, barH, barY: chartBottom - barH, lineY, label: pt.date.slice(5) };
-  });
-  const polylinePts = trendPoints.map((p) => `${p.cx.toFixed(1)},${p.lineY.toFixed(1)}`).join(" ");
-
-  // 3. Auth breakdown & closure rate
+  // Auth breakdown & closure rate
   const authTotal = authBreakdown.reduce((s, a) => s + a.count, 0);
   const authNoneCount = authBreakdown.find((a) => a.authType === "none")?.count ?? 0;
   const authNonePct = authTotal > 0 ? Math.round((authNoneCount / authTotal) * 100) : 0;
@@ -150,93 +132,9 @@ export function OverviewCharts({ data }: OverviewChartsProps) {
         </div>
       </div>
 
-      {/* Card 2: 7-Day Trend Bar + Line */}
-      <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <div className="mb-2 flex items-center justify-between">
-          <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            近 7 日新发现趋势
-          </span>
-          <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
-            <span className="inline-flex items-center gap-1">
-              <span className="h-2 w-2 rounded-sm bg-slate-300 dark:bg-slate-700" />
-              证据数
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="h-2 w-2 rounded-full bg-cyan-500" />
-              新增事实
-            </span>
-          </div>
-        </div>
-        {trendPoints.length === 0 ? (
-          <div className="flex h-32 items-center justify-center text-xs text-slate-400 dark:text-slate-500">
-            暂无近 7 日趋势数据
-          </div>
-        ) : (
-          <svg viewBox="0 0 320 140" className="h-32 w-full">
-            {[0, 0.5, 1].map((t) => {
-              const y = chartTop + chartH * t;
-              return (
-                <line
-                  key={t}
-                  x1={12}
-                  x2={308}
-                  y1={y}
-                  y2={y}
-                  strokeDasharray="2 3"
-                  className="stroke-slate-200 dark:stroke-slate-800"
-                  strokeWidth={1}
-                />
-              );
-            })}
-            {trendPoints.map((p) => (
-              <g key={p.date}>
-                <rect
-                  x={p.cx - 9}
-                  y={p.barY}
-                  width={18}
-                  height={p.barH}
-                  rx={3}
-                  className="fill-slate-200 dark:fill-slate-700/80"
-                >
-                  <title>{`${p.date} 证据 ${p.evidences} / 新增事实 ${p.newFacts}`}</title>
-                </rect>
-                <text
-                  x={p.cx}
-                  y={132}
-                  textAnchor="middle"
-                  className="fill-slate-500 text-[10px] dark:fill-slate-400"
-                >
-                  {p.label}
-                </text>
-              </g>
-            ))}
-            {trendPoints.length > 1 && (
-              <polyline
-                fill="none"
-                stroke="#06b6d4"
-                strokeWidth={2}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                points={polylinePts}
-              />
-            )}
-            {trendPoints.map((p) => (
-              <circle
-                key={`dot-${p.date}`}
-                cx={p.cx}
-                cy={p.lineY}
-                r={3.2}
-                className="fill-cyan-500 stroke-white dark:fill-cyan-400 dark:stroke-slate-900"
-                strokeWidth={1.5}
-              >
-                <title>{`${p.date} 新增事实 ${p.newFacts} · 证据 ${p.evidences}`}</title>
-              </circle>
-            ))}
-          </svg>
-        )}
-      </div>
+      <RiskTrend recentTrend={recentTrend} />
 
-      {/* Card 3: Auth Coverage & Closure Rate */}
+      {/* Auth Coverage & Closure Rate */}
       <div className="flex flex-col justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         {/* Upper: Auth Coverage */}
         <div>
@@ -323,6 +221,113 @@ export function OverviewCharts({ data }: OverviewChartsProps) {
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+export function RiskTrend({ recentTrend }: Pick<OverviewResponse, "recentTrend">) {
+  // 7-day trend SVG coordinates (viewBox 320x140)
+  const trend = recentTrend.slice(-7);
+  const maxEv = Math.max(1, ...trend.map((d) => d.evidences));
+  const maxFacts = Math.max(1, ...trend.map((d) => d.newFacts));
+  const padX = 24;
+  const chartTop = 18;
+  const chartBottom = 114;
+  const chartH = chartBottom - chartTop;
+  const slotW = trend.length > 0 ? (320 - padX * 2) / trend.length : 0;
+
+  const trendPoints = trend.map((pt, idx) => {
+    const cx = padX + slotW * idx + slotW / 2;
+    const barH = Math.max(pt.evidences > 0 ? 4 : 0, (pt.evidences / maxEv) * (chartH * 0.78));
+    const lineY = chartBottom - (pt.newFacts / maxFacts) * (chartH * 0.9);
+    return { ...pt, cx, barH, barY: chartBottom - barH, lineY, label: pt.date.slice(5) };
+  });
+  const polylinePts = trendPoints.map((p) => `${p.cx.toFixed(1)},${p.lineY.toFixed(1)}`).join(" ");
+
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+          近 7 日新发现趋势
+        </span>
+        <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+          <span className="inline-flex items-center gap-1">
+            <span className="h-2 w-2 rounded-sm bg-slate-300 dark:bg-slate-700" />
+            证据数
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="h-2 w-2 rounded-full bg-cyan-500" />
+            新增事实
+          </span>
+        </div>
+      </div>
+      {trendPoints.length === 0 ? (
+        <div className="flex h-32 items-center justify-center text-xs text-slate-400 dark:text-slate-500">
+          暂无近 7 日趋势数据
+        </div>
+      ) : (
+        <svg viewBox="0 0 320 140" className="h-32 w-full" aria-label="近 7 日新增事实与证据数">
+          {[0, 0.5, 1].map((t) => {
+            const y = chartTop + chartH * t;
+            return (
+              <line
+                key={t}
+                x1={12}
+                x2={308}
+                y1={y}
+                y2={y}
+                strokeDasharray="2 3"
+                className="stroke-slate-200 dark:stroke-slate-800"
+                strokeWidth={1}
+              />
+            );
+          })}
+          {trendPoints.map((p) => (
+            <g key={p.date}>
+              <rect
+                x={p.cx - 9}
+                y={p.barY}
+                width={18}
+                height={p.barH}
+                rx={3}
+                className="fill-slate-200 dark:fill-slate-700/80"
+              >
+                <title>{`${p.date} 证据 ${p.evidences} / 新增事实 ${p.newFacts}`}</title>
+              </rect>
+              <text
+                x={p.cx}
+                y={132}
+                textAnchor="middle"
+                className="fill-slate-500 text-[10px] dark:fill-slate-400"
+              >
+                {p.label}
+              </text>
+            </g>
+          ))}
+          {trendPoints.length > 1 && (
+            <polyline
+              fill="none"
+              stroke="#06b6d4"
+              strokeWidth={2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              points={polylinePts}
+            />
+          )}
+          {trendPoints.map((p) => (
+            <circle
+              key={`dot-${p.date}`}
+              cx={p.cx}
+              cy={p.lineY}
+              r={3.2}
+              className="fill-cyan-500 stroke-white dark:fill-cyan-400 dark:stroke-slate-900"
+              strokeWidth={1.5}
+            >
+              <title>{`${p.date} 新增事实 ${p.newFacts} · 证据 ${p.evidences}`}</title>
+            </circle>
+          ))}
+        </svg>
+      )}
     </div>
   );
 }

@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ArrowRight, Boxes, ChartNoAxesColumn, CheckCircle2, ChevronDown, CircleHelp, RefreshCw, TriangleAlert } from "lucide-react";
-import { thresholds, windowCount, windowMs, type BusinessHealth, type HealthState } from "@/lib/business-health";
-import { apiFetch } from "@/lib/ui-types";
+import { Activity, ArrowUpRight, HeartPulse, Radio, Workflow, ArrowRight, Boxes, ChartNoAxesColumn, CheckCircle2, ChevronDown, CircleHelp, RefreshCw, TriangleAlert } from "lucide-react";
+import { summarizeTraffic, thresholds, windowCount, windowMs, type BusinessHealth, type HealthState } from "@/lib/business-health";
+import { WorkbenchSignal } from "./WorkbenchSignal";
+import { apiFetch, type NavTabId } from "@/lib/ui-types";
 import { Input } from "./ui/Input";
 import { Pagination } from "./ui/Pagination";
 
@@ -60,7 +61,56 @@ function Details({row,onOpen,onIncidents}:Actions & {row:Row}) {
   </div>;
 }
 
-export function BusinessHealthTab({onOpen,onIncidents}:Actions) {
+function HealthSummary({systems, onOpen}: {systems: Row[]; onOpen: Actions["onOpen"]}) {
+  const traffic = summarizeTraffic(systems);
+  const urgent = systems.filter(s=>group(s)==="需处理").length;
+  const missing = systems.filter(s=>s.state==="数据不足").length;
+  const headline = !systems.length ? "接入第一个业务系统" : urgent ? `${urgent} 个业务需要处理`
+    : missing ? `${missing} 个业务数据不足` : "全部业务监控正常";
+  const metrics = [
+    {label: `${minutes} 分钟请求`, value: traffic.requests ? count(traffic.requests) : "—"},
+    {label: "5xx 占比", value: percent(traffic.rate)},
+    {label: "已关联 API", value: count(traffic.apis)},
+  ];
+  return (
+    <div className="relative isolate overflow-hidden">
+      <div className="absolute inset-0 -z-10 bg-[radial-gradient(ellipse_at_top_right,rgba(14,165,233,0.09),transparent_65%)]"/>
+      <WorkbenchSignal/>
+      <div className="relative px-5 pb-6 sm:w-3/5 sm:p-7 xl:p-8">
+        <div className="flex items-center gap-2 text-xs font-medium text-cyan-700 dark:text-cyan-400">
+          <Activity size={16}/>业务运行概览
+        </div>
+        <h2 className="mt-3 text-2xl font-semibold tracking-tight sm:text-3xl">
+          {headline}
+        </h2>
+        {systems.length ? (
+          <dl className="mt-6 flex flex-wrap gap-x-6 gap-y-3 xl:gap-x-10">
+            {metrics.map(metric=><div key={metric.label}>
+              <dt className={muted}>{metric.label}</dt>
+              <dd className="mt-1 break-all text-lg font-semibold tracking-tight xl:text-2xl">{metric.value}</dd>
+            </div>)}
+          </dl>
+        ) : <>
+          <p className="mt-2 max-w-md text-sm leading-6 text-slate-600 dark:text-slate-400">
+            关联 API 和 HTTP(S) 检查，集中查看请求量、错误率和服务可用性。
+          </p>
+          <button type="button" onClick={()=>onOpen("")}
+            className="mt-5 inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-700 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-slate-300">
+            前往业务系统<ArrowRight size={16}/>
+          </button>
+        </>}
+      </div>
+    </div>
+  );
+}
+
+const shortcuts = [
+  {id:"agents", label:"Agent 管理", description:"安装探针，发现日志源", icon:Radio},
+  {id:"monitors", label:"服务与 SNMP", description:"添加服务可用性检查", icon:HeartPulse},
+  {id:"topology", label:"业务拓扑", description:"查看业务与资源的依赖关系", icon:Workflow},
+] as const;
+
+export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab}:Actions & {onNavigateTab:(tab:NavTabId)=>void}) {
   const [data,setData] = useState<BusinessHealth>();
   const [error,setError] = useState(false);
   const [version,refresh] = useState(0);
@@ -92,26 +142,49 @@ export function BusinessHealthTab({onOpen,onIncidents}:Actions) {
   const current = Math.max(1,Math.min(page,Math.ceil(matches.length/size)));
   return <section className="min-w-0 space-y-4 text-sm tabular-nums">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 className="font-semibold">业务健康状态</h2>
-      <button className={"inline-flex items-center gap-2 hover:text-cyan-600 "+muted} onClick={()=>refresh(n=>n+1)}>
-        {data && "更新于 "+new Date(data.at).toLocaleTimeString("zh-CN")+" · 每分钟刷新"}<RefreshCw size={14}/>刷新
-      </button>
+      <h2 className="text-base font-semibold">业务健康状态</h2>
+      <div className={"flex items-center gap-3 "+muted}>
+        {data && <span>
+          <span className="hidden sm:inline">{error?"上次更新":"更新于"} </span>
+          {new Date(data.at).toLocaleTimeString("zh-CN")}
+          <span className="hidden sm:inline"> · 每分钟刷新</span>
+        </span>}
+        <button className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800" onClick={()=>refresh(n=>n+1)}>
+          <RefreshCw size={14}/>刷新
+        </button>
+      </div>
     </div>
     {error && <p role="alert" className="text-rose-600 dark:text-rose-300">业务指标读取失败，{data?"当前显示上次结果。":"请刷新重试。"}</p>}
-    {!data && !error && <p>正在读取业务指标…</p>}
-    {data && (!systems.length ? <div className={panel+" space-y-3 p-6"}>
-      <p>暂无业务系统。添加业务并关联 API 和 HTTP(S) 检查后，可在这里查看运行状态。</p>
-      <button className={link} onClick={()=>onOpen("")}>前往业务系统<ArrowRight size={15}/></button>
-    </div> : <>
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        {filters.map(({name,icon:Icon,color})=><button key={name} aria-pressed={filter===name}
-          onClick={()=>{setFilter(name);turn(1);expand("");}}
-          className={panel+" flex items-center justify-between gap-2 p-4 text-left hover:border-cyan-500 aria-pressed:border-cyan-600 dark:aria-pressed:border-cyan-500"}>
-          <span className="space-y-1"><span className={muted}>{name}</span>
-            <strong className="block text-2xl">{name==="全部业务"?systems.length:systems.filter(s=>group(s)===name).length}</strong>
-          </span><Icon className={color} size={20}/>
+    {!data && !error && <div role="status" className={panel+" flex h-56 items-center justify-center motion-safe:animate-pulse "+muted}>正在读取业务指标…</div>}
+    {data && <div className={panel+" overflow-hidden"}>
+      <HealthSummary systems={systems} onOpen={onOpen}/>
+      {!!systems.length && <div className="grid grid-cols-2 gap-px border-t border-slate-200 bg-slate-200 dark:border-slate-800 dark:bg-slate-800 md:grid-cols-4">
+        {filters.map(({name,icon:Icon,color})=>{
+          const value = name==="全部业务" ? systems.length : systems.filter(s=>group(s)===name).length;
+          return <button key={name} aria-pressed={filter===name}
+            onClick={()=>{setFilter(name);turn(1);expand("");}}
+            className="flex flex-wrap items-center gap-x-2 gap-y-1 bg-white px-4 py-4 text-left text-slate-600 transition-colors hover:bg-slate-50 aria-pressed:bg-cyan-50 aria-pressed:text-cyan-800 aria-pressed:shadow-[inset_0_-2px_#06b6d4] dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:aria-pressed:bg-cyan-950 dark:aria-pressed:text-cyan-300 xl:px-6">
+            <Icon className={color} size={17}/><span>{name}</span>
+            <strong className="ml-auto text-xl font-semibold">{count(value)}</strong>
+          </button>;
+        })}
+      </div>}
+    </div>}
+    {data && !systems.length && <section>
+      <h2 className="mb-3 mt-6 font-semibold">常用入口</h2>
+      <div className="grid gap-3 md:grid-cols-3">
+        {shortcuts.map(({id,label,description,icon:Icon})=><button key={id} onClick={()=>onNavigateTab(id)}
+          className={panel+" group p-5 text-left transition-colors hover:border-slate-400 dark:hover:border-slate-600"}>
+          <span className="flex items-center justify-between">
+            <Icon size={20} className="text-cyan-600 dark:text-cyan-400"/>
+            <ArrowUpRight size={16} className="text-slate-400 group-hover:text-cyan-500"/>
+          </span>
+          <strong className="mb-1 mt-4 block font-semibold">{label}</strong>
+          <span className={muted}>{description}</span>
         </button>)}
       </div>
+    </section>}
+    {!!systems.length && <>
       <div className={panel+" overflow-hidden"}>
         <div className="flex flex-wrap items-center justify-between gap-3 p-4">
           <div><h2 className="font-semibold">{filter}</h2>
@@ -157,6 +230,6 @@ export function BusinessHealthTab({onOpen,onIncidents}:Actions) {
         <p>仅统计已归属且进入行为分析的实时 API 请求。每 {minutes} 分钟至少 {thresholds.known} 条已知状态码、{thresholds.failures} 次 5xx，且 5xx 占比达到 {thresholds.rate}% 或较前一窗口上升至少 {thresholds.increase} 个百分点时提示异常。比较时前窗也需满足样本量。最多回看 {windowCount} 个窗口。</p>
         <p>可用率和平均检查耗时取自启用的 HTTP(S) 检查，耗时仅计成功样本。资源异常需另行确认业务影响。缺少观测时显示“—”。</p>
       </details>
-    </>)}
+    </>}
   </section>;
 }

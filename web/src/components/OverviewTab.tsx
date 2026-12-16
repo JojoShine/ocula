@@ -11,6 +11,7 @@ import {
   Radio,
   RefreshCw,
   RotateCcw,
+  Shield,
   ShieldAlert,
   TrendingUp,
 } from "lucide-react";
@@ -28,7 +29,7 @@ import {
   type OverviewResponse,
 } from "@/lib/ui-types";
 import { TermTooltip } from "@/components/ui/TermTooltip";
-import { OverviewCharts } from "@/components/OverviewCharts";
+import { OverviewCharts, RiskTrend, SEV_CONFIG } from "@/components/OverviewCharts";
 
 export interface OverviewTabProps {
   onSelectFact?: (factId: string) => void;
@@ -428,18 +429,38 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
     </section>
   ) : (
     <section aria-label="待处置风险" className="space-y-5">
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        {riskCounts.map(({ label, value, icon: Icon, tone }) => (
-          <div key={label} className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
-              {label}
-              <Icon className={`h-4 w-4 ${tone}`} aria-hidden="true" />
+      <div className="grid gap-4 xl:grid-cols-[1.25fr_1fr]">
+        <div className="flex flex-col justify-between gap-6 rounded-xl border border-slate-200 bg-white bg-[radial-gradient(ellipse_at_top_right,rgba(14,165,233,0.09),transparent_65%)] p-5 dark:border-slate-800 dark:bg-slate-900">
+          <dl className="grid grid-cols-3 gap-3">
+            {riskCounts.map(({ label, value, icon: Icon, tone }) => (
+              <div key={label}>
+                <dt className="flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300">
+                  <Icon className={`h-4 w-4 shrink-0 ${tone}`} aria-hidden="true" />
+                  {label}
+                </dt>
+                <dd className="mt-2 break-all text-2xl font-semibold tabular-nums tracking-tight sm:text-3xl">
+                  {value.toLocaleString("zh-CN")}
+                </dd>
+              </div>
+            ))}
+          </dl>
+          <div>
+            <div className="mb-2 text-xs text-slate-500 dark:text-slate-400">待处置风险分布</div>
+            <div className="flex h-2 gap-0.5 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800" aria-hidden="true">
+              {SEV_CONFIG.map(({key,dot}) => data.severityBreakdown[key] > 0 &&
+                <span key={key} className={dot} style={{flexGrow:data.severityBreakdown[key]}}/>)}
             </div>
-            <div className="mt-2 text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
-              {value}
+            <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2 text-xs text-slate-600 dark:text-slate-300">
+              {SEV_CONFIG.map(({key,label,dot}) => (
+                <span key={key} className="inline-flex items-center gap-1.5">
+                  <span className={`size-2 rounded-full ${dot}`}/>{label}
+                  <strong className="tabular-nums">{data.severityBreakdown[key]}</strong>
+                </span>
+              ))}
             </div>
           </div>
-        ))}
+        </div>
+        <RiskTrend recentTrend={data.recentTrend} />
       </div>
 
       <div className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
@@ -457,7 +478,10 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
           </button>
         </div>
         {priorityFacts.length === 0 ? (
-          <p className="py-10 text-center text-xs text-slate-400">当前暂无待处置风险</p>
+          <div className="flex flex-col items-center gap-3 py-10 text-sm text-slate-500 dark:text-slate-400">
+            <Shield className="size-7" strokeWidth={1.5} aria-hidden="true"/>
+            当前暂无待处置风险
+          </div>
         ) : (
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
             {priorityFacts.slice(0, 10).map((fact) => (
@@ -513,38 +537,38 @@ export function OverviewTab({ onSelectFact, onNavigateTab }: OverviewTabProps) {
     <div className="h-full overflow-y-auto pb-6 w-full space-y-5">
       {/* Header Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">API 风险总览</h2>
+        <h2 className="sr-only">API 风险总览</h2>
+        <div
+          role="group"
+          aria-label="总览视图"
+          className="flex w-fit max-w-full flex-wrap gap-1 rounded-lg border border-slate-200 bg-slate-100 p-1 dark:border-slate-800 dark:bg-slate-900"
+        >
+          {OVERVIEW_VIEWS.map(({ id, label }) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={view === id}
+              onClick={() => setView(id)}
+              className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                view === id
+                  ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100"
+                  : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         <button
           type="button"
+          aria-label="刷新数据"
           onClick={() => void loadOverview(true)}
           disabled={refreshing}
           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-100 disabled:opacity-60 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-          <span>{refreshing ? "刷新中..." : "刷新数据"}</span>
+          <span className="hidden sm:inline">{refreshing ? "刷新中..." : "刷新数据"}</span>
         </button>
-      </div>
-
-      <div
-        role="group"
-        aria-label="总览视图"
-        className="flex w-fit max-w-full flex-wrap gap-1 rounded-lg border border-slate-200 bg-slate-100 p-1 dark:border-slate-800 dark:bg-slate-900"
-      >
-        {OVERVIEW_VIEWS.map(({ id, label }) => (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={view === id}
-            onClick={() => setView(id)}
-            className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
-              view === id
-                ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100"
-                : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
       </div>
 
       {panel}

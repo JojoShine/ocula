@@ -81,7 +81,7 @@ test ! -e .env && test ! -e pgdata && cp .env.example .env
 如果已有 `.env` 或 `pgdata`，先换到全新部署目录，避免连接已有数据库。编辑新建的 `.env`，替换模板占位值。
 
 - 分别设置新的 `POSTGRES_PASSWORD`、`OCULA_ADMIN_PASSWORD`、`OCULA_SESSION_SECRET` 和 `OCULA_VAULT_KEY`。可分别用 `openssl rand -hex 32` 生成，独立保管。
-- 选择对应版本的 `OCULA_IMAGE`，例如 `ghcr.io/jojoshine/ocula:sha-4884e5a`。本机反向代理使用 `OCULA_PORT=127.0.0.1:3200` 和 `OCULA_COOKIE_SECURE=true`。若入口带 `/ocula`，请按下文「访问路径和镜像」构建相应镜像。
+- 选择对应版本的 `OCULA_IMAGE`，例如 `ghcr.io/jojoshine/ocula:sha-4884e5a`。本机反向代理使用 `OCULA_PORT=127.0.0.1:3200` 和 `OCULA_COOKIE_SECURE=true`。若入口带 `/ocula`，请按下文「访问路径和镜像」选择相应镜像。
 - 邮件提醒、设备监控和旁路采集按需开启。只采集访问日志时，可跳过 SMTP、SSH/SNMP 监控和旁路探针配置。
 
 ```bash
@@ -189,6 +189,8 @@ services:
 - **Agent 也换主机时** 另存对应的 `/etc/ocula/agent*.json`、systemd 单元和自定义启动参数。日志模式还需保留 `logStateDir`（默认 `/var/lib/ocula-agent-logs`）和源日志。服务地址与 Token 参与检查点标识，换地址或重发 Token 后须核对日志续读位置。只迁移控制台且地址不变时通常无需重装 Agent。
 
 ### 访问路径和镜像
+
+使用外部 PostgreSQL 且入口固定在 `/ocula` 的 Compose 部署，可直接设置 `OCULA_IMAGE=ghcr.io/jojoshine/ocula:subpath-ocula`，也可用 `subpath-ocula-sha-<短提交号>` 固定版本。反向代理需保留路径前缀。此镜像的健康检查路径为 `/ocula/api/v1/health`。
 
 使用根路径时可直接选用对应的发布镜像。若原地址带 `/ocula`，需从已核准的发布源码在**仓库根目录**构建，或使用已带该前缀的镜像。把构建出的版本标签写入 `OCULA_IMAGE`。仅运行时设置环境变量不会改变已构建的前端路径。
 
