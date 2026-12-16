@@ -1,27 +1,24 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import {
   AlertCircle,
   Eye,
   EyeOff,
   Lock,
-  Moon,
   CirclePlay,
   ShieldCheck,
-  Sun,
   User,
 } from "lucide-react";
 import {
   ApiError,
   apiFetch,
   type LoginResponse,
-  type ThemeMode,
 } from "@/lib/ui-types";
 import { appPath } from "@/lib/app-path";
 import { Input } from "@/components/ui/Input";
 import { OculaLogo } from "@/components/ui/OculaLogo";
-import { THEME_STORAGE_KEY } from "@/components/AppShell";
+import { ThemeToggle } from "@/components/ui/ThemeToggle";
 
 export interface LoginViewProps {
   onLoginSuccess: (username: string,role?:string) => void;
@@ -33,34 +30,6 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [theme, setTheme] = useState<ThemeMode>("dark");
-
-  useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-      if (saved === "light" || saved === "dark") {
-        setTheme(saved);
-        document.documentElement.classList.toggle("dark", saved === "dark");
-      } else {
-        document.documentElement.classList.toggle("dark", true);
-      }
-    } catch {
-      document.documentElement.classList.toggle("dark", true);
-    }
-  }, []);
-
-  const toggleTheme = () => {
-    setTheme((prev) => {
-      const next: ThemeMode = prev === "dark" ? "light" : "dark";
-      document.documentElement.classList.toggle("dark", next === "dark");
-      try {
-        window.localStorage.setItem(THEME_STORAGE_KEY, next);
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  };
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -104,23 +73,8 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
     <div className="relative flex min-h-screen w-full flex-col items-center justify-center bg-slate-50 px-4 py-12 text-slate-900 transition-colors dark:bg-slate-950 dark:text-slate-100">
       {/* Subtle Top Right Theme Switch */}
       <div className="absolute right-6 top-6">
-        <button
-          type="button"
-          onClick={toggleTheme}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-        >
-          {theme === "dark" ? (
-            <>
-              <Sun className="h-3.5 w-3.5 text-amber-400" />
-              <span>亮色模式</span>
-            </>
-          ) : (
-            <>
-              <Moon className="h-3.5 w-3.5 text-slate-700" />
-              <span>深色模式</span>
-            </>
-          )}
-        </button>
+        <ThemeToggle variant="login"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800" />
       </div>
 
       {/* Login Card */}

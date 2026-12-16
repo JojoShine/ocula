@@ -12,7 +12,6 @@ import {
   ChartSpline,
   Layers,
   LogOut,
-  Moon,
   Network,
   Workflow,
   Radio,
@@ -21,16 +20,14 @@ import {
   ServerCog,
   ShieldAlert,
   ShieldCheck,
-  Sun,
   User,
 } from "lucide-react";
 import dynamic from "next/dynamic";
 import { Input } from "@/components/ui/Input";
 import { OculaLogo } from "@/components/ui/OculaLogo";
 import { roleLabel } from "@/lib/incident-workflow";
-import type { NavTabId, ThemeMode } from "@/lib/ui-types";
-
-export const THEME_STORAGE_KEY = "ocula-theme";
+import type { NavTabId } from "@/lib/ui-types";
+import { ThemeToggle } from "@/components/ui/ThemeToggle";
 
 const GuideContent = dynamic(() => import("./GuideContent"));
 
@@ -320,35 +317,7 @@ export function AppShell({
   badges,
   children,
 }: AppShellProps) {
-  const [theme, setTheme] = useState<ThemeMode>("dark");
   const [loggingOut, setLoggingOut] = useState(false);
-
-  useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-      if (saved === "light" || saved === "dark") {
-        setTheme(saved);
-        document.documentElement.classList.toggle("dark", saved === "dark");
-      } else {
-        document.documentElement.classList.toggle("dark", true);
-      }
-    } catch {
-      document.documentElement.classList.toggle("dark", true);
-    }
-  }, []);
-
-  useEffect(() => {
-    document.documentElement.classList.toggle("dark", theme === "dark");
-    try {
-      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
-    } catch {
-      // ignore storage errors
-    }
-  }, [theme]);
-
-  const toggleTheme = () => {
-    setTheme((prev) => (prev === "dark" ? "light" : "dark"));
-  };
 
   const handleLogout = async () => {
     if (loggingOut) return;
@@ -421,19 +390,8 @@ export function AppShell({
                 </div>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={toggleTheme}
-              title={theme === "dark" ? "切换至亮色模式" : "切换至深色模式"}
-              aria-label={theme === "dark" ? "切换至亮色模式" : "切换至深色模式"}
-              className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              {theme === "dark" ? (
-                <Sun className="h-3.5 w-3.5 text-amber-400" />
-              ) : (
-                <Moon className="h-3.5 w-3.5 text-slate-700" />
-              )}
-            </button>
+            <ThemeToggle variant="sidebar"
+              className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800" />
           </div>
           <button
             type="button"
@@ -529,24 +487,8 @@ export function AppShell({
                 <BookOpen className="size-4" aria-hidden="true" />
                 <span className="hidden sm:inline">操作指南</span>
               </button>
-              <button
-                type="button"
-                onClick={toggleTheme}
-                aria-label={theme === "dark" ? "切换至亮色模式" : "切换至深色模式"}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-              >
-                {theme === "dark" ? (
-                  <>
-                    <Sun className="h-3.5 w-3.5 text-amber-400" />
-                    <span className="hidden sm:inline">亮色</span>
-                  </>
-                ) : (
-                  <>
-                    <Moon className="h-3.5 w-3.5 text-slate-600" />
-                    <span className="hidden sm:inline">深色</span>
-                  </>
-                )}
-              </button>
+              <ThemeToggle variant="header"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700" />
               <button
                 type="button"
                 onClick={handleLogout}
