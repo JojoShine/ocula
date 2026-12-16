@@ -21,11 +21,12 @@ blocked.addSubnet("0.0.0.0",8);
 blocked.addSubnet("224.0.0.0",3);
 blocked.addAddress("100.100.100.200");
 
+type CheckTarget = Pick<ServiceMonitor,"kind"|"host"|"port"|"path"|"ifIndex"|"sealed">;
 type Result = {ok:boolean;message:string;metrics:CheckMetrics};
 const fail = (message:string):Result=>({ok:false,message,metrics:{}});
 const timeout = 5000;
 
-function web(d:ServiceMonitor,address:string):Promise<Result> {
+function web(d:CheckTarget,address:string):Promise<Result> {
   return new Promise((resolve,reject)=>{
     const get = d.kind==="https" ? httpsGet : httpGet;
     const req = get({
@@ -44,12 +45,12 @@ function web(d:ServiceMonitor,address:string):Promise<Result> {
 }
 
 const user = z.object({name:z.string().min(1).max(32),authKey:z.string().min(8).max(128),privKey:z.string().min(8).max(128)});
-export function readCredential(d:MonitorInput|ServiceMonitor,sealed:string) {
+export function readCredential(d:MonitorInput|CheckTarget,sealed:string) {
   const raw = unsealBoundCredential(monitorBinding(d),sealed);
   return d.kind==="snmp3" ? user.parse(JSON.parse(raw)) : z.string().min(1).max(128).parse(raw);
 }
 
-async function readSnmp(d:ServiceMonitor,address:string):Promise<Result> {
+async function readSnmp(d:CheckTarget,address:string):Promise<Result> {
   const credential = readCredential(d,d.sealed!);
   const options = {port:d.port,timeout:2400,retries:0};
   const session = typeof credential==="string"
@@ -92,7 +93,7 @@ async function readSnmp(d:ServiceMonitor,address:string):Promise<Result> {
   }
 }
 
-async function run(d:ServiceMonitor):Promise<Result> {
+async function run(d:CheckTarget):Promise<Result> {
   if (!allowedHosts().includes(d.host)) return fail("目标已移出监控授权范围");
   const {address} = await lookup(d.host,{family:4});
   if (blocked.check(address)) return fail("不支持此地址");
@@ -112,7 +113,7 @@ async function run(d:ServiceMonitor):Promise<Result> {
   return readSnmp(d,address);
 }
 
-export async function checkService(d:ServiceMonitor) {
+export async function checkService(d:CheckTarget) {
   const start = performance.now();
   let result:Result;
   try { result = await run(d); }

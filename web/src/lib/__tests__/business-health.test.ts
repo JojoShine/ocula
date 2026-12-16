@@ -4,7 +4,7 @@ import { businessHealth, healthPage, summarizeTraffic, type VisitBucket } from "
 
 const system: Business = {
   id:"orders", name:"订单", importance:"一般", environment:"生产", owner:"", unit:"", accessUrl:null,
-  rules:[], resources:[], apis:2, risks:0, alerts:0, state:"监控正常", total:1, success:1,
+  rules:[], resources:[], apis:2, risks:0, alerts:0, state:"正常", total:1, success:1,
 };
 const endpoints = new Map(["a","b"].map(id=>[id,{
   businessId:"orders", host:"example.org", observedPort:443, method:"GET", normalizedPath:"/"+id,
@@ -20,7 +20,7 @@ it("aggregates assigned APIs by request count, keeps unknown status out of the d
   ]);
   expect(row.current).toMatchObject({requests:2030,known:2000,failures:160,rate:8});
   expect(row.previousRate).toBe(0.2);
-  expect(row.state).toBe("5xx 异常");
+  expect(row.state).toBe("运行异常");
   expect(row.abnormalWindows).toBe(1);
   expect(row.paths.map(p=>[p.normalizedPath,p.failures])).toEqual([["/a",120],["/b",40]]);
 });
@@ -30,16 +30,16 @@ it("detects a two-point increase below the absolute threshold and breaks streaks
     bucket("a",0,1000,40),bucket("a",1,1000,20),bucket("a",2,1000,0),bucket("a",4,100,50),
   ]);
   expect(row.abnormalWindows).toBe(2);
-  expect(row.state).toBe("5xx 异常");
+  expect(row.state).toBe("运行异常");
 });
 it("distinguishes absent, small, and healthy samples and requires five failures",()=>{
   for (const [samples,state,rate] of [
-    [[], "数据不足",null],
-    [[{...bucket("a",0,0,0),requests:100}], "数据不足",null],
-    [[bucket("a",0,10,10)],"数据不足",100],
-    [[bucket("a",0,50,4)],"监控正常",8],
-    [[bucket("a",0,100,5)],"5xx 异常",5],
-    [[bucket("a",0,200,5),bucket("a",1,10,0)],"监控正常",2.5],
+    [[], "业务空闲",null],
+    [[{...bucket("a",0,0,0),requests:100}], "运行正常",null],
+    [[bucket("a",0,10,10)],"运行正常",100],
+    [[bucket("a",0,50,4)],"运行正常",8],
+    [[bucket("a",0,100,5)],"运行异常",5],
+    [[bucket("a",0,200,5),bucket("a",1,10,0)],"运行正常",2.5],
   ] as const) {
     const [row] = businessHealth([system],[],endpoints,[...samples]);
     expect(row.state).toBe(state);
@@ -51,7 +51,7 @@ it("ranks anomalous traffic before resource issues, prioritizes core systems and
     {...system,id:"risk",risks:2},{...system,id:"unknown"}];
   const rows = businessHealth(systems,[],endpoints,[bucket("a",0,100,8)]);
   expect(rows.map(r=>r.id)).toEqual(["orders","core","other","risk","unknown"]);
-  expect(rows.map(r=>r.state)).toEqual(["5xx 异常","资源异常","资源异常","待处置风险","数据不足"]);
+  expect(rows.map(r=>r.state)).toEqual(["运行异常","运行异常","运行异常","业务空闲","业务空闲"]);
 });
 it("weights check latency by successful enabled HTTP checks only",()=>{
   const resources:Resource[] = ["HTTPS","HTTP","TCP","HTTP","HTTPS"].map((type,i)=>({
@@ -81,10 +81,10 @@ it("keeps the five largest failure sources and caps the continuous observation a
 
 it("reports missing monitor coverage alongside traffic and keeps resource issues visible",()=>{
   const visits = [bucket("a",0,100,0)];
-  const [missing] = businessHealth([{...system,state:"数据不足",success:0,total:0}],[],endpoints,visits);
-  expect(missing.state).toBe("数据不足");
+  const [missing] = businessHealth([{...system,state:"监控不完整",success:0,total:0}],[],endpoints,visits);
+  expect(missing.state).toBe("监控不完整");
   const [failure] = businessHealth([{...system,state:"资源异常",alerts:1}],[],endpoints,[bucket("a",0,100,25)]);
-  expect(failure).toMatchObject({state:"5xx 异常",resourceState:"资源异常",alerts:1});
+  expect(failure).toMatchObject({state:"运行异常",resourceState:"资源异常",alerts:1});
 });
 
 it("weights the workbench 5xx rate by known responses across all businesses", () => {
@@ -101,11 +101,11 @@ it("weights the workbench 5xx rate by known responses across all businesses", ()
 it("explains missing observations separately from traffic with too few known statuses", () => {
   const state = (requests:number, known:number) => businessHealth([system], [], endpoints,
     [{...bucket("a",0,known,0), requests}])[0];
-  expect(state(0,0).reasons).toEqual(["近 5 分钟未采集到实时请求"]);
-  expect(state(28,0).reasons).toEqual(["请求缺少响应状态码"]);
-  expect(state(70,35).reasons).toEqual(["有效状态码 35/50 条"]);
-  expect(state(50,50)).toMatchObject({state:"监控正常",reasons:[]});
-  const [missing] = businessHealth([{...system,state:"数据不足",resources:["m"]}],
+  expect(state(0,0)).toMatchObject({state:"业务空闲",reasons:["近 5 分钟未观测到已关联 API 请求"]});
+  expect(state(28,0).state).toBe("运行正常");
+  expect(state(70,35)).toMatchObject({state:"运行正常",reasons:[]});
+  expect(state(50,50)).toMatchObject({state:"运行正常",reasons:[]});
+  const [missing] = businessHealth([{...system,state:"监控不完整",resources:["m"]}],
     [{key:"m",type:"HTTPS",name:"demo",paused:true,state:"已暂停",alerts:0}], endpoints, [bucket("a",0,100,0)]);
   expect(missing.reasons).toEqual(["未启用 HTTP(S) 检查","关联资源已暂停"]);
 });
@@ -114,10 +114,45 @@ it("paginates after applying health and owner filters while keeping global total
   const systems = businessHealth([system, ...Array.from({length:12}, (_,i) => ({
     ...system, id:"demo"+i, owner:i<11?"alex":"sam",
   }))], [], endpoints, [bucket("a",0,80,6)]);
-  const result = healthPage({at:1,systems}, 2, 10, "数据不足", "alex");
+  const result = healthPage({at:1,systems}, 2, 10, "业务空闲", "alex");
   expect(result.systems.map(row => row.id)).toEqual(["demo10"]);
-  expect(result.counts).toMatchObject({"全部业务":13,"需处理":1,"数据不足":12});
+  expect(result.counts).toMatchObject({"全部业务":13,"需处理":1,"业务空闲":12});
   expect(result.pagination.total).toBe(11);
   expect(result.traffic).toMatchObject({requests:80,failures:6});
   expect(healthPage({at:1,systems}, 20, 10, "需处理", "").pagination.page).toBe(1);
+});
+
+it("keeps low traffic separate from monitoring gaps and pending security work", () => {
+  const rows = businessHealth([
+    {...system, risks:1}, {...system,id:"http-only",apis:0},
+    {...system,id:"no-check",state:"监控不完整",total:0,success:0},
+  ],[],endpoints,[bucket("a",0,1,0)]);
+  expect(rows.find(r=>r.id==="orders")).toMatchObject({state:"运行正常",risks:1});
+  expect(rows.find(r=>r.id==="http-only")?.state).toBe("运行正常");
+  expect(rows.find(r=>r.id==="no-check")?.reasons).toContain("未启用 HTTP(S) 检查");
+  const page=healthPage({at:1,systems:rows},1,10,"需处理","");
+  expect(page.systems.map(r=>r.id)).toEqual(["orders"]);
+  expect(page.counts).toMatchObject({"运行正常":2,"业务空闲":0,"监控不完整":1,"需处理":1});
+});
+
+it("requires sustained failure of every enabled web check before reporting an outage",()=>{
+  const failed:Resource={key:"entry",name:"入口",type:"HTTPS",state:"异常",alerts:1,confirmedDown:true};
+  const status=(resources:Resource[])=>businessHealth([
+    {...system,state:"资源异常",resources:resources.map(r=>r.key)},
+  ],resources,endpoints,[])[0].state;
+  expect(status([failed])).toBe("业务故障");
+  expect(status([failed,{...failed,key:"secondary",paused:true}])).toBe("业务故障");
+  expect(status([{...failed,confirmedDown:false}])).toBe("运行异常");
+  expect(status([{...failed,type:"TCP"}])).toBe("运行异常");
+  for(const state of ["正常","采样过期","待采样"]) {
+    expect(status([failed,{...failed,key:"secondary",state}])).toBe("运行异常");
+  }
+});
+
+it("offers setup only for businesses without an enabled web check",()=>{
+  const app = {...system,accessUrl:"https://shop.example/app",resources:["monitor:entry"]};
+  const monitor:Resource = {type:"HTTPS",key:"monitor:entry",name:"入口",alerts:0,state:"待采样"};
+  const health = (paused:boolean)=>businessHealth([app],[{...monitor,paused}],endpoints,[])[0];
+  expect(health(true)).toMatchObject({needsCheck:true,checkSuggestion:{url:app.accessUrl,inferred:false}});
+  expect(health(false)).toMatchObject({needsCheck:false,checkSuggestion:null});
 });

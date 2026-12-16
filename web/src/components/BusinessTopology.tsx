@@ -14,8 +14,9 @@ const left = [0,36.5,73];
 const width = 27;
 
 function tone(node:TopologyNode) {
-  if (node.alerts || ["异常","采集失败","资源异常"].includes(node.state)) return "bg-rose-500";
-  if (["正常","监控正常"].includes(node.state)) return "bg-emerald-500";
+  if (node.alerts || ["异常","采集失败","业务故障","运行异常"].includes(node.state)) return "bg-rose-500";
+  if (node.state==="业务空闲") return "bg-sky-500";
+  if (["正常","运行正常"].includes(node.state)) return "bg-emerald-500";
   return node.state ? "bg-amber-500" : "bg-sky-500";
 }
 
@@ -36,7 +37,7 @@ function CallPaths({data,focus,select}:{data:Inventory;focus:string;select:(id:s
   return <section className="space-y-3 border-b border-slate-200 pb-4 dark:border-slate-800">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="font-semibold">业务调用链路</h3>
-      <span className={muted}>近 24 小时 · 红色表示调用错误率偏高或当前资源异常</span>
+      <span className={muted}>近 24 小时 · 红色表示调用错误率偏高或业务、资源异常</span>
     </div>
     {focus && <p className="break-words text-xs leading-6">
       潜在受影响上游 · {upstream.map(name).join("、")||"未观测到"}　 下游依赖 · {downstream.map(name).join("、")||"未观测到"}
@@ -46,7 +47,7 @@ function CallPaths({data,focus,select}:{data:Inventory;focus:string;select:(id:s
       {visible.map((l,i)=>{
         const hops=l.monitorIds.map(id=>resources.get("monitor:"+id));
         const alert=elevated(l)||hops.some(r=>r?.alerts || r?.state==="异常") ||
-          [l.callerId,l.businessId].some(id=>systems.get(id)?.state==="资源异常");
+          [l.callerId,l.businessId].some(id=>["业务故障","运行异常"].includes(systems.get(id)?.state??""));
         return <div key={i} className={"flex flex-wrap items-center gap-2 rounded-xl border p-3 "+
           (alert?"border-rose-500/40 bg-rose-500/5":"border-slate-200 dark:border-slate-800")}>
           {node(l.callerId)}

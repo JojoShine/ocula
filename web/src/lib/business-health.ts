@@ -1,3 +1,4 @@
+import { suggestCheck } from "./business-setup";
 import { buildPaginationMeta } from "./pagination";
 import type { Business, Resource } from "./business";
 
@@ -11,8 +12,7 @@ export type HealthEndpoint = {
 type Counts = { requests:number; known:number; failures:number };
 export type VisitBucket = Counts & { endpointId:string; index:number };
 type FailingPath = Pick<HealthEndpoint,"host"|"observedPort"|"method"|"normalizedPath"> & Pick<Counts,"known"|"failures">;
-const states = ["5xx 异常","资源异常","待处置风险","数据不足","监控正常"] as const;
-export type HealthState = typeof states[number];
+export type HealthState = "业务故障" | "运行异常" | "监控不完整" | "业务空闲" | "运行正常";
 const importance = ["核心","重要","一般"];
 
 function errorRate(c:Counts) {
@@ -57,34 +57,45 @@ export function aggregateTraffic<T extends {id:string}>(systems:T[], endpoints:M
 
 export function businessHealth(systems:Business[], resources:Resource[], endpoints:Map<string,HealthEndpoint>, visits:VisitBucket[]) {
   const linked = new Map(resources.map(r => [r.key, r]));
-  const checks = new Map(resources.filter(r=>!r.paused && ["HTTP","HTTPS"].includes(r.type)).map(r=>[r.key,r.successMs??0]));
   return aggregateTraffic(systems,endpoints,visits).map(({system:s,current,previousRate,abnormalWindows,paths})=>{
-    const state:HealthState = abnormalWindows ? "5xx 异常" : s.state==="资源异常" ? "资源异常" :
-      s.risks ? "待处置风险" : current.known<thresholds.known || s.state!=="监控正常" ? "数据不足" : "监控正常";
+    const resources = s.resources.map(key=>linked.get(key));
+    const web = resources.filter((r):r is Resource=>!!r && !r.paused && ["HTTP","HTTPS"].includes(r.type));
+    const down = web.length > 0 && web.every(r=>r.state==="异常" && r.confirmedDown);
+    const state:HealthState = down ? "业务故障"
+      : abnormalWindows || s.state==="资源异常" ? "运行异常"
+      : s.state==="监控不完整" ? "监控不完整"
+      : s.apis && !current.requests ? "业务空闲" : "运行正常";
     const reasons: string[] = [];
-    if (state === "数据不足") {
-      if (!s.apis) reasons.push("尚未关联 API");
-      else if (!current.requests) reasons.push("近 5 分钟未采集到实时请求");
-      else if (!current.known) reasons.push("请求缺少响应状态码");
-      else if (current.known < thresholds.known) reasons.push(`有效状态码 ${current.known}/${thresholds.known} 条`);
-      if (s.state === "数据不足") {
-        if (!s.resources.some(k => checks.has(k))) reasons.push("未启用 HTTP(S) 检查");
-        const gaps = new Set(s.resources.map(k => linked.get(k)?.state ?? "不可用"));
-        for (const gap of gaps) if (gap !== "正常") reasons.push("关联资源" + gap);
-      }
+    if (down) reasons.push("全部启用的 HTTP(S) 检查均连续失败至少 3 次");
+    else if (s.state==="资源异常") reasons.push("关联资源异常或存在未恢复的告警");
+    if (s.state==="监控不完整") {
+      if (!web.length) reasons.push("未启用 HTTP(S) 检查");
+      const gaps = new Set(resources.map(r=>r?.state ?? "不可用"));
+      for (const gap of gaps) if (gap !== "正常") reasons.push("关联资源" + gap);
     }
+    if (state==="业务空闲") reasons.push("近 5 分钟未观测到已关联 API 请求");
+    if (!s.apis) reasons.push("未关联 API，无法判断访问量");
     return {
-      reasons,
+      reasons,needsCheck:!web.length,checkSuggestion:web.length ? null : suggestCheck(s.accessUrl,s.rules),
       id:s.id,name:s.name,importance:s.importance,environment:s.environment,owner:s.owner,apis:s.apis,
       alerts:s.alerts,risks:s.risks,resourceState:s.state,state,
       availability:s.total ? 100*s.success/s.total : null,
-      checkMs:s.success ? Math.round(s.resources.reduce((sum,k)=>sum+(checks.get(k)??0),0)/s.success) : null,
+      checkMs:s.success ? Math.round(web.reduce((sum,r)=>sum+(r.successMs??0),0)/s.success) : null,
       current,previousRate,abnormalWindows,
       paths:paths.sort((a,b)=>b.failures-a.failures).slice(0,5),
     };
-  }).sort((a,b)=>states.indexOf(a.state)-states.indexOf(b.state) ||
+  }).sort((a,b)=>priority(a)-priority(b) ||
     importance.indexOf(a.importance)-importance.indexOf(b.importance) ||
     b.current.failures-a.current.failures || b.alerts-a.alerts || b.risks-a.risks);
+}
+
+function priority(row:{state:HealthState;risks:number;abnormalWindows:number}) {
+  if (row.state==="业务故障") return 0;
+  if (row.abnormalWindows) return 1;
+  if (row.state==="运行异常") return 2;
+  if (row.risks) return 3;
+  if (row.state==="监控不完整") return 4;
+  return row.state==="业务空闲" ? 5 : 6;
 }
 
 export type BusinessHealth = { at:number; systems:ReturnType<typeof businessHealth> };
@@ -103,11 +114,12 @@ export function summarizeTraffic(systems: BusinessHealth["systems"]) {
 
 
 export function healthPage(snapshot: BusinessHealth, page: number, size: number, filter: string, search: string) {
-  const counts = { "全部业务": snapshot.systems.length, "需处理": 0, "数据不足": 0, "监控正常": 0 };
+  const counts = { "全部业务": snapshot.systems.length, "需处理": 0, "业务故障":0, "运行异常":0, "监控不完整":0, "业务空闲":0, "运行正常":0 };
   const matches = snapshot.systems.filter(row => {
-    const group = row.state === "数据不足" || row.state === "监控正常" ? row.state : "需处理";
-    counts[group]++;
-    return (filter === "全部业务" || filter === group) &&
+    const urgent = row.state==="业务故障" || row.state==="运行异常" || row.risks>0;
+    counts[row.state]++;
+    if (urgent) counts["需处理"]++;
+    return (filter === "全部业务" || filter === row.state || (filter==="需处理" && urgent)) &&
       (!search || (row.name + " " + row.owner).toLowerCase().includes(search));
   });
   const pagination = buildPaginationMeta(matches.length, page, size);

@@ -24,7 +24,7 @@ export const agents = [
 
 export const inventory: Inventory = {
   systems:services.map(s=>({...s, unit:s.owner, environment:"生产", apis:1, alerts:0, accessUrl:null,
-    resources:[s.id], rules:[{host:s.host}], state:"监控正常", success:100, total:100})),
+    resources:[s.id], rules:[{host:s.host}], state:"正常", success:100, total:100})),
   resources:services.map(s=>({key:s.id,name:s.name+" · HTTPS",type:"HTTPS",host:s.host,
     state:"正常",alerts:0,total:100,success:100,successMs:s.ms*100})),
   apiGroups:services.map(s=>({businessId:s.id,host:s.host,port:443,count:1,risks:s.risks})),
@@ -43,6 +43,10 @@ export const health = {
       endpointId:s.id,index,requests:s.requests,known:s.requests,failures,
     })))),
 };
+
+for (const system of inventory.systems) {
+  system.state = health.systems.find(row=>row.id===system.id)!.state;
+}
 
 export const findings = [
   {service:services[1], rule:BEHAVIOR_RULES[2], dataType:"cn_phone", label:"手机号", field:"contact.phone",

@@ -36,7 +36,7 @@ export function assignEndpoint(e:Matchable, systems:{id:string;rules:BusinessRul
 }
 
 export type Resource = {
-  host?:string;port?:number;path?:string;paused?:boolean;label?:string;
+  host?:string;port?:number;path?:string;paused?:boolean;label?:string;confirmedDown?:boolean;
   key:string;name:string;type:string;state:string;alerts:number;total?:number;success?:number;successMs?:number;
 };
 export type Business = {

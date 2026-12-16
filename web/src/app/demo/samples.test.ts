@@ -5,9 +5,9 @@ import { behavior, findings, graphSample, health, network, services } from "./sa
 describe("public demo",()=>{
   it("explains the same business states as the workbench",()=>{
     const page=healthPage(health,1,10,"需处理","");
-    expect(page.counts).toEqual({"全部业务":6,"需处理":2,"监控正常":3,"数据不足":1});
+    expect(page.counts).toEqual({"全部业务":6,"需处理":2,"业务故障":0,"运行异常":1,"运行正常":5,"监控不完整":0,"业务空闲":0});
     expect(page.systems[0]).toMatchObject({name:"订单中心",abnormalWindows:2});
-    expect(healthPage(health,1,10,"数据不足","客服").systems[0].reasons).toContain("有效状态码 35/50 条");
+    expect(healthPage(health,1,10,"运行正常","客服").systems[0].current.known).toBe(35);
   });
   it("links synthetic behavior events to the correct facts and filters their graphs",()=>{
     for(const f of findings){

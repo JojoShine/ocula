@@ -7,6 +7,7 @@ import { deploymentHosts, parseEntry, recommend } from "@/lib/business-setup";
 import { apiFetch } from "@/lib/ui-types";
 import { Checkbox, Input } from "./ui/Input";
 import { Pagination } from "./ui/Pagination";
+import { BusinessCheckSetup } from "./BusinessCheckSetup";
 import { BusinessTopology } from "./BusinessTopology";
 import { BusinessOperations } from "./BusinessOperations";
 import { DataTable } from "./ui/DataTable";
@@ -21,13 +22,16 @@ const post = (body:object)=>apiFetch<{id:string}>("/api/v1/businesses",{method:"
 const availability = (r:{total?:number;success?:number})=>r.total ? ((r.success??0)*100/r.total).toFixed(2)+"%" : "—";
 
 function State({value}:{value:string}) {
-  const color = ["监控正常","正常"].includes(value) ? "text-emerald-700 dark:text-emerald-300 bg-emerald-500/10" :
-    ["资源异常","异常","采集失败"].includes(value) ? "text-rose-600 dark:text-rose-300 bg-rose-500/10" : "bg-slate-400/10";
+  const color = ["运行正常","正常"].includes(value) ? "text-emerald-700 dark:text-emerald-300 bg-emerald-500/10" :
+    value==="业务空闲" ? "text-sky-700 dark:text-sky-300 bg-sky-500/10" :
+    value==="监控不完整" ? "text-amber-700 dark:text-amber-300 bg-amber-500/10" :
+    value==="运行异常" ? "text-orange-700 dark:text-orange-300 bg-orange-500/10" :
+    ["业务故障","异常","采集失败"].includes(value) ? "text-rose-600 dark:text-rose-300 bg-rose-500/10" : "bg-slate-400/10";
   return <span className={"shrink-0 rounded-full px-2.5 py-1 text-xs "+color}>{value}</span>;
 }
 
 function BusinessForm({item,data,done}:{item?:Business;data:Inventory;done:(id:string)=>void}) {
-  const {resources,systems,monitorHosts} = data;
+  const {resources,systems} = data;
   const hosts = deploymentHosts(resources);
   const [deployed,deploy] = useState(()=>item ? item.resources.filter(k=>!k.startsWith("monitor:"))
     : hosts.length===1 ? hosts[0].keys : []);
@@ -38,14 +42,12 @@ function BusinessForm({item,data,done}:{item?:Business;data:Inventory;done:(id:s
   const entry = parseEntry(address);
   const invalid = !!address.trim() && !entry;
   const rules = customRules ?? (entry ? [entry.rule] : []);
-  const links = customLinks ?? recommend(resources,deployed,entry,systems);
+  // A custom health endpoint replaces only the automatic entry check.
+  const links = customLinks ?? recommend(resources,deployed,entry,systems,!checkUrl);
   const selected = [...deployed,...links];
   const linked = resources.filter(r=>links.includes(r.key));
-  const matching = entry && resources.find(r=>r.type===entry.kind.toUpperCase() && r.host===entry.host && r.port===entry.port && r.path===entry.path);
-  const canCreate = entry && !matching && monitorHosts.includes(entry.host);
-  const createCheck = !!canCreate && entry?.url===checkUrl;
   const webChecks = linked.filter(r=>r.type.startsWith("HTTP")&&!r.paused).map(r=>r.name);
-  if (createCheck) webChecks.push("保存后开始检查业务入口");
+  if (checkUrl) webChecks.push("保存后检查 "+checkUrl);
   const [environment,setEnvironment] = useState(item?.environment??"生产");
   const [importance,setImportance] = useState(item?.importance??"一般");
   const [busy,setBusy] = useState(false);
@@ -61,7 +63,7 @@ function BusinessForm({item,data,done}:{item?:Business;data:Inventory;done:(id:s
     setBusy(true);warn("");
     try {
       const result = await post({action:"save",id:item?.id,...fields,environment,importance,rules,resources:selected,
-        accessUrl:entry?.url??null,createCheck});
+        accessUrl:entry?.url??null,createCheck:!!checkUrl,checkUrl:checkUrl||undefined});
       done(result.id);
     } catch(e) {warn(e instanceof Error?e.message:"保存失败");}
     finally {setBusy(false);}
@@ -117,12 +119,8 @@ function BusinessForm({item,data,done}:{item?:Business;data:Inventory;done:(id:s
         <dt className={muted}>业务可用率</dt>
         <dd className="space-y-2">
           <p>{webChecks.join("，")||"暂无应用检查，保存后可用率显示为 —"}</p>
-          {entry && (canCreate ? <label className="flex items-start gap-2">
-            <Checkbox checked={checkUrl===entry.url} onChange={e=>setCheckUrl(e.target.checked?entry.url:"")}/>
-            <span>创建入口可用性检查<span className={muted+" mt-1 block leading-5"}>每分钟访问一次 {entry.url}。仅勾选可定期读取的页面，响应 200–399 计为成功。</span></span>
-          </label> : matching?.paused ? <p className={muted}>入口检查已暂停，可在「服务与 SNMP」恢复。</p>
-            : !matching ? <p className={muted}>该主机未获监控授权，仍可保存归属规则。</p>
-            : !links.includes(matching.key) && <p className={muted}>已有入口检查，可在高级配置中勾选。</p>)}
+          {!invalid && <BusinessCheckSetup key={address} suggestion={entry?{url:entry.url,inferred:false}:null}
+            selected={checkUrl} onSelect={setCheckUrl}/>}
         </dd>
       </dl>
       {!customRules && entry && !entry.rule.path && <p className="text-xs text-amber-700 dark:text-amber-300">根地址会匹配该站点的所有路径。多个应用共用域名时，请补充业务目录。</p>}

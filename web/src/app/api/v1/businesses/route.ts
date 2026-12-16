@@ -7,9 +7,9 @@ import { businessHealth, healthPage, windowCount, windowMs, type BusinessHealth,
 import { callEdges } from "@/lib/incident-diagnosis";
 import { businessEndpoints, visitBuckets } from "@/lib/business-traffic";
 import { freshHost } from "@/lib/host-metrics";
-import { allowedHosts } from "@/lib/service-check";
+import { allowedHosts, checkService } from "@/lib/service-check";
 import { parseEntry } from "@/lib/business-setup";
-import { kinds, monitorInput } from "@/lib/availability";
+import { checkState, kinds, monitorInput } from "@/lib/availability";
 import { parsePaginationParams } from "@/lib/pagination";
 import prisma from "@/lib/prisma";
 
@@ -20,7 +20,7 @@ async function inventory(now:number,health:boolean):Promise<Resource[]> {
     prisma.agentNode.findMany({where:{status:"active"},select:{id:true,name:true,statsJson:true,_count:activeAlerts}}),
     prisma.sshDevice.findMany({select:{id:true,name:true,host:true,paused:true,sampledAt:true,lastError:true,_count:activeAlerts}}),
     prisma.serviceMonitor.findMany({select:{id:true,name:true,kind:true,host:true,port:true,path:true,paused:true,_count:activeAlerts,
-      checks:{orderBy:{at:"desc"},take:1,select:{at:true,ok:true}}}}),
+      checks:{orderBy:{at:"desc"},take:3,select:{at:true,ok:true}}}}),
     prisma.$queryRaw<{id:string;total:number;success:number;successMs?:number}[]>`
       SELECT "monitorId" id, count(*)::int total, count(*) FILTER(WHERE ok)::int success
         ${health ? Prisma.sql`, sum(ms) FILTER(WHERE ok)::float8 AS "successMs"` : Prisma.empty}
@@ -43,6 +43,7 @@ async function inventory(now:number,health:boolean):Promise<Resource[]> {
     resources.push({key:"monitor:"+m.id,name:m.name+" · "+m.host+(m.port?":"+m.port:"")+m.path,
       label:m.name,host:m.host,port:m.port,path:m.path,paused:m.paused,
       type:kinds[m.kind as keyof typeof kinds],alerts:m.paused?0:m._count.alerts,
+      confirmedDown:checkState(m.checks)==="open",
       state:m.paused?"已暂停":!last?"待采样":now- +last.at>120000?"采样过期":last.ok?"正常":"异常",
       total:stats?.total??0,success:stats?.success??0,...(health ? {successMs:stats?.successMs??0} : {})});
   }
@@ -74,7 +75,7 @@ export async function GET(req:Request) {
     inventory(at,health),
     businessEndpoints(prisma),
     prisma.riskFact.groupBy({by:["endpointId"],where:ACTIONABLE_FACT_WHERE,_count:{id:true}}),
-    health ? visitBuckets(prisma,at,2) : [],
+    visitBuckets(prisma,at,2),
     topology ? callEdges(new Date(at-86400000),new Date(at)) : undefined,
   ]);
   const byKey = new Map(resources.map(r=>[r.key,r]));
@@ -85,7 +86,7 @@ export async function GET(req:Request) {
     const alerts = linked.reduce((n,r)=>n+r.alerts,0);
     const missing = linked.some(r=>r.state!=="正常") || linked.length<keys.length;
     const state = alerts || linked.some(r=>["异常","采集失败"].includes(r.state)) ? "资源异常"
-      : missing || !web.length ? "数据不足" : "监控正常";
+      : missing || !web.length ? "监控不完整" : "正常";
     return {...g,rules:rules as BusinessRule[],resources:keys,apis:0,risks:0,state,alerts,
       total:web.reduce((n,r)=>n+(r.total??0),0),success:web.reduce((n,r)=>n+(r.success??0),0)};
   });
@@ -102,7 +103,7 @@ export async function GET(req:Request) {
     if (target) {
       target.apis++;
       target.risks+=count;
-      if (health) assigned.set(e.id,{...e,businessId:target.id});
+      assigned.set(e.id,{...e,businessId:target.id});
       if (topology) {
         const key = [target.id,e.host,e.observedPort].join("|");
         const group = apiGroups.get(key) ?? {businessId:target.id,host:e.host,port:e.observedPort,count:0,risks:0};
@@ -115,9 +116,9 @@ export async function GET(req:Request) {
     if (search && !(e.method+" "+e.host+(e.observedPort?":"+e.observedPort:"")+e.normalizedPath).toLowerCase().includes(search)) continue;
     matches.push({...e,assigned:id,reason,risks:count});
   }
+  let rows = businessHealth(systems, resources, assigned, visits);
   if (health) {
     // Only a currently abnormal window can have a consecutive history to display.
-    let rows = businessHealth(systems, resources, assigned, visits);
     if (rows.some(row => row.abnormalWindows > 0)) {
       const history = await visitBuckets(prisma, at - 2 * windowMs, windowCount - 2);
       if (history.length) {
@@ -130,6 +131,7 @@ export async function GET(req:Request) {
     lastHealth = snapshot;
     return respond(healthPage(snapshot, page, pageSize, filter, search));
   }
+  for (const row of rows) byId.get(row.id)!.state = row.state;
   if (list) {
     const current = Math.min(page, Math.max(1, Math.ceil(systems.length / pageSize)));
     return respond({
@@ -143,15 +145,33 @@ export async function GET(req:Request) {
 }
 
 const id = z.string().min(1).max(64);
+const checkUrl = z.string().trim().min(1).max(2048);
 const input = z.discriminatedUnion("action",[
+  z.object({action:z.literal("testCheck"),checkUrl}).strict(),
+  z.object({action:z.literal("enableCheck"),id,checkUrl}).strict(),
   z.object({action:z.literal("save"),id:id.optional(),name:z.string().trim().min(1).max(100),
-    accessUrl:z.string().max(2048).nullable().optional(),createCheck:z.boolean().optional(),
+    accessUrl:z.string().max(2048).nullable().optional(),createCheck:z.boolean().optional(),checkUrl:checkUrl.optional(),
     owner:z.string().trim().max(100).default(""),unit:z.string().trim().max(100).default(""),
     environment:z.enum(["生产","测试","开发","其他"]),importance:z.enum(["核心","重要","一般"]),
     rules:z.array(businessRule).max(50),resources:z.array(z.string().regex(/^(agent|ssh|monitor):[\w-]{1,64}$/)).max(500)}).strict(),
   z.object({action:z.literal("remove"),id}).strict(),
   z.object({action:z.literal("assign"),endpointId:id,businessId:id.nullable()}).strict(),
 ]);
+
+async function testEntry(url:string) {
+  const entry = parseEntry(url);
+  if (!entry) return jsonError("请填写有效的 HTTP(S) 检查地址。");
+  const {kind,host,port,path} = entry;
+  const target = {kind,host,port,path,ifIndex:0};
+  const check = monitorInput.safeParse({...target,name:"业务可用性"});
+  if (!check.success) return jsonError("该地址不支持可用性检查。");
+  if (!allowedHosts().includes(host)) return jsonError("该主机未获监控授权，请在「服务与 SNMP」核对授权目标。",403);
+  const where = {kind_host_port_path_ifIndex:target};
+  const match = await prisma.serviceMonitor.findUnique({where,select:{paused:true}});
+  if (match?.paused) return jsonError("该检查已暂停，请在「服务与 SNMP」中确认后恢复。",409);
+  const {ok,message,ms,metrics} = await checkService({...check.data,sealed:null});
+  return {where,target,result:{ok,message,ms,status:metrics.status,existing:!!match}};
+}
 
 export async function POST(req:Request) {
   const auth = requireAdminSession(req);
@@ -164,29 +184,39 @@ export async function POST(req:Request) {
   const data = parsed.data;
   let targetId:string;
   try {
-    if (data.action==="save") {
-      const {id:systemId,action,resources,accessUrl,createCheck,...fields} = data;
-      const entry = accessUrl && parseEntry(accessUrl);
-      if ((accessUrl || createCheck) && !entry) return jsonError("请填写不含账号、参数和片段的 HTTP(S) 地址。");
-      const check = createCheck && entry ? monitorInput.safeParse({
-        name:fields.name.slice(0,92)+" 可用性",kind:entry.kind,host:entry.host,port:entry.port,path:entry.path,
-      }) : null;
-      if (check && !check.success) return jsonError("该地址不支持可用性检查。");
-      if (check?.success && !allowedHosts().includes(check.data.host)) return jsonError("目标未获监控授权。",403);
+    if (data.action==="testCheck") {
+      const check = await testEntry(data.checkUrl);
+      return check instanceof Response ? check : Response.json(check.result);
+    }
+    if (data.action==="save" || data.action==="enableCheck") {
+      const entry = data.action==="save" && data.accessUrl ? parseEntry(data.accessUrl) : null;
+      if (data.action==="save" && data.accessUrl && !entry) return jsonError("请填写不含账号、参数和片段的 HTTP(S) 地址。");
+      const check = data.action==="enableCheck" || data.createCheck ? await testEntry(data.checkUrl ?? entry?.url ?? "") : null;
+      if (check instanceof Response) return check;
+      if (check && !check.result.ok) return jsonError("检查未通过，请核对地址后重试（"+check.result.message+"）。");
       const saved = await prisma.$transaction(async tx=>{
-        const keys = [...resources];
-        if (check?.success) {
-          const monitor=await tx.serviceMonitor.create({data:check.data,select:{id:true}});
-          keys.push("monitor:"+monitor.id);
+        let monitorId:string|undefined;
+        if (check) {
+          const business = data.action==="save" ? data : await tx.businessSystem.findUniqueOrThrow({where:{id:data.id},select:{name:true}});
+          const monitor=await tx.serviceMonitor.upsert({where:check.where,create:{...check.target,name:business.name.slice(0,92)+" 可用性"},
+            update:{},select:{id:true,paused:true}});
+          if (monitor.paused) return null;
+          monitorId = monitor.id;
         }
+        if (data.action==="enableCheck") return tx.businessSystem.update({where:{id:data.id},
+          data:{monitors:{connect:{id:monitorId}}},select:{id:true}});
+        const {id:systemId,action,resources,accessUrl,createCheck,checkUrl,...fields} = data;
+        const keys = new Set(resources);
+        if (monitorId) keys.add("monitor:"+monitorId);
         const links = (kind:string)=>{
-          const refs = keys.filter(k=>k.startsWith(kind+":")).map(k=>({id:k.split(":")[1]}));
+          const refs = [...keys].filter(k=>k.startsWith(kind+":")).map(k=>({id:k.split(":")[1]}));
           return systemId?{set:refs}:{connect:refs};
         };
         const values = {...fields,accessUrl:entry?entry.url:accessUrl,agents:links("agent"),devices:links("ssh"),monitors:links("monitor")};
         return systemId ? tx.businessSystem.update({where:{id:systemId},data:values,select:{id:true}})
           : tx.businessSystem.create({data:values,select:{id:true}});
       });
+      if (!saved) return jsonError("该检查已暂停，请刷新后重试。",409);
       targetId = saved.id;
     } else if (data.action==="assign") {
       const changed = await prisma.apiEndpoint.updateMany({where:{id:data.endpointId,resourceKind:"api",asset:{inventoryExcluded:false}},data:{businessId:data.businessId}});
@@ -204,6 +234,7 @@ export async function POST(req:Request) {
     }
     throw e;
   }
+  lastHealth = undefined;
   await writeAuditLog({actor:auth.username,action:"business."+data.action,targetType:data.action==="assign"?"apiEndpoint":"businessSystem",
     targetId,detailJson:data.action==="assign"?{businessId:data.businessId}:data.action==="save"?{createCheck:!!data.createCheck}:{}});
   return Response.json({ok:true,id:targetId});

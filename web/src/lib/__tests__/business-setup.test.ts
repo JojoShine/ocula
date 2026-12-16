@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Resource } from "../business";
-import { parseEntry, recommend, deploymentHosts } from "../business-setup";
+import { parseEntry, recommend, deploymentHosts, suggestCheck } from "../business-setup";
 
 const site = "demo.example";
 const entry = parseEntry("https://demo.example/app/")!;
@@ -28,6 +28,7 @@ it("chooses one host, its verified network resources and exact entry, never anot
   const hosts=deploymentHosts(resources);
   expect(hosts).toHaveLength(1);
   expect(recommend(resources,hosts[0].keys,entry,existing)).toEqual(["monitor:a","monitor:b","monitor:d","monitor:e"]);
+  expect(recommend(resources,hosts[0].keys,entry,existing,false)).toEqual(["monitor:a","monitor:b","monitor:e"]);
   expect(recommend(resources,[],entry,existing)).toEqual(["monitor:b","monitor:d"]);
   expect(recommend(resources,hosts[0].keys,null,[])).toEqual(["monitor:a"]);
 });
@@ -36,4 +37,13 @@ it("groups co-located SSH and probe sources, keeps other hosts and ambiguous ali
   expect(deploymentHosts(all).map(h=>h.keys)).toEqual([["agent:a","ssh:a"],["ssh:b"]]);
   expect(recommend(all,["ssh:b"],null,existing)).toEqual(["monitor:f"]);
   expect(recommend(all,["agent:a"],null,[...existing,{resources:["ssh:b","monitor:e"]}])).toEqual(["monitor:a"]);
+});
+
+it("prefers saved entries and only suggests unambiguous application directories",()=>{
+  const rule={host:site,path:"/app"};
+  expect(suggestCheck("https://demo.example/custom",[rule])).toEqual({url:"https://demo.example/custom",inferred:false});
+  expect(suggestCheck(null,[rule])).toEqual({url:"https://demo.example/app/",inferred:true});
+  for(const rules of [[],[rule,rule],[{host:site}],[{path:"/app"}],[{...rule,port:8080}],[{...rule,path:"/users/{id}"}]]) {
+    expect(suggestCheck(null,rules)).toBeNull();
+  }
 });

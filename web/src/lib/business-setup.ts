@@ -32,13 +32,13 @@ export function deploymentHosts(resources:Resource[]) {
   return [...hosts.values()];
 }
 
-export function recommend(resources:Resource[],selected:string[],entry:ReturnType<typeof parseEntry>,systems:{resources:string[]}[]) {
+export function recommend(resources:Resource[],selected:string[],entry:ReturnType<typeof parseEntry>,systems:{resources:string[]}[],includeEntry=true) {
   const hosts=deploymentHosts(resources);
   const chosen=hosts.filter(h=>h.keys.some(k=>selected.includes(k)));
   return resources.filter(r=>{
     if (!r.key.startsWith("monitor:") || r.paused) return false;
     if (r.type==="TCP") return entry && entry.host===r.host && entry.port===r.port;
-    if (r.type==="HTTP" || r.type==="HTTPS") return entry && entry.host===r.host && entry.port===r.port &&
+    if (r.type==="HTTP" || r.type==="HTTPS") return includeEntry && entry && entry.host===r.host && entry.port===r.port &&
       entry.kind.toUpperCase()===r.type && entry.path===r.path;
     if (chosen.some(h=>h.name.toLowerCase()===r.host)) return true;
     // An SNMP management address may differ from the service address. Require both a name match and unambiguous prior links.
@@ -47,4 +47,14 @@ export function recommend(resources:Resource[],selected:string[],entry:ReturnTyp
     const owners=hosts.filter(h=>linked.some(b=>h.keys.some(k=>b.resources.includes(k))));
     return owners.length===1 && chosen.includes(owners[0]) && r.label?.startsWith(owners[0].name+" ");
   }).map(r=>r.key);
+}
+
+export function suggestCheck(accessUrl:string|null,rules:BusinessRule[]) {
+  const entry = accessUrl && parseEntry(accessUrl);
+  if (entry) return {url:entry.url,inferred:false};
+  const [rule] = rules;
+  if (rules.length!==1 || !rule.host || !rule.path || /[{}:]/.test(rule.path) ||
+    (rule.port && ![80,443].includes(rule.port))) return null;
+  const guess = parseEntry((rule.port===80?"http":"https")+"://"+rule.host+rule.path+"/");
+  return guess ? {url:guess.url,inferred:true} : null;
 }
