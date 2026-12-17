@@ -1,5 +1,7 @@
+import { apiTotals } from "@/lib/api-routing";
 import { requireAdminSession } from "@/lib/api-auth";
 import { unlinkedAlerts } from "@/lib/alert-scope";
+import { ELIGIBLE_FACT_WHERE } from "@/lib/fact-eligibility";
 import prisma from "@/lib/prisma";
 
 type Task = {
@@ -21,7 +23,7 @@ export async function GET(req:Request) {
   const now=new Date();
   const range={gte:new Date(+now-86400000),lte:now};
   // Rank across all open cases before limiting. Ended signals cannot outrank live ones.
-  const [tasks,unlinked,newApis,attacks]=await Promise.all([
+  const [tasks,unlinked,newApis,attacks,confirmed]=await Promise.all([
     prisma.$queryRaw<Task[]>`
       SELECT i.id, i."businessName", i.importance, i.stage, i.assignee, i."openedAt", i."endedAt",
              s.title, s.severity, s.uncertain, count(*) OVER ()::int AS total
@@ -37,10 +39,11 @@ export async function GET(req:Request) {
         CASE i.importance WHEN '核心' THEN 0 WHEN '重要' THEN 1 ELSE 2 END,
         i."dueAt" ASC NULLS LAST, i."lastSeenAt" DESC, i.id LIMIT 5`,
     outsideIncidents(),
-    prisma.apiEndpoint.count({where:{resourceKind:"api",firstSeenAt:range,asset:{inventoryExcluded:false}}}),
+    apiTotals(prisma,range.gte).then(counts=>counts.total),
     prisma.attackObservation.groupBy({by:["outcome"],where:{occurredAt:range,asset:{inventoryExcluded:false}},_count:true}),
+    prisma.riskFact.count({where:{...ELIGIBLE_FACT_WHERE,status:"confirmed"}}),
   ]);
-  return Response.json({tasks,total:tasks[0]?.total??0,unlinked,newApis,
+  return Response.json({confirmed,tasks,total:tasks[0]?.total??0,unlinked,newApis,
     attacks:attacks.reduce((n,row)=>n+row._count,0),
     blocked:attacks.find(row=>row.outcome==="blocked")?._count??0,
     impacts:attacks.find(row=>row.outcome==="impact")?._count??0,

@@ -7,6 +7,8 @@ import { AgentNodes } from "./AgentNodes";
 import { AgentPackagesCard } from "@/components/AgentPackagesCard";
 import { LogSourcesPanel } from "@/components/LogSourcesPanel";
 import { SshDeployPanel } from "@/components/SshDeployPanel";
+import { KnowledgePanel, PassivePanel } from "./KnowledgePanel";
+import { ExternalAlertsPanel } from "./ExternalAlertsPanel";
 import { RuleSourcesPanel } from "./RuleSourcesPanel";
 import { RulesWhitelistsPanel } from "@/components/RulesWhitelistsPanel";
 import { Input } from "@/components/ui/Input";
@@ -20,10 +22,12 @@ import {
 
 export interface CollectorsTabProps {
   management?:boolean;
+  onAttacks?:()=>void;
+  onFact?:(id:string)=>void;
   onDataImported?: () => void;
 }
 
-type SubTab = "deploy" | "packages" | "agents" | "log-sources" | "har" | "rules" | "sources";
+type SubTab = "deploy" | "packages" | "agents" | "log-sources" | "har" | "rules" | "sources" | "knowledge" | "passive" | "external";
 
 interface HarImportResult { ok: boolean; parsedEvents: number; summary?: Record<string, unknown>; }
 
@@ -45,7 +49,8 @@ const AGENT_MODE_OPTIONS: SelectOption<ManualAgentMode>[] = [
   { value: "logs", label: "logs（只读访问日志）" },
 ];
 
-export function CollectorsTab({ onDataImported, management=false }: CollectorsTabProps) {
+export function CollectorsTab({ onDataImported,onFact,onAttacks, management=false }: CollectorsTabProps) {
+  const [reference,setReference]=useState<{source:string;topic:string}>();
   const [subTab, setSubTab] = useState<SubTab>(management?"agents":"log-sources");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -90,7 +95,7 @@ export function CollectorsTab({ onDataImported, management=false }: CollectorsTa
   }, [nodeQuery]);
 
   useEffect(() => {
-    if (subTab==="har" || subTab==="rules" || subTab==="sources" || subTab==="packages") return;
+    if (subTab==="external" || subTab==="passive" || subTab==="knowledge" || subTab==="har" || subTab==="rules" || subTab==="sources" || subTab==="packages") return;
     const start=setTimeout(loadAgents,subTab==="agents" && params.query ? 220 : 0);
     const timer=subTab==="deploy" ? undefined : setInterval(loadAgents,30000);
     return ()=>{clearTimeout(start);clearInterval(timer);agentRequest.current?.abort();};
@@ -159,15 +164,16 @@ export function CollectorsTab({ onDataImported, management=false }: CollectorsTa
   const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
   const serverUrl = `${origin}${appPath()}`;
   const tabs=management ? [["agents","节点与健康"],["deploy","部署与维护"],["packages","安装包下载"],["log-sources","日志源"]] as const :
-    [["log-sources","日志源"],["har","HAR 离线导入"],["rules","规则库与白名单"],["sources","外部规则源"]] as const;
+    [["log-sources","日志源"],["har","HAR 离线导入"],["rules","规则库与白名单"],["passive","被动检测"],["external","第三方告警"]] as const;
+  const activeTab = subTab === "sources" ? "rules" : subTab === "knowledge" ? "passive" : subTab;
   const changes=summary?.changes??agents.reduce((count,a)=>count+(a.status==="active"?a.logChanges??0:0),0);
   function clearTarget() {setUpgrade(undefined);setUninstallTargetId(null);}
   return (
     <div className="w-full min-w-0 space-y-4">
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
         {tabs.map(([id, label]) => (
-          <button key={id} type="button" onClick={() => { if (id!==subTab) {clearTarget(); setLogTarget("");} setSubTab(id); setError(null); }}
-            className={`rounded-lg px-3.5 py-1.5 text-sm font-medium transition ${subTab === id ? "bg-cyan-600 text-white shadow-sm hover:bg-cyan-500 active:bg-cyan-700 dark:bg-cyan-600 dark:text-white dark:hover:bg-cyan-500" : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"}`}>
+          <button key={id} type="button" aria-pressed={activeTab === id} onClick={() => { if (id!==subTab) {clearTarget(); setLogTarget(""); setReference(undefined);} setSubTab(id); setError(null); }}
+            className={`rounded-lg px-3.5 py-1.5 text-sm font-medium transition ${activeTab === id ? "bg-cyan-600 text-white shadow-sm hover:bg-cyan-500 active:bg-cyan-700 dark:bg-cyan-600 dark:text-white dark:hover:bg-cyan-500" : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"}`}>
             {label}{id==="log-sources" && changes>0 && <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-900">{changes} 项变化</span>}
           </button>
         ))}
@@ -357,8 +363,11 @@ ocula-agent --mode proxy --server ${serverUrl} --token ${createdToken} --listen 
         </div>
       )}
 
-      {subTab === "rules" && <RulesWhitelistsPanel />}
-      {subTab === "sources" && <RuleSourcesPanel />}
+      {subTab === "rules" && <RulesWhitelistsPanel onSources={()=>setSubTab("sources")} />}
+      {subTab === "knowledge" && <KnowledgePanel onFact={onFact} initialSource={reference?.source} initialTopic={reference?.topic} onPassive={()=>setSubTab("passive")}/>}
+      {subTab === "external" && <ExternalAlertsPanel onFact={onFact}/>}
+      {subTab === "passive" && <PassivePanel onFact={onFact} onAttacks={onAttacks} onReference={(source,topic)=>{setReference({source,topic});setSubTab("knowledge");}}/>}
+      {subTab === "sources" && <RuleSourcesPanel onBack={()=>setSubTab("rules")} />}
     </div>
   );
 }

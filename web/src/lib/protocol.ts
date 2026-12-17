@@ -23,14 +23,22 @@ export type SensitivityLevel = z.infer<typeof SensitivityLevelSchema>;
 export const AgentModeSchema = z.enum(["sniff", "proxy", "mirror", "replay", "logs", "unified"]);
 export type AgentMode = z.infer<typeof AgentModeSchema>;
 
+export const KeyEvidenceSchema = z.enum([
+  "pem_parsed", "pem_encrypted", "pem_fragment", "secret_complex", "secret_possible", "secret_weak",
+]);
+export type KeyEvidence = z.infer<typeof KeyEvidenceSchema>;
+
 export const IngestFindingSchema = z.object({
+  artifactSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  keyEvidence: KeyEvidenceSchema.optional(),
   direction: DirectionSchema,
   jsonPath: z.string().trim().min(1).max(512),
   dataType: z.string().trim().min(1).max(64),
   level: SensitivityLevelSchema,
   matchedCount: z.number().int().min(1).default(1),
   maskedSample: z.string().max(256).default(""),
-});
+}).refine(f => !f.keyEvidence || f.dataType === (f.keyEvidence.startsWith("pem_") ? "private_key" : "secret_key"),
+  { message: "Key evidence must match the finding type" });
 export type IngestFinding = z.infer<typeof IngestFindingSchema>;
 
 export const SecuritySignalTypeSchema = z.enum([
@@ -84,6 +92,8 @@ export const EphemeralRawSchema = z.object({
 export type EphemeralRaw = z.infer<typeof EphemeralRawSchema>;
 
 export const IngestEventSchema = z.object({
+  hasBusiness: z.boolean().optional(),
+  hasPacket: z.boolean().optional(),
   occurredAt: z
     .string()
     .min(1)

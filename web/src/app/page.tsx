@@ -56,6 +56,7 @@ export default function HomePage() {
   const [incidentScope, setIncidentScope] = useState<{id:string;name:string}>();
   const [monitorId, setMonitorId] = useState("");
   const [deviceView, setDeviceView] = useState<DeviceView>({});
+  const [priorityView,setPriorityView]=useState(false);
   const [factNavigation, setFactNavigation] = useState<FactNavigation>({});
   const [selectedAssetId, setSelectedAssetId] = useState<string | undefined>(
     undefined
@@ -180,6 +181,7 @@ export default function HomePage() {
     setIncidentId("");
     setIncidentScope(undefined);
     if (tab === "monitors") setMonitorId("");
+    setPriorityView(false);
     if (tab === "facts") setFactNavigation({});
     if (tab === "graph") {
       setGraphAssetId(undefined);
@@ -264,8 +266,9 @@ export default function HomePage() {
       backHome={fromHome && activeTab!=="health" && !role ? ()=>handleSidebarTabChange("health") : undefined}
     >
       {!role && (activeTab==="health" || fromHome) && <div hidden={activeTab!=="health"}>
-        <BusinessHealthTab visible={activeTab==="health"} onNavigateTab={tab=>{
+        <BusinessHealthTab visible={activeTab==="health"} onNavigateTab={(tab,priority)=>{
           handleSidebarTabChange(tab);
+          setPriorityView(!!priority);
           setFromHome(true);
           setUnlinked(tab==="alerts");
         }} onTask={id=>{
@@ -324,6 +327,7 @@ export default function HomePage() {
       {activeTab === "facts" && (
         <FactsTab
           key={`facts-${factNavigation.factId ?? "first"}-${factNavigation.ruleCode ?? ""}-${factNavigation.focusFromGraph ? "graph" : "default"}-${refreshKey}`}
+          initialConfirmed={priorityView && !factNavigation.factId && !factNavigation.ruleCode}
           initialFactId={factNavigation.factId}
           initialRuleCode={factNavigation.ruleCode}
           focusFromGraph={factNavigation.focusFromGraph}
@@ -338,7 +342,7 @@ export default function HomePage() {
       {activeTab === "behavior" && <BehaviorTab key={refreshKey} onSelectFact={handleSelectFact} />}
       {activeTab === "devices" && <DevicesTab key={refreshKey} view={deviceView} navigate={navigateDevice} />}
       {activeTab === "network" && <NetworkTab key={refreshKey} />}
-      {activeTab === "attack-events" && <AttackEventsTab key={refreshKey} onFact={handleSelectFact}
+      {activeTab === "attack-events" && <AttackEventsTab initialImpact={priorityView} key={refreshKey} onFact={handleSelectFact}
         onIncident={id=>{setIncidentScope(undefined);setIncidentId(id);setActiveTab("incidents");}}/>}
       {activeTab === "scans" && (
         <ActiveScanTab
@@ -349,7 +353,7 @@ export default function HomePage() {
       )}
       {activeTab==="agents" && !role && <CollectorsTab management/>}
       {activeTab === "collectors" && (
-        <CollectorsTab onDataImported={handleDataImported} />
+        <CollectorsTab onDataImported={handleDataImported} onAttacks={()=>handleSidebarTabChange("attack-events")} onFact={id=>handleSelectFact(id,{focusFromGraph:true})} />
       )}
     </AppShell>
   );

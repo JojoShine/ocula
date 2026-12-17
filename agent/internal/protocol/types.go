@@ -69,12 +69,14 @@ type SecuritySignal struct {
 
 // IngestFinding aligns 1:1 with web/src/lib/protocol.ts IngestFindingSchema.
 type IngestFinding struct {
-	Direction    string `json:"direction"`
-	JSONPath     string `json:"jsonPath"`
-	DataType     string `json:"dataType"`
-	Level        string `json:"level"`
-	MatchedCount int    `json:"matchedCount"`
-	MaskedSample string `json:"maskedSample"`
+	ArtifactSHA256 string `json:"artifactSha256,omitempty"`
+	KeyEvidence    string `json:"keyEvidence,omitempty"`
+	Direction      string `json:"direction"`
+	JSONPath       string `json:"jsonPath"`
+	DataType       string `json:"dataType"`
+	Level          string `json:"level"`
+	MatchedCount   int    `json:"matchedCount"`
+	MaskedSample   string `json:"maskedSample"`
 }
 
 // MaskedRequest aligns 1:1 with web/src/lib/protocol.ts MaskedRequestSchema.
@@ -131,8 +133,37 @@ type AttackTrace struct {
 	Traceparent string `json:"traceparent,omitempty"`
 }
 
+type RiskPacket struct {
+	RequestHeaders  map[string]string `json:"requestHeaders"`
+	ResponseHeaders map[string]string `json:"responseHeaders"`
+	QueryString     string            `json:"queryString,omitempty"`
+	RequestBody     string            `json:"requestBody,omitempty"`
+	ResponseBody    string            `json:"responseBody,omitempty"`
+	Truncated       bool              `json:"truncated"`
+}
+
+type BusinessSnapshot struct {
+	RequestHeaders map[string]string `json:"requestHeaders,omitempty"`
+	Request        map[string]any    `json:"request,omitempty"`
+	Response       map[string]any    `json:"response,omitempty"`
+}
+
+// PassiveHTTP is ephemeral, independently filtered on both sides of the transport.
+type PassiveHTTP struct {
+	RequestHeaders  map[string]string `json:"requestHeaders"`
+	ResponseHeaders map[string]string `json:"responseHeaders"`
+	Query           map[string]any    `json:"query,omitempty"`
+	Request         any               `json:"request,omitempty"`
+	Response        any               `json:"response,omitempty"`
+}
+
 // IngestEvent aligns 1:1 with web/src/lib/protocol.ts IngestEventSchema.
 type IngestEvent struct {
+	Packet                *RiskPacket        `json:"-"`
+	HasPacket             bool               `json:"hasPacket,omitempty"`
+	PassiveHTTP           *PassiveHTTP       `json:"passiveHttp,omitempty"`
+	Business              *BusinessSnapshot  `json:"-"`
+	HasBusiness           bool               `json:"hasBusiness,omitempty"`
 	OccurredAt            string             `json:"occurredAt"`
 	Host                  string             `json:"host"`
 	Method                string             `json:"method"`

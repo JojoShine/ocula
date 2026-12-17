@@ -44,6 +44,25 @@ describe("request packet preview", () => {
     expect(html).not.toContain("<details");
   });
 
+  it("shows selected business fields in place without treating them as a full HTTP capture", () => {
+    const html = renderToStaticMarkup(React.createElement(RequestPacketView, {
+      method: "POST",
+      path: "/orders",
+      request: { headerKeys: ["Authorization", "Content-Type", "Cookie"], contentType: "application/json" },
+      businessPacket: {
+        requestHeaders: { "content-type": "application/json; charset=UTF-8", "accept-encoding": "gzip, br",
+          authorization: "Bearer fixture", cookie: "fixture", "x-unknown": "fixture" },
+        requestBody: '{"filters.pageIndex":3}', responseBody: '{"menuName":"订单管理"}',
+      },
+    }));
+    expect(html).toContain("content-type: application/json; charset=UTF-8");
+    expect(html).toContain("accept-encoding: gzip, br");
+    expect(html).toContain("authorization: [已遮蔽]");
+    expect(html).toContain("filters.pageIndex");
+    expect(html).toContain("订单管理");
+    expect(html).not.toMatch(/fixture|完整请求报文|请求体（脱敏字段结构）/);
+  });
+
   it("states when the historical request had no recorded header or body", () => {
     const html = renderToStaticMarkup(
       React.createElement(RequestPacketView, {

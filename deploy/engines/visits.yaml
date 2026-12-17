@@ -1,0 +1,26 @@
+name: ocula/visits
+filter: "evt.Line.Labels.type == 'ocula'"
+onsuccess: next_stage
+statics:
+  - meta: service
+    value: http
+  - meta: log_type
+    value: http_access-log
+  - target: evt.StrTime
+    expression: JsonExtract(evt.Line.Raw, "at")
+  - meta: source_ip
+    expression: JsonExtract(evt.Line.Raw, "ip")
+  - meta: http_status
+    expression: JsonExtract(evt.Line.Raw, "status")
+  - meta: http_path
+    expression: JsonExtract(evt.Line.Raw, "path")
+  - meta: http_verb
+    expression: JsonExtract(evt.Line.Raw, "method")
+  - meta: target_fqdn
+    expression: JsonExtract(evt.Line.Raw, "host")
+  - parsed: target_fqdn
+    expression: JsonExtract(evt.Line.Raw, "host")
+  - parsed: verb
+    expression: JsonExtract(evt.Line.Raw, "method")
+  - parsed: static_ressource
+    expression: JsonExtract(evt.Line.Raw, "static")

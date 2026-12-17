@@ -1,0 +1,20 @@
+title: Successful HTTP diagnostic method
+id: 5411a969-0afd-4abe-9799-11a9f96e3de1
+logsource:
+  category: webserver
+detection:
+  selection:
+    method: [TRACE, CONNECT]
+    status: [200, 204, 206]
+  condition: selection
+level: low
+---
+title: Repeated gateway errors on an API
+id: ffbcb82a-8319-44eb-a1fd-5111a5ac05f2
+logsource:
+  category: webserver
+detection:
+  selection:
+    status: [502, 503, 504]
+  condition: selection
+level: low

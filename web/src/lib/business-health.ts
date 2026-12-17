@@ -7,6 +7,7 @@ export const windowCount = 12;
 export const thresholds = { known:50, failures:5, rate:5, increase:2 };
 
 export type HealthEndpoint = {
+  observed?:string[]|null; routed?:string[]|null;
   businessId:string; host:string; observedPort:number; method:string; normalizedPath:string;
 };
 type Counts = { requests:number; known:number; failures:number };
@@ -61,22 +62,34 @@ export function businessHealth(systems:Business[], resources:Resource[], endpoin
     const resources = s.resources.map(key=>linked.get(key));
     const web = resources.filter((r):r is Resource=>!!r && !r.paused && ["HTTP","HTTPS"].includes(r.type));
     const down = web.length > 0 && web.every(r=>r.state==="异常" && r.confirmedDown);
-    const state:HealthState = down ? "业务故障"
-      : abnormalWindows || s.state==="资源异常" ? "运行异常"
-      : s.state==="监控不完整" ? "监控不完整"
-      : s.apis && !current.requests ? "业务空闲" : "运行正常";
+    const collectors = s.collectors??[];
+    const unhealthy = collectors.filter(c=>c.state!=="正常");
+    const active = web.some(r=>r.state==="正常");
+    const passive = s.apis>0 && collectors.length>0 && !unhealthy.length;
     const reasons: string[] = [];
     if (down) reasons.push("全部启用的 HTTP(S) 检查均连续失败至少 3 次");
     else if (s.state==="资源异常") reasons.push("关联资源异常或存在未恢复的告警");
+    if (abnormalWindows) reasons.push("近 5 分钟 5xx 错误率异常");
+    for (const c of unhealthy) reasons.push(c.name+" · "+c.reason);
     if (s.state==="监控不完整") {
-      if (!web.length) reasons.push("未启用 HTTP(S) 检查");
-      const gaps = new Set(resources.map(r=>r?.state ?? "不可用"));
+      const gaps = new Set(resources.filter(r=>!(r?.paused && ["HTTP","HTTPS"].includes(r.type))).map(r=>r?.state ?? "不可用"));
       for (const gap of gaps) if (gap !== "正常") reasons.push("关联资源" + gap);
     }
-    if (state==="业务空闲") reasons.push("近 5 分钟未观测到已关联 API 请求");
     if (!s.apis) reasons.push("未关联 API，无法判断访问量");
+    // A fresh response is evidence of activity. Silence needs a verified collection path.
+    const observed = current.requests ? current.known>current.failures : passive;
+    if (!down && !abnormalWindows && s.state!=="资源异常" && !active && !observed && !unhealthy.length) {
+      if (current.requests) reasons.push(current.known ? "仅观测到 5xx，样本不足以判定异常" : "缺少有效响应状态码");
+      else if (s.apis) reasons.push("未匹配到有效的流量采集节点");
+      if (!web.length) reasons.push("未启用 HTTP(S) 检查");
+    }
+    const state:HealthState = down ? "业务故障"
+      : abnormalWindows || s.state==="资源异常" ? "运行异常"
+      : s.state==="监控不完整" || unhealthy.length || (!active && !observed) ? "监控不完整"
+      : passive && !current.requests ? "业务空闲" : "运行正常";
+    if (state==="业务空闲") reasons.push("采集链路正常，近 5 分钟未观测到已关联 API 请求");
     return {
-      reasons,needsCheck:!web.length,checkSuggestion:web.length ? null : suggestCheck(s.accessUrl,s.rules),
+      reasons,collectors,activeChecks:web.length,passive,needsCheck:!web.length,checkSuggestion:web.length ? null : suggestCheck(s.accessUrl,s.rules),
       id:s.id,name:s.name,importance:s.importance,environment:s.environment,owner:s.owner,apis:s.apis,
       alerts:s.alerts,risks:s.risks,resourceState:s.state,state,
       availability:s.total ? 100*s.success/s.total : null,
@@ -125,7 +138,12 @@ export function healthPage(snapshot: BusinessHealth, page: number, size: number,
   const pagination = buildPaginationMeta(matches.length, page, size);
   const start = (pagination.page - 1) * size;
   return {
-    at: snapshot.at, counts, pagination, traffic: summarizeTraffic(snapshot.systems),
+    at: snapshot.at, counts, pagination,
+    coverage: {
+      active:snapshot.systems.filter(s=>s.activeChecks>0).length,
+      passive:snapshot.systems.filter(s=>s.passive).length,
+    },
+    traffic: summarizeTraffic(snapshot.systems),
     systems: matches.slice(start, start + size),
   };
 }

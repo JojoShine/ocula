@@ -7,6 +7,7 @@ export { BUILTIN_RULE_VERSION };
 
 export interface BuiltinRiskRuleSeed {
   code: string;
+  mode?: "observe" | "enforce";
   name: string;
   description: string;
   category: string;
@@ -21,12 +22,12 @@ export interface BuiltinRiskRuleSeed {
 }
 
 export const BUILTIN_RISK_RULES: BuiltinRiskRuleSeed[] = [
-  ...BEHAVIOR_RULES.map(rule => ({ ...rule, cveId: null, enabled: true, isBuiltin: true, ruleConfigJson: {} })),
+  ...BEHAVIOR_RULES.map(rule => ({ ...rule, mode:rule.code==="BEHAVIOR_PAGED"?"observe" as const:"enforce" as const, cveId: null, enabled: true, isBuiltin: true, ruleConfigJson: {} })),
   {
     code: "UNAUTH_SENSITIVE_PLAINTEXT",
-    name: "未鉴权接口返回高敏明文数据",
+    name: "敏感字段返回，鉴权待核实",
     description:
-      "接口在未携带鉴权凭据（authType=none）的情况下返回 L3/L4 级敏感信息（如身份证、银行卡、手机号、密钥等），存在直接数据泄露风险。",
+      "旁路未识别常规凭据且响应出现高敏字段。需核实网关、签名及业务授权，单凭字段匹配不能证明匿名访问。",
     category: "authentication",
     severity: "critical",
     owaspApiTag: "API2:2023",
@@ -46,7 +47,7 @@ export const BUILTIN_RISK_RULES: BuiltinRiskRuleSeed[] = [
     code: "BULK_SENSITIVE_EXPORT",
     name: "单次响应大批量明文导出敏感数据",
     description:
-      "单次响应的 L3/L4 级敏感数据达到 20 条，手机号按不同号码计数。",
+      "单次响应中同类高敏值去重后至少 20 个。多列不累加，仅有字段命中次数时不判定批量导出。",
     category: "data_exposure",
     severity: "high",
     owaspApiTag: "API3:2023",
@@ -110,7 +111,7 @@ export const BUILTIN_RISK_RULES: BuiltinRiskRuleSeed[] = [
     code: "SHADOW_API_SENSITIVE_FLOW",
     name: "影子接口携带高敏数据流转",
     description:
-      "未纳管接口存在 L3/L4 数据流转。携带明确凭据的成功 GET 请求仅返回 1–4 条手机号且无其他安全信号时，默认按中危处理。",
+      "未纳管接口返回高敏字段时默认进入观察。请求体仅记入字段清单，未鉴权返回、凭证泄露和批量导出由独立规则评估。",
     category: "inventory",
     severity: "high",
     owaspApiTag: "API9:2023",
@@ -529,7 +530,7 @@ export async function seedBuiltinRules(prisma: PrismaClient): Promise<number> {
         data: {
           ...rule,
           ruleVersion: BUILTIN_RULE_VERSION,
-          mode: "enforce",
+          mode: rule.mode ?? "enforce",
           baselineUpdatedAt: now,
         },
       });

@@ -1,8 +1,12 @@
+import { factKnowledge } from "@/lib/knowledge";
+import { computePriorityScore } from "@/lib/ingest";
+import { factReview, evidenceReview } from "@/lib/risk-review";
+import { captureProof, verificationHistory, verificationInput } from "@/lib/fact-verification";
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
-import { revealBatchPersistentRawEvidence } from "@/lib/ephemeral-vault";
+import { getBatchPersistentRawEvidenceStatus, revealBatchPersistentRawEvidence } from "@/lib/ephemeral-vault";
 import {
   jsonError,
   parseJsonBody,
@@ -16,6 +20,7 @@ import {
 import { RISK_EVIDENCE_WHERE, isFactEligible } from "@/lib/fact-eligibility";
 
 const PatchFactSchema = z.object({
+  verification: verificationInput.optional(),
   status: z
     .enum(["open", "confirmed", "false_positive", "fixed", "accepted", "observing"])
     .optional(),
@@ -87,12 +92,41 @@ export async function GET(
   const { _count: _factCount, ...factData } = fact;
   void _factCount;
 
-  const evidenceIds = factData.evidences.map((ev) => ev.id);
-  const revealedMap = await revealBatchPersistentRawEvidence(evidenceIds);
+  const businessIds = new Set(factData.evidences.filter(ev => {
+    const meta = ev.maskedRequestJson;
+    return meta && typeof meta==="object" && !Array.isArray(meta) && meta.businessSnapshot===true;
+  }).map(ev=>ev.id));
+  const masked = new URL(req.url).searchParams.get("masked") === "1";
+  const legacyIds = masked ? [] : factData.evidences.filter(ev=>!businessIds.has(ev.id)).map(ev=>ev.id);
+  const [revealedMap, snapshotStatus, verifications, knowledge] = await Promise.all([
+    revealBatchPersistentRawEvidence(legacyIds),
+    getBatchPersistentRawEvidenceStatus(masked ? factData.evidences.map(ev=>ev.id) : [...businessIds]),
+    ["confirmed", "fixed"].includes(fact.status) ? verificationHistory(prisma, id, fact.reopenCount) : [],
+    factKnowledge(prisma,id,fact.reopenCount),
+  ]);
 
+  const review = factReview(factData, factData.evidences[0]);
+  if (factData.status === "observing" && evidenceReview(factData.evidences[0]?.maskedRequestJson)?.confidence!=="watch") {
+    const audit = await prisma.auditLog.findFirst({
+      where: {targetType:"risk_fact",targetId:id,action:"fact.review.v1"},
+      orderBy:{createdAt:"desc"},select:{detailJson:true},
+    });
+    const reason = z.object({reason:z.string()}).safeParse(audit?.detailJson);
+    if (reason.success) review.reason = reason.data.reason;
+  }
   const factWithEphemeralFlags = {
     ...factData,
+    verifications,
+    knowledge,
+    review,
     evidences: factData.evidences.map((ev) => {
+      if (masked || businessIds.has(ev.id)) {
+        const snapshot = snapshotStatus.get(ev.id);
+        const meta=ev.maskedRequestJson;
+        const packetAvailable=!!snapshot && !!meta && typeof meta==="object" && !Array.isArray(meta) && meta.packetSnapshot===true;
+        return {...ev, packetAvailable, businessAvailable:!packetAvailable && businessIds.has(ev.id) && !!snapshot, ephemeralAvailable:!!snapshot, rawPacket:null,
+          ephemeralExpiresAt:snapshot?.expiresAt ?? null,rawStorageMode:snapshot?.storage ?? "none"};
+      }
       const revealed = revealedMap.get(ev.id);
       if (revealed) {
         return {
@@ -136,7 +170,7 @@ export async function GET(
       fact: factWithEphemeralFlags,
       sensitiveFields: fact.endpoint.sensitiveFields,
     },
-    hasAnyRawPacket
+    masked || hasAnyRawPacket || businessIds.size > 0
       ? {
           headers: {
             "Cache-Control": "no-store",
@@ -161,13 +195,14 @@ export async function PATCH(
 
   const parsed = PatchFactSchema.safeParse(body.data);
   if (!parsed.success) {
-    return jsonError("Invalid fact update payload", 400, parsed.error.flatten());
+    return jsonError(parsed.error.flatten().fieldErrors.verification
+      ? "请检查核验依据和说明，避免填写敏感信息" : "Invalid fact update payload", 400, parsed.error.flatten());
   }
 
   const existing = await prisma.riskFact.findUnique({
     where: { id },
     include: {
-      asset: { select: { inventoryExcluded: true } },
+      asset: { select: { inventoryExcluded: true, exposure:true, environment:true } },
       rule: { select: { code: true } },
       endpoint: {
         include: {
@@ -210,12 +245,35 @@ export async function PATCH(
   }
 
   const data = parsed.data;
+  const check = data.verification;
+  if (check && (data.status !== (check.step === "passed" ? "fixed" : "confirmed") || data.addWhitelist)) {
+    return jsonError("核验记录与处置动作不一致", 400);
+  }
+  if (check && check.step !== "confirm" && existing.status !== "confirmed") {
+    return jsonError("仅已确认风险可登记复核结果", 409);
+  }
+  const impact=check?.impact;
+  const severity=impact && (existing.severity==="critical" || impact==="bulk" || impact==="cross_account" ? "critical" : "high");
   const markingFalsePositive = data.status === "false_positive";
-  const { updatedFact, createdWhitelist } = await prisma.$transaction(
+  const result = await prisma.$transaction(
     async (tx) => {
+      const step = check?.step ?? (data.status === "confirmed" ? "confirm" : data.status === "fixed" ? "fixed" : null);
+      if (step) {
+        const proof = step === "confirm" ? await captureProof(tx,id,check?.evidenceId) : null;
+        if (step === "confirm" && !proof) return null;
+        await tx.auditLog.create({data:{
+          actor:auth.username,action:"fact.verification",targetType:"risk_fact",targetId:id,
+          detailJson:{step,proof,...(impact && {impact,previousSeverity:existing.severity,severity}),cycle:existing.reopenCount,method:check?.method ?? "manual",summary:check?.summary ?? ""},
+        }});
+      }
       const updated = await tx.riskFact.update({
-        where: { id },
+        where: { id, status:existing.status, reopenCount:existing.reopenCount, excludedAt:null },
         data: {
+          ...(severity && {severity,priorityScore:computePriorityScore({
+            severity,exposure:existing.asset.exposure,environment:existing.asset.environment,
+            isShadow:existing.endpoint.isShadow,maxAffectedRecords:existing.maxAffectedRecords,
+            occurrenceCount:existing.occurrenceCount,reopenCount:existing.reopenCount,
+          })}),
           ...(data.status !== undefined ? { status: data.status } : {}),
           ...(markingFalsePositive
             ? {
@@ -277,7 +335,12 @@ export async function PATCH(
 
       return { updatedFact: updated, createdWhitelist: whitelist };
     }
-  );
+  ).catch((error:unknown) => {
+    if (error && typeof error === "object" && "code" in error && error.code === "P2025") return null;
+    throw error;
+  });
+  if (!result) return jsonError("风险状态或证据已变化，请刷新后重试",409);
+  const {updatedFact,createdWhitelist} = result;
 
   await writeAuditLog({
     actor: auth.username,

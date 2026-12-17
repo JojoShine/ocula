@@ -35,7 +35,10 @@ type SniffConfig struct {
 	MaxInspectBytes     int
 	Salt                string
 	IncludeEphemeralRaw bool
+	RiskBusinessFields  bool
+	RiskHTTPPackets     bool
 	RawEvidenceHost     string
+	PassiveHTTPPaths    []string
 	Logger              *log.Logger
 	OnReady             func()
 }
@@ -50,7 +53,10 @@ type StreamConfig struct {
 	CleanupInterval     time.Duration
 	Salt                string
 	IncludeEphemeralRaw bool
+	RiskBusinessFields  bool
+	RiskHTTPPackets     bool
 	RawEvidenceHost     string
+	PassiveHTTPPaths    []string
 	OnEvent             func(protocol.IngestEvent)
 }
 
@@ -74,14 +80,10 @@ type flowKey struct {
 	a, b tcpEndpoint
 }
 
-type seenSeg struct {
-	seq uint32
-	len int
-}
-
 type dirState struct {
 	buf      []byte
-	seen     map[seenSeg]struct{}
+	next     uint32
+	started  bool
 	fin      bool
 	overflow bool
 }
@@ -95,11 +97,13 @@ type parsedHTTPReq struct {
 	rawQuery   string
 	headers    http.Header
 	body       string
+	hasBody    bool
 	truncated  bool
 	sourceIP   string
 }
 
 type tcpFlow struct {
+	invalid     bool
 	key         flowKey
 	clientDir   int // -1 unknown, 0 = a->b, 1 = b->a
 	dirs        [2]dirState
@@ -108,7 +112,7 @@ type tcpFlow struct {
 }
 
 // HTTPStreamReassembler parses Ethernet/SLL + IPv4 + TCP frames, deduplicates
-// loopback frames by (dir, seq, payloadLen), reassembles HTTP/1.x pairs, and
+// loopback frames by TCP sequence, reassembles contiguous HTTP/1.x pairs, and
 // emits sanitized protocol.IngestEvent values.
 type HTTPStreamReassembler struct {
 	cfg      StreamConfig
@@ -236,11 +240,11 @@ func (r *HTTPStreamReassembler) ProcessPacket(raw []byte) {
 
 	now := time.Now().UTC()
 	flow, exists := r.flows[key]
-	if !exists {
+	if !exists || (flags&0x12 == 0x02) {
 		if flags&0x04 != 0 { // ignore RST for unknown flow
 			return
 		}
-		if len(r.flows) >= r.cfg.MaxFlows {
+		if !exists && len(r.flows) >= r.cfg.MaxFlows {
 			r.evictOldestLocked()
 		}
 		flow = &tcpFlow{
@@ -248,8 +252,6 @@ func (r *HTTPStreamReassembler) ProcessPacket(raw []byte) {
 			clientDir: -1,
 			lastSeen:  now,
 		}
-		flow.dirs[0].seen = make(map[seenSeg]struct{}, 16)
-		flow.dirs[1].seen = make(map[seenSeg]struct{}, 16)
 		r.flows[key] = flow
 	}
 	flow.lastSeen = now
@@ -263,16 +265,38 @@ func (r *HTTPStreamReassembler) ProcessPacket(raw []byte) {
 	}
 
 	ds := &flow.dirs[dir]
-	if len(payload) > 0 && !ds.overflow {
-		seg := seenSeg{seq: seq, len: len(payload)}
-		if _, dup := ds.seen[seg]; dup {
-			return // Deduplicate loopback OUTGOING+INCOMING duplicate frames
+	if flow.invalid {
+		return
+	}
+	if flags&0x02 != 0 {
+		seq++
+		if !ds.started {
+			ds.next, ds.started = seq, true
 		}
-		if len(ds.seen) > 1024 {
-			clear(ds.seen)
+	}
+	if len(payload) > 0 {
+		if ds.started {
+			delta := int32(seq - ds.next)
+			if delta > 0 {
+				// A gap may hide an entire request/response. Never guess FIFO alignment.
+				flow.invalidate()
+				return
+			}
+			if delta < 0 {
+				overlap := -int64(delta)
+				if overlap >= int64(len(payload)) {
+					return
+				}
+				payload = payload[overlap:]
+			}
+		} else {
+			ds.next, ds.started = seq, true
 		}
-		ds.seen[seg] = struct{}{}
-
+		ds.next += uint32(len(payload))
+		if ds.overflow {
+			flow.invalidate()
+			return
+		}
 		if len(ds.buf)+len(payload) > r.cfg.MaxBufBytes {
 			remain := r.cfg.MaxBufBytes - len(ds.buf)
 			if remain > 0 {
@@ -293,6 +317,12 @@ func (r *HTTPStreamReassembler) ProcessPacket(raw []byte) {
 	if flow.dirs[0].fin && flow.dirs[1].fin {
 		delete(r.flows, key)
 	}
+}
+
+func (flow *tcpFlow) invalidate() {
+	flow.invalid = true
+	flow.pendingReqs = nil
+	flow.dirs = [2]dirState{}
 }
 
 func (r *HTTPStreamReassembler) evictOldestLocked() {
@@ -343,13 +373,32 @@ func (r *HTTPStreamReassembler) tryParseFlowLocked(flow *tcpFlow, now time.Time)
 			break
 		}
 		flow.dirs[cDir].buf = flow.dirs[cDir].buf[consumed:]
-		if req != nil && len(flow.pendingReqs) < 32 {
-			flow.pendingReqs = append(flow.pendingReqs, req)
+		if req == nil || len(flow.pendingReqs) >= 32 {
+			flow.invalidate()
+			return
 		}
+		flow.pendingReqs = append(flow.pendingReqs, req)
 	}
 
 	// Parse all complete HTTP responses from server->client stream (or prefix on overflow) and pair FIFO.
-	for len(flow.dirs[sDir].buf) > 0 && len(flow.pendingReqs) > 0 {
+	for len(flow.dirs[sDir].buf) > 0 {
+		if len(flow.pendingReqs) == 0 {
+			// An interim response can arrive while the client is still sending the body.
+			if len(flow.dirs[cDir].buf) == 0 {
+				flow.invalidate()
+				return
+			}
+			if !bytes.Contains(flow.dirs[sDir].buf, []byte("\r\n\r\n")) {
+				return
+			}
+			status, _, _, _, n, _, ok := tryParseHTTPResponse(flow.dirs[sDir].buf, "", false, false)
+			if ok && status >= 100 && status < 200 && status != 101 {
+				flow.dirs[sDir].buf = flow.dirs[sDir].buf[n:]
+				continue
+			}
+			flow.invalidate()
+			return
+		}
 		headReq := flow.pendingReqs[0]
 		statusCode, resHeaders, resBody, resBytes, consumed, resTruncated, complete := tryParseHTTPResponse(
 			flow.dirs[sDir].buf, headReq.method, flow.dirs[sDir].fin, flow.dirs[sDir].overflow,
@@ -358,6 +407,13 @@ func (r *HTTPStreamReassembler) tryParseFlowLocked(flow *tcpFlow, now time.Time)
 			break
 		}
 		flow.dirs[sDir].buf = flow.dirs[sDir].buf[consumed:]
+		if statusCode == 101 || (headReq.method == "CONNECT" && statusCode/100 == 2) {
+			flow.invalidate()
+			return
+		}
+		if statusCode/100 == 1 {
+			continue
+		}
 		flow.pendingReqs = flow.pendingReqs[1:]
 
 		if isOculaInternalPath(headReq.rawPath, r.cfg.OculaBasePath) {
@@ -388,6 +444,28 @@ func (r *HTTPStreamReassembler) tryParseFlowLocked(flow *tcpFlow, now time.Time)
 			IncludeEphemeralRaw: includeRaw,
 			Truncated:           headReq.truncated || resTruncated,
 		})
+		if r.cfg.RiskBusinessFields && passiveScope(r.cfg, headReq) {
+			if r.cfg.RiskHTTPPackets {
+				ev.Packet = riskPacket(headReq, resHeaders, resBody, resBytes, resTruncated)
+				ev.HasPacket = ev.Packet != nil
+				// The ordinary receipt must never carry query values or a free-form
+				// response preview alongside the separately requested evidence.
+				ev.MaskedRequest.MaskedQuery = ""
+				ev.MaskedResponseSnippet = ""
+			}
+			if !headReq.truncated && !resTruncated {
+				ev.PassiveHTTP = passivePair(headReq, resHeaders, resBody)
+			}
+		}
+		if r.cfg.RiskBusinessFields && !headReq.truncated && !resTruncated && (len(ev.Findings) > 0 || len(ev.SecuritySignals) > 0) {
+			request := businessFields(headReq.body, headReq.headers.Get("Content-Type"))
+			response := businessFields(resBody, resHeaders.Get("Content-Type"))
+			headers := businessHeaders(headReq.headers)
+			if len(headers)+len(request)+len(response) > 0 {
+				ev.Business = &protocol.BusinessSnapshot{RequestHeaders: headers, Request: request, Response: response}
+				ev.HasBusiness = true
+			}
+		}
 		if slices.ContainsFunc(ev.Findings, func(f protocol.IngestFinding) bool {
 			return f.Direction == protocol.DirectionRequestBody && f.DataType == protocol.DataTypePassword
 		}) {
@@ -504,6 +582,7 @@ func tryParseHTTPRequest(buf []byte, clientEP, serverEP tcpEndpoint, now time.Ti
 		rawQuery:   req.URL.RawQuery,
 		headers:    req.Header,
 		body:       bodyText,
+		hasBody:    len(rawBody) > 0,
 		truncated:  truncated,
 		sourceIP:   sourceIP,
 	}, consumed, true

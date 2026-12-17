@@ -373,3 +373,51 @@ func TestParseProcNetTCPAndPortsFlag(t *testing.T) {
 		t.Fatalf("ParsePortsFlag(list) = (%v, %v, %v)", auto, ports, err)
 	}
 }
+
+func TestHTTPStreamPairIntegrity(t *testing.T) {
+	const request = "GET /favicon.ico HTTP/1.1\r\nHost: example.test\r\n\r\n"
+	const response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+	const info = "HTTP/1.1 100 Continue\r\n\r\n"
+	for _, tc := range []struct {
+		name    string
+		packets []string
+		want    int
+	}{
+		{"orphan response", []string{response, request}, 0},
+		{"informational", []string{request, info + response}, 1},
+		{"request gap", []string{request, "gap", request, response}, 0},
+		{"response gap", []string{request, response, request, "server gap", response}, 1},
+		{"pipeline", []string{request + request, response + response}, 2},
+		{"tuple reuse", []string{request, "syn", response}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sink := newMemorySink()
+			stream := NewHTTPStreamReassembler(StreamConfig{Ports: []uint16{8080}}, sink)
+			client, server := uint32(1000), uint32(5000)
+			for _, p := range tc.packets {
+				switch p {
+				case "gap":
+					client += 100
+				case "server gap":
+					server += 80
+				case "syn":
+					stream.ProcessPacket(buildEthIPv4TCPFrame("192.0.2.10", "192.0.2.11", 55111, 8080, 9000, 2, nil, 0))
+				case request, request + request:
+					stream.ProcessPacket(buildEthIPv4TCPFrame("192.0.2.10", "192.0.2.11", 55111, 8080, client, 0x18, []byte(p), 0))
+					client += uint32(len(p))
+				default:
+					stream.ProcessPacket(buildEthIPv4TCPFrame("192.0.2.11", "192.0.2.10", 8080, 55111, server, 0x18, []byte(p), 0))
+					server += uint32(len(p))
+				}
+			}
+			if len(sink.events) != tc.want {
+				t.Fatalf("got %d want %d", len(sink.events), tc.want)
+			}
+			for _, ev := range sink.events {
+				if ev.StatusCode != 200 {
+					t.Fatal(ev.StatusCode)
+				}
+			}
+		})
+	}
+}

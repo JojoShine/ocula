@@ -1,3 +1,7 @@
+import { packetAgent,packetScope } from "@/lib/risk-packet";
+import type { BusinessRule } from "@/lib/business";
+import { enqueuePassive } from "@/lib/passive-http";
+import { attachBusinessEvidence, businessDelivery } from "@/lib/business-evidence";
 import { captureScope } from "@/lib/unified-overlap";
 import { collections } from "@/lib/agent-log-sources";
 import { acceptsLogs, desiredPolicy, matchesMode } from "@/lib/agent-policy";
@@ -66,6 +70,15 @@ export async function POST(req: Request) {
     return jsonError("Invalid JSON payload", 400);
   }
 
+  const vaultReady = Boolean(process.env.OCULA_VAULT_KEY?.trim());
+  if (rawPayload && typeof rawPayload==="object" && "businessEvidence" in rawPayload) {
+    if (auth.agent.mode!=="unified" || !desiredPolicy(auth.agent.collectionPolicy).network || !vaultReady)
+      return jsonError("Business evidence unavailable",403);
+    const delivery=businessDelivery.safeParse(rawPayload);
+    if (!delivery.success) return jsonError("Invalid business fields",400);
+    const stored=await attachBusinessEvidence(prisma,auth.agent.id,delivery.data.businessEvidence);
+    return NextResponse.json({stored},{headers:{"Cache-Control":"no-store"}});
+  }
   const parsed = IngestBatchRequestSchema.safeParse(rawPayload);
   if (!parsed.success) {
     return jsonError(
@@ -100,7 +113,12 @@ export async function POST(req: Request) {
 
   const attackAuditTrusted = (process.env.OCULA_ATTACK_AUDIT_AGENT_IDS ?? "").split(",")
     .some((id) => id.trim() === auth.agent.id);
+  const business:{index:number;id:string;packet?:boolean}[]=[];
+  const rules=unified && vaultReady && events.some(e=>e.hasPacket) && packetAgent(auth.agent.id)
+    ? (await prisma.businessSystem.findMany({select:{rules:true}})).flatMap(s=>s.rules as BusinessRule[]) : [];
   const summary = await ingestEvents(parsed.data.events, {
+    ...(unified && vaultReady && {businessRequests:business}),
+    ...(rules.length>0 && {packetScope:(host:string,path:string,port:number)=>packetScope(rules,host,path,port)}),
     agentId: auth.agent.id,
     ...(unified ? { unifiedSource:"network", captureScope:scope, sniffTraffic:true } : {}),
     ...(["sniff", "proxy", "mirror"].includes(auth.agent.mode) && mode === auth.agent.mode &&
@@ -111,6 +129,15 @@ export async function POST(req: Request) {
       ? { sniffTraffic: true }
       : {}),
   });
+
+  if (unified && vaultReady) {
+    try {
+      await enqueuePassive(prisma, auth.agent.id, events, rawPayload);
+    } catch {
+      // A full detector queue must not cause the Agent to replay an accepted batch.
+      console.warn("Passive HTTP queue unavailable");
+    }
+  }
 
   await prisma.agentNode.update({
     where: { id: auth.agent.id },
@@ -125,5 +152,6 @@ export async function POST(req: Request) {
     ok: true,
     accepted: parsed.data.events.length,
     summary,
+    ...(business.length && {business}),
   });
 }

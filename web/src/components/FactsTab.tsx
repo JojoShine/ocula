@@ -11,13 +11,16 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
-  ShieldAlert,
   ShieldCheck,
   ShieldOff,
-  Sparkles,
   X,
 } from "lucide-react";
-import { hasRawHttpPacket } from "@/lib/request-packet";
+import { FactKnowledge } from "./KnowledgePanel";
+import type { KnowledgeBinding } from "@/lib/knowledge";
+import { FactVerification } from "./FactVerification";
+import type { Verification, VerificationInput } from "@/lib/fact-verification";
+import type { FactPort } from "@/lib/fact-groups";
+import { ATTACK_RULES, PRACTICE_RULES, KEY_LABEL, HEADER_RULE, QUERY_RULE, AUTH_REVIEW, AUTH_GUIDANCE, evidenceAuthHint, historicalNumberLabel, CONFIDENCE, evidenceReview, type RiskReview } from "@/lib/risk-review";
 import { BehaviorDetail } from "@/components/BehaviorTab";
 import { EvidenceDetailDrawer } from "@/components/EvidenceDetailDrawer";
 import { Input } from "@/components/ui/Input";
@@ -39,6 +42,7 @@ import {
 } from "@/lib/ui-types";
 
 export interface FactsTabProps {
+  initialConfirmed?: boolean;
   initialFactId?: string;
   initialRuleCode?: string;
   focusFromGraph?: boolean;
@@ -46,6 +50,8 @@ export interface FactsTabProps {
 }
 
 interface FactItem extends FactListItemDTO {
+  review?: RiskReview;
+  ports?: FactPort[];
   reopenCount?: number;
   assignee?: string | null;
   resolutionNote?: string | null;
@@ -59,6 +65,37 @@ interface FactDetailDTO extends FactItem {
     remediation: string;
   };
   evidences: EvidenceItem[];
+  knowledge?:KnowledgeBinding|null;
+  verifications?: Verification[];
+}
+
+function riskTitle(fact:FactItem, evidence?:Pick<FactEvidenceDTO,"matchedDataTypes"> | null) {
+  const types=evidence?.matchedDataTypes;
+  const route=" ("+fact.endpoint.method+" "+fact.endpoint.normalizedPath+")";
+  if (fact.status!=="confirmed" && fact.rule.code==="SECRET_KEY_RESPONSE_LEAK" && fact.review?.keyEvidence) {
+    return KEY_LABEL[fact.review.keyEvidence]+route;
+  }
+  if (fact.status!=="confirmed" && fact.rule.code==="SECRET_KEY_RESPONSE_LEAK" && types?.includes("private_key")) {
+    return "疑似私钥片段，待核实"+route;
+  }
+  if (fact.rule.code===QUERY_RULE && fact.severity==="low" && types?.length===1 && types[0]==="jwt") return "URL 查询参数含 JWT 格式值"+route;
+  return fact.title;
+}
+
+const RESPONSE_LABELS: Record<string,string> = {
+  SHADOW_API_SENSITIVE_FLOW:"影子接口治理", SECRET_KEY_RESPONSE_LEAK:"响应凭证",
+  UNAUTH_SENSITIVE_PLAINTEXT:"鉴权待核实", BULK_SENSITIVE_EXPORT:"批量敏感响应",
+  EXCESSIVE_PII_EXPOSURE:"多类个人信息",
+};
+
+const kinds = [
+  {value:"",label:"全部分类"},{value:"practice",label:"安全规范"},{value:"potential",label:"潜在风险"},
+  {value:"confirmed",label:"已确认漏洞"},{value:"attack",label:"攻击事件"},
+];
+function kindLabel(fact:FactItem) {
+  if (fact.status==="confirmed") return "已确认漏洞";
+  if (PRACTICE_RULES.includes(fact.rule.code)) return "安全规范";
+  return ATTACK_RULES.includes(fact.rule.code) ? "攻击事件" : "潜在风险";
 }
 
 const STATUS_OPTIONS: SelectOption<string>[] = [
@@ -92,6 +129,7 @@ const SEVERITY_FILTER_OPTIONS: SelectOption<string>[] = [
 const SOURCE_FILTER_OPTIONS: SelectOption<string>[] = [
   { value: "", label: "全部来源" },
   { value: "passive_traffic", label: "被动流量" },
+  { value: "external", label: "第三方告警" },
   { value: "active_probe", label: "主动自查" },
   { value: "both", label: "双重实锤" },
 ];
@@ -99,6 +137,7 @@ const SOURCE_FILTER_OPTIONS: SelectOption<string>[] = [
 const SOURCE_LABEL: Record<string, string> = {
   passive_traffic: "被动流量",
   active_probe: "主动自查",
+  external: "第三方告警",
   both: "双重实锤",
 };
 
@@ -132,6 +171,7 @@ const STATUS_BADGE: Record<string, string> = {
 
 export function FactsTab({
   initialFactId,
+  initialConfirmed,
   initialRuleCode,
   focusFromGraph = false,
   onInspectInGraph,
@@ -145,7 +185,8 @@ export function FactsTab({
   const [loadedDetail, setDetail] = useState<FactDetailDTO | null>(null);
   const detail = loadedDetail?.id === selectedId ? loadedDetail : null;
   const [detailError, setDetailError] = useState<string | null>(null);
-  const [statusFilter, setStatusFilter] = useState(initialRuleCode ? "" : "active");
+  const [kind,setKind]=useState(initialConfirmed?"confirmed":"");
+  const [statusFilter, setStatusFilter] = useState(initialRuleCode || initialConfirmed ? "" : "active");
   const [ruleCode, setRuleCode] = useState(initialRuleCode);
   const [severityFilter, setSeverityFilter] = useState("");
   const [sourceFilter, setSourceFilter] = useState("");
@@ -190,6 +231,8 @@ export function FactsTab({
         if (effectiveFocusFactId) {
           qs.set("factId", effectiveFocusFactId);
         } else {
+          qs.set("groupBy","interface");
+          if (kind) qs.set("kind",kind);
           if (effectiveStatus) qs.set("status", effectiveStatus);
           if (ruleCode) qs.set("ruleCode", ruleCode);
           if (severityFilter) qs.set("severity", severityFilter);
@@ -221,12 +264,12 @@ export function FactsTab({
               ? effectiveFocusFactId
               : null;
           }
-          if (prev && res.facts.some((f) => f.id === prev)) return prev;
+          if (prev && res.facts.some((f) => f.id === prev || f.ports?.some(p=>p.id===prev))) return prev;
           if (prev && validDetailIdRef.current === prev) return prev;
           if (
             initialFactId &&
             !clearedFocusRef.current &&
-            res.facts.some((f) => f.id === initialFactId)
+            res.facts.some((f) => f.id === initialFactId || f.ports?.some(p=>p.id===initialFactId))
           ) {
             return initialFactId;
           }
@@ -240,6 +283,7 @@ export function FactsTab({
     },
     [
       focusFactId,
+      kind,
       statusFilter,
       ruleCode,
       severityFilter,
@@ -268,7 +312,7 @@ export function FactsTab({
     setDetailError(null);
     try {
       const res = await apiFetch<{ fact: FactDetailDTO }>(
-        `/api/v1/facts/${encodeURIComponent(id)}`,
+        `/api/v1/facts/${encodeURIComponent(id)}?masked=1`,
         { signal }
       );
       if (signal?.aborted) return;
@@ -301,6 +345,8 @@ export function FactsTab({
             ? {
                 ...ev,
                 hasEphemeralPlaintext: false,
+                businessAvailable: false,
+                packetAvailable: false,
                 ephemeralAvailable: false,
                 ephemeralExpiresAt: null,
                 rawStorageMode: "none",
@@ -313,7 +359,7 @@ export function FactsTab({
     const currentFactId = validDetailIdRef.current;
     if (!currentFactId) return;
     void apiFetch<{ fact: FactDetailDTO }>(
-      `/api/v1/facts/${encodeURIComponent(currentFactId)}`
+      `/api/v1/facts/${encodeURIComponent(currentFactId)}?masked=1`
     )
       .then((res) => {
         if (validDetailIdRef.current === currentFactId) {
@@ -347,7 +393,9 @@ export function FactsTab({
 
   const handleTriage = async (
     nextStatus: "confirmed" | "false_positive" | "fixed" | "accepted",
-    addWhitelist = false
+    addWhitelist = false,
+    verification?: VerificationInput,
+    assignee?: string,
   ) => {
     if (!detail) return;
     const targetId = detail.id;
@@ -359,6 +407,7 @@ export function FactsTab({
         body: JSON.stringify({
           status: nextStatus,
           resolutionNote: note.trim() || null,
+          ...(verification && {verification,assignee:assignee || null}),
           ...(addWhitelist
             ? {
                 addWhitelist: true,
@@ -369,6 +418,7 @@ export function FactsTab({
         }),
       });
 
+      if (validDetailIdRef.current !== targetId) { await loadFacts(); return; }
       if (nextStatus === "false_positive") {
         validDetailIdRef.current = null;
         setDetail(null);
@@ -395,7 +445,7 @@ export function FactsTab({
       } else {
         setFeedback({
           type: "ok",
-          text: `状态已更新为「${STATUS_LABEL[nextStatus]}」`,
+          text: verification?.step==="failed" ? "已登记复核未通过，继续整改" : `状态已更新为「${STATUS_LABEL[nextStatus]}」`,
         });
         await Promise.all([loadFacts(), loadDetail(targetId)]);
       }
@@ -406,6 +456,7 @@ export function FactsTab({
     }
   };
 
+  const ports = facts.find(f=>f.ports?.some(p=>p.id===selectedId))?.ports;
   const firstDataType = detail?.evidences[0]?.matchedDataTypes[0];
   const allEvidences = detail?.evidences ?? [];
   const evidenceTotal = allEvidences.length;
@@ -435,6 +486,14 @@ export function FactsTab({
           leftIcon={<Search className="h-4 w-4" />}
           containerClassName="min-w-[220px] flex-1"
         />
+        <Select size="md" ariaLabel="按风险分类筛选" value={kind} options={kinds} className="w-36"
+          onChange={value=>{
+            clearedFocusRef.current=true;
+            setFocusFactId(null);
+            setKind(value);
+            setStatusFilter(value ? "" : "active");
+            setPage(1);
+          }}/>
         <Select
           size="md"
           ariaLabel="按状态筛选"
@@ -444,6 +503,7 @@ export function FactsTab({
               clearedFocusRef.current = true;
               setFocusFactId(null);
             }
+            if (kind==="confirmed" || v==="confirmed") setKind("");
             setStatusFilter(v);
             setPage(1);
           }}
@@ -508,7 +568,7 @@ export function FactsTab({
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 rounded-xl border border-cyan-300 bg-cyan-50/90 px-4 py-2.5 text-xs text-cyan-900 shadow-sm dark:border-cyan-800 dark:bg-cyan-950/50 dark:text-cyan-100">
           <div className="flex items-center gap-2 font-medium">
             <Network className="h-4 w-4 shrink-0 text-cyan-600 dark:text-cyan-400" />
-            <span>已从知识图谱定位目标风险事实</span>
+            <span>已定位到关联的风险事实</span>
           </div>
           <button
             type="button"
@@ -560,7 +620,7 @@ export function FactsTab({
           <div className="flex shrink-0 items-center justify-between px-1 text-xs font-medium text-slate-500 dark:text-slate-400">
             <span className="inline-flex items-center">
               {focusFactId
-                ? "图谱定位风险事实"
+                ? "关联风险事实"
                 : statusFilter === "active"
                   ? "待处置风险事实"
                   : "有效风险事实"}
@@ -598,7 +658,7 @@ export function FactsTab({
           ) : (
             <div className="risk-list-scroll">
               {facts.map((item) => {
-                const active = item.id === selectedId;
+                const active = item.id === selectedId || !!item.ports?.some(p=>p.id===selectedId);
                 const reopened = item.status === "reopened" || (item.reopenCount ?? 0) > 0;
                 return (
                   <button
@@ -618,6 +678,7 @@ export function FactsTab({
                       <span className={`rounded border px-1.5 py-0.5 text-[11px] font-semibold ${STATUS_BADGE[item.status] ?? ""}`}>
                         {STATUS_LABEL[item.status] ?? item.status}
                       </span>
+                      <span className="text-xs text-slate-500 dark:text-slate-400">{kindLabel(item)}</span>
                       <span
                         className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-semibold ${
                           SOURCE_BADGE[item.source] ?? SOURCE_BADGE.passive_traffic
@@ -628,6 +689,12 @@ export function FactsTab({
                           <TermTooltip termKey="dual_confirmed" iconSize={11} />
                         )}
                       </span>
+                      {item.review && (
+                        <span title={item.review.reason} className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                          {CONFIDENCE[item.review.confidence]}
+                          {item.review.relatedRules?.length ? ` · 关联 ${item.review.relatedRules.length} 项` : ""}
+                        </span>
+                      )}
                       {reopened && (
                         <span className="inline-flex items-center gap-1 rounded border border-fuchsia-400 bg-fuchsia-100 px-1.5 py-0.5 text-[11px] font-bold text-fuchsia-800 dark:border-fuchsia-700 dark:bg-fuchsia-950 dark:text-fuchsia-300">
                           <RotateCcw className="h-3 w-3" />
@@ -639,13 +706,14 @@ export function FactsTab({
                       </span>
                     </div>
                     <div className="mt-2 line-clamp-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                      {item.title}
+                      {riskTitle(item,item.latestEvidence)}
                     </div>
                     <div className="mt-1.5 truncate font-mono text-xs text-slate-600 dark:text-slate-400">
                       {item.endpoint.method} {item.asset.host}{item.endpoint.normalizedPath}
                     </div>
                     <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
-                      <span>累计命中 <strong className="text-slate-800 dark:text-slate-200">{item.occurrenceCount}</strong> 次</span>
+                      {item.ports && <span className="font-medium text-cyan-700 dark:text-cyan-300">{item.ports.length} 条端口记录</span>}
+                      <span>累计命中 <strong className="text-slate-800 dark:text-slate-200">{item.ports?.reduce((sum,p)=>sum+p.hits,0) ?? item.occurrenceCount}</strong> 次</span>
                       {item.rule.code.startsWith("BEHAVIOR_") ? (
                         <span>触发时最高 {item.maxAffectedRecords} {item.rule.code === "BEHAVIOR_DISTINCT" ? "个高敏值" : "次"}</span>
                       ) : item.rule.code === "PATH_TRAVERSAL_OR_LFI" && item.maxAffectedRecords === 0 ? (
@@ -706,6 +774,7 @@ export function FactsTab({
                     <span className={`rounded border px-2 py-0.5 text-xs font-semibold ${STATUS_BADGE[detail.status] ?? ""}`}>
                       {STATUS_LABEL[detail.status] ?? detail.status}
                     </span>
+                    <span className="text-xs text-slate-500 dark:text-slate-400">{kindLabel(detail)}</span>
                     <span
                       className={`inline-flex items-center rounded border px-2 py-0.5 text-xs font-semibold ${
                         SOURCE_BADGE[detail.source] ?? SOURCE_BADGE.passive_traffic
@@ -735,7 +804,36 @@ export function FactsTab({
                       </span>
                     )}
                   </div>
-                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">{detail.title}</h2>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">{riskTitle(detail,detail.evidences[0])}</h2>
+                  {ports && (
+                    <div className="space-y-2 py-2">
+                      <div className="flex flex-wrap gap-2" role="group" aria-label="按观测端口查看证据">
+                        {ports.map(p=>(
+                          <button key={p.id} type="button" aria-pressed={p.id===selectedId} disabled={saving}
+                            onClick={()=>{setSelectedId(p.id);setFeedback(null);}}
+                            className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 hover:border-cyan-500 aria-pressed:border-cyan-500 aria-pressed:bg-cyan-50 aria-pressed:text-cyan-800 dark:border-slate-700 dark:text-slate-300 dark:aria-pressed:border-cyan-500 dark:aria-pressed:bg-cyan-950 dark:aria-pressed:text-cyan-200">
+                            {p.port ? "端口 "+p.port : "端口未记录"} · {p.hits} 次
+                          </button>
+                        ))}
+                      </div>
+                      <p className="text-xs leading-5 text-slate-500 dark:text-slate-400">同一路径的同类命中已合并展示。下方证据和处置操作仅针对选中的端口记录。</p>
+                    </div>
+                  )}
+                  {detail.review && (
+                    <div className="text-sm leading-6 text-slate-600 dark:text-slate-300">
+                      <strong className="mr-2">置信度 · {CONFIDENCE[detail.review.confidence]}</strong>
+                      {detail.review.reason}
+                      {detail.rule.code==="SECRET_KEY_RESPONSE_LEAK" && !!detail.evidences[0]?.matchedPaths.length && (
+                        <div className="mt-1 break-all text-xs leading-5">
+                          最新命中位置 · {detail.evidences[0].matchedPaths.slice(0,4).map(path =>
+                            path === "$raw" ? "响应正文（无字段路径）" : path).join("、")}
+                          {detail.evidences[0].matchedPaths.length > 4 && " 等，详见证据"}
+                        </div>
+                      )}
+                      {detail.rule.code===HEADER_RULE && detail.evidences[0] &&
+                        <span className="ml-2 text-xs">最近检测 {formatDateTime(detail.evidences[0].occurredAt)}</span>}
+                    </div>
+                  )}
                   <div className="font-mono text-xs text-slate-600 dark:text-slate-400">
                     {detail.endpoint.method} {detail.asset.host}{detail.endpoint.normalizedPath}
                     {detail.endpoint.observedPort > 0 && ` · 观测端口 ${detail.endpoint.observedPort}`} · 规则 {detail.rule.code}
@@ -762,28 +860,31 @@ export function FactsTab({
                   <ShieldCheck className="h-4 w-4" />
                   风险知识库修复建议
                 </div>
-                <p className="text-slate-800 dark:text-slate-200">{detail.rule.remediation}</p>
+                <p className="text-slate-800 dark:text-slate-200">{detail.rule.code===AUTH_REVIEW && detail.status==="observing" ? AUTH_GUIDANCE :
+                  detail.rule.code==="SECRET_KEY_RESPONSE_LEAK" && detail.status!=="confirmed" && detail.evidences[0]?.matchedDataTypes.includes("private_key")
+                    ? "请由应用负责人在受控环境核对构建产物和密钥用途。确认包含有效私钥后立即撤销并轮换，移除前端材料并清理缓存。"
+                    : detail.rule.remediation}</p>
               </div>
 
               <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
                 <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">研判与闭环处置</div>
+                <FactKnowledge ruleCode={detail.rule.code} key={detail.id+":"+detail.reopenCount} id={detail.id} cycle={detail.reopenCount??0}
+                  binding={detail.knowledge??null} fixed={detail.status==="fixed"}
+                  onChange={knowledge=>setDetail(prev=>prev?.id===detail.id&&prev.reopenCount===detail.reopenCount?{...prev,knowledge}:prev)}/>
+                <FactVerification
+                  key={detail.id+"-"+(detail.verifications?.[0]?.time ?? detail.status)}
+                  fact={detail}
+                  saving={saving}
+                  onSave={(verification,assignee)=>handleTriage(verification.step==="passed"?"fixed":"confirmed",false,verification,assignee)}
+                />
                 <Input
                   size="md"
                   type="text"
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
-                  placeholder="填写处置备注或加白原因（可选）..."
+                  placeholder="内部处置备注或加白原因（不写入报告）"
                 />
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => void handleTriage("confirmed")}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
-                  >
-                    <ShieldAlert className="h-3.5 w-3.5" />
-                    确认风险
-                  </button>
                   <div className="inline-flex items-center gap-1.5">
                     <Select<WhitelistTtlOption>
                       size="sm"
@@ -804,7 +905,7 @@ export function FactsTab({
                       误报并加白
                     </button>
                   </div>
-                  <button
+                  {detail.status!=="confirmed" && detail.status!=="fixed" && <button
                     type="button"
                     disabled={saving}
                     onClick={() => void handleTriage("fixed")}
@@ -812,7 +913,7 @@ export function FactsTab({
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
                     标记已修复
-                  </button>
+                  </button>}
                   <button
                     type="button"
                     disabled={saving}
@@ -820,15 +921,6 @@ export function FactsTab({
                     className="rounded-lg border border-amber-400 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
                   >
                     风险接受
-                  </button>
-                  <button
-                    type="button"
-                    disabled
-                    title="V2 规划能力：支持在授权白名单与只读约束下调用 ARTEX / 重放引擎进行低频受控验证"
-                    className="ml-auto inline-flex cursor-not-allowed items-center gap-1.5 rounded-lg border border-dashed border-slate-300 bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-500"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    受控只读复测（V2 · 预留 ARTEX/重放验证）
                   </button>
                 </div>
               </div>
@@ -852,6 +944,7 @@ export function FactsTab({
                   <div className="divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-950/60">
                     {pagedEvidences.map((ev) => {
                       const isSelected = selectedEvidenceId === ev.id;
+                      const review = evidenceReview(ev.maskedRequestJson);
                       const reason = (ev.maskedRequestJson as { behavior?: { reason: string } } | null)?.behavior?.reason;
                       const hop = (ev.maskedRequestJson as {
                         plaintextHttp?: { scope: "loopback" | "non_loopback"; destinationPort: number; basis?: "verified_configuration" };
@@ -880,11 +973,12 @@ export function FactsTab({
                               {formatDateTime(ev.occurredAt)}
                             </span>
                             <span className="shrink-0 rounded bg-slate-200 px-1.5 py-0.5 font-mono text-[11px] text-slate-800 dark:bg-slate-800 dark:text-slate-200">
-                              HTTP {ev.httpStatus}
+                              {ev.httpStatus?"HTTP "+ev.httpStatus:"未提供状态码"}
                             </span>
                             <span className="shrink-0 text-slate-600 dark:text-slate-300">
-                              {AUTH_TYPE_LABEL[ev.authType] ?? ev.authType}
+                              {(ev.authType==="none" ? evidenceAuthHint(ev.maskedRequestJson) : undefined) ?? AUTH_TYPE_LABEL[ev.authType] ?? ev.authType}
                             </span>
+                            {ev.agent?.name && <span className="text-xs text-slate-500 dark:text-slate-400">{ev.agent.name}</span>}
                             {hop && (
                               <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-900 dark:bg-amber-950 dark:text-amber-200">
                                 {hop.scope === "loopback" ? "本机回环" : "非回环"}明文 HTTP · 端口 {hop.destinationPort}{hop.basis === "verified_configuration" ? " · 历史命中与配置核验" : ""}
@@ -906,25 +1000,34 @@ export function FactsTab({
                                   key={dt}
                                   className="rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[11px] font-semibold text-rose-800 dark:border-rose-800 dark:bg-rose-950/70 dark:text-rose-300"
                                 >
-                                  {getDataTypeLabel(dt)}
+                                  {review?.keyEvidence && (dt==="private_key" || dt==="secret_key") && review.keyEvidence.startsWith("pem_")===(dt==="private_key")
+                                    ? KEY_LABEL[review.keyEvidence] : dt==="private_key" && detail.status!=="confirmed" ? "私钥特征" : historicalNumberLabel(dt,ev.matchedPaths) ?? getDataTypeLabel(dt)}
                                 </span>
                               ))}
                               <span className="rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700 dark:bg-slate-800/80 dark:text-slate-300">
-                                {reason || `命中 ${ev.matchedCount} 条`}
+                                {detail.source==="external"?review?.reason:reason || `命中 ${ev.matchedCount} 条`}
                               </span>
                             </div>
-                            {hasRawHttpPacket(ev.rawPacket) ? (
+                            {ev.packetAvailable ? (
+                              <span className="rounded border border-cyan-300 px-2 py-0.5 text-xs text-cyan-800 dark:border-cyan-800 dark:text-cyan-200">脱敏报文可查</span>
+                            ) : ev.businessAvailable ? (
+                              <span className="rounded border border-cyan-300 px-2 py-0.5 text-xs text-cyan-800 dark:border-cyan-800 dark:text-cyan-200">业务原值可查</span>
+                            ) : ev.ephemeralAvailable ? (
                               <span className="inline-flex shrink-0 items-center gap-1 rounded border border-cyan-300 bg-cyan-50 px-1.5 py-0.5 text-[11px] font-medium text-cyan-800 dark:border-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300">
                                 <Eye className="h-3 w-3" />
-                                {ev.rawPacket.truncated ? "截断报文" : "完整报文"}
+                                明文可查
                               </span>
                             ) : (
                               <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                                {ev.maskedResponseSnippet || ev.agent?.mode==="unified" && !reason ? "脱敏报文" : "脱敏摘要"}
+                                {detail.source==="external"?"外部摘要":ev.maskedResponseSnippet || ev.agent?.mode==="unified" && !reason ? "脱敏报文" : "脱敏摘要"}
                               </span>
                             )}
+                            {review?.relatedRules?.length ? (
+                              <div className="mt-1 break-words text-xs leading-5 text-slate-600 dark:text-slate-300">
+                                同一请求关联规则 · {review.relatedRules.map(code => RESPONSE_LABELS[code] ?? code).join("、")}
+                              </div>
+                            ) : null}
                           </div>
-
                           <button
                             type="button"
                             onClick={(e) => {

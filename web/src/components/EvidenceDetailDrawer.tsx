@@ -1,5 +1,6 @@
 "use client";
 
+import { CONFIDENCE, evidenceReview, evidenceAuthHint, historicalNumberLabel } from "@/lib/risk-review";
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -14,7 +15,6 @@ import {
 import { ConfirmButton } from "@/components/ui/ConfirmDialog";
 import { TermTooltip } from "@/components/ui/TermTooltip";
 import { RequestPacketView } from "@/components/RequestPacketView";
-import { hasRawHttpPacket } from "@/lib/request-packet";
 import {
   apiFetch,
   AUTH_TYPE_LABEL,
@@ -22,6 +22,8 @@ import {
   getDataTypeLabel,
   type FactEvidenceDTO,
   type ShredEvidenceResponse,
+  type RawHttpPacketDTO,
+  type RevealEvidenceResponse,
 } from "@/lib/ui-types";
 
 export interface EvidenceDetailDrawerProps {
@@ -68,6 +70,9 @@ export function EvidenceDetailDrawer({
   onClose,
   onEvidenceShredded,
 }: EvidenceDetailDrawerProps) {
+  const [revealed, setRevealed] = useState<{id:string;packet:RawHttpPacketDTO}|null>(null);
+  const [requestedId, setRequestedId] = useState<string | null>(null);
+  const [revealing,setRevealing] = useState(false);
   const [shredding, setShredding] = useState(false);
   const [shreddedIds, setShreddedIds] = useState<Record<string, boolean>>({});
   const [feedbackNotice, setFeedbackNotice] = useState<FeedbackNotice | null>(
@@ -89,7 +94,18 @@ export function EvidenceDetailDrawer({
     reqSeqRef.current += 1;
     setFeedbackNotice(null);
     setShredding(false);
+    setRequestedId(null);
+    setRevealed(null);
+    setRevealing(false);
+    return () => { reqSeqRef.current += 1; };
   }, [factId, selectedEvidenceId]);
+
+  useEffect(()=>{
+    if (!revealed) return;
+    const remaining = evidence?.ephemeralExpiresAt ? Date.parse(evidence.ephemeralExpiresAt)-Date.now() : 60000;
+    const timer = window.setTimeout(()=>setRevealed(null),Math.min(60000,Math.max(0,remaining)));
+    return ()=>window.clearTimeout(timer);
+  },[revealed,evidence?.ephemeralExpiresAt]);
 
   useEffect(() => {
     if (!evidence) return;
@@ -100,14 +116,51 @@ export function EvidenceDetailDrawer({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [evidence, onClose]);
 
+  const isLocallyShredded = Boolean(evidence && shreddedIds[evidence.id]);
+  const hasPacket = Boolean(evidence?.packetAvailable && !isLocallyShredded);
+  const hasBusiness = Boolean(evidence?.businessAvailable && !isLocallyShredded);
+
+  const hasSnapshot = Boolean(!isLocallyShredded && (hasBusiness || evidence?.ephemeralAvailable));
+
+  useEffect(() => {
+    if (!hasSnapshot || !selectedEvidenceId || requestedId !== selectedEvidenceId) {
+      if (!hasSnapshot) setRevealed(null);
+      setRevealing(false);
+      return;
+    }
+    const controller = new AbortController();
+    const seq = ++reqSeqRef.current;
+    setRevealing(true);
+    setFeedbackNotice(null);
+    const isCurrent = () => !controller.signal.aborted && seq === reqSeqRef.current;
+    async function loadSnapshot() {
+      try {
+        const result = await apiFetch<RevealEvidenceResponse>(
+          `/api/v1/facts/${factId}/evidences/${selectedEvidenceId}/reveal`,
+          { method: "POST", signal: controller.signal, cache: "no-store" }
+        );
+        if (!isCurrent()) return;
+        if (!result.available || result.evidenceId !== selectedEvidenceId || !result.raw) {
+          throw new Error("快照已失效或不可用");
+        }
+        setRevealed({ id: result.evidenceId, packet: result.raw });
+      } catch (error) {
+        if (isCurrent()) setFeedbackNotice({ tone: "error", message: error instanceof Error ? error.message : "读取失败" });
+      } finally {
+        if (isCurrent()) {
+          setRevealing(false);
+          setRequestedId(null);
+        }
+      }
+    }
+    void loadSnapshot();
+    return () => controller.abort();
+  }, [factId, selectedEvidenceId, hasSnapshot, requestedId]);
+
   if (!evidence || typeof document === "undefined") return null;
 
-  const isLocallyShredded = Boolean(shreddedIds[evidence.id]);
-  const activeRawPacket =
-    !isLocallyShredded && hasRawHttpPacket(evidence.rawPacket)
-      ? evidence.rawPacket
-      : null;
-  const hasSnapshot = Boolean(activeRawPacket);
+  const review = evidenceReview(evidence.maskedRequestJson);
+  const shown = hasSnapshot && revealed?.id === evidence.id ? revealed.packet : null;
   const storageMode = isLocallyShredded
     ? "none"
     : evidence.rawStorageMode ??
@@ -133,6 +186,7 @@ export function EvidenceDetailDrawer({
         { method: "DELETE" }
       );
       if (reqSeqRef.current !== seq) return;
+      setRevealed(null);
       setShreddedIds((prev) => ({ ...prev, [evidence.id]: true }));
       setFeedbackNotice({
         tone: "success",
@@ -175,7 +229,7 @@ export function EvidenceDetailDrawer({
               </span>
               {hasSnapshot && (
                 <span className="rounded border border-cyan-300 bg-cyan-50 px-1.5 py-0.5 text-[11px] font-semibold text-cyan-800 dark:border-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300">
-                  {activeRawPacket?.truncated ? "截断报文" : "完整报文"}
+                  {hasPacket ? "脱敏报文" : shown ? "明文展示中" : "明文可查"}
                 </span>
               )}
             </div>
@@ -185,10 +239,10 @@ export function EvidenceDetailDrawer({
                 {formatDateTime(evidence.occurredAt)}
               </span>
               <span className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-[11px] text-slate-800 dark:bg-slate-800 dark:text-slate-200">
-                HTTP {evidence.httpStatus}
+                {evidence.httpStatus?"HTTP "+evidence.httpStatus:"未提供状态码"}
               </span>
               <span>
-                鉴权：{AUTH_TYPE_LABEL[evidence.authType] ?? evidence.authType}
+                鉴权：{(evidence.authType==="none" ? evidenceAuthHint(evidence.maskedRequestJson) : undefined) ?? AUTH_TYPE_LABEL[evidence.authType] ?? evidence.authType}
               </span>
               {evidence.sourceIp && (
                 <span className="font-mono">IP: {evidence.sourceIp}</span>
@@ -260,15 +314,19 @@ export function EvidenceDetailDrawer({
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 font-semibold">
                   <ShieldCheck className="h-4 w-4 shrink-0 text-cyan-700 dark:text-cyan-400" />
-                  {storageLabel}
-                  <TermTooltip termKey="ephemeral_plaintext" />
+                  {hasPacket ? "请求与响应 · 加密保存" : hasBusiness ? "业务字段快照 · 加密保存" : storageLabel}
+                  {!hasPacket && <TermTooltip termKey="ephemeral_plaintext" />}
                 </span>
                 <span className="rounded border border-cyan-300 bg-white/85 px-2 py-0.5 text-[11px] font-medium text-cyan-900 dark:border-cyan-800 dark:bg-cyan-950/80 dark:text-cyan-200">
                   {retentionLabel}
                 </span>
               </div>
 
-              <ConfirmButton compact key={evidence.id} disabled={shredding} title="销毁原始快照？"
+              <button type="button" disabled={revealing || shredding} onClick={() => shown ? setRevealed(null) : setRequestedId(evidence.id)}
+                className="rounded-md bg-cyan-700 px-3 py-2 text-xs font-semibold text-white hover:bg-cyan-800 disabled:opacity-50">
+                {shown ? (hasPacket?"收起报文":"隐藏明文") : revealing ? "正在读取…" : hasPacket ? "查看脱敏报文" : hasBusiness ? "查看业务明文" : "查看报文明文"}
+              </button>
+              <ConfirmButton compact key={evidence.id} disabled={shredding || revealing} title="销毁原始快照？"
                 target={requestMethod+" "+requestPath+" · "+formatDateTime(evidence.occurredAt)}
                 description="加密快照将永久删除，之后只能查看脱敏摘要，无法恢复完整报文。"
                 confirmLabel="销毁快照" onConfirm={()=>void handleShred()}>
@@ -283,9 +341,16 @@ export function EvidenceDetailDrawer({
                 {isLocallyShredded
                   ? "该证据的加密原始快照已销毁，下方仅展示历史脱敏摘要。"
                   : evidence.agent?.mode === "unified"
-                    ? "统一 Agent 不上传原始报文。下方显示该次风险命中时保留的脱敏信息，未记录的内容无法还原。"
+                    ? "该次采集没有可用的业务快照。下方为已保存的脱敏信息，未记录的内容无法还原。"
                     : "该条证据未保存加密原始快照，下方展示当时记录的脱敏摘要。"}
               </span>
+            </div>
+          )}
+
+          {review && evidence.matchedDataTypes.some(t => ["secret_key","private_key","aws_ak","aliyun_ak","jwt"].includes(t)) && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm leading-6 text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+              <strong className="mr-2">判定依据 · {CONFIDENCE[review.confidence]}</strong>
+              {review.reason}
             </div>
           )}
 
@@ -297,7 +362,7 @@ export function EvidenceDetailDrawer({
                   key={dt}
                   className="rounded border border-rose-300 bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-800 dark:border-rose-800 dark:bg-rose-950/70 dark:text-rose-300"
                 >
-                  {getDataTypeLabel(dt)}
+                  {dt==="private_key" ? "私钥特征" : historicalNumberLabel(dt,evidence.matchedPaths) ?? getDataTypeLabel(dt)}
                 </span>
               ))}
               {evidence.matchedPaths.map((p) => (
@@ -305,21 +370,31 @@ export function EvidenceDetailDrawer({
                   key={p}
                   className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 font-mono text-[11px] text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
                 >
-                  {p}
+                  {p === "$raw" ? "正文（无字段路径）" : p}
                 </span>
               ))}
             </div>
           )}
 
+          {hasPacket && <p className="text-xs text-slate-600 dark:text-slate-300">
+            同一次 HTTP 交换的请求和响应。凭据在采集端过滤，参数和正文值由服务端脱敏。查看会记录审计。
+          </p>}
+          {hasBusiness && <p className="text-xs text-slate-600 dark:text-slate-300">
+            仅展示已记录的普通请求头和业务字段，凭证始终隐藏。每次读取均记录审计，原值将在 60 秒后隐藏。
+          </p>}
+          {evidence.maskedRequestJson && typeof evidence.maskedRequestJson==="object" && "externalAlert" in evidence.maskedRequestJson ?
+            <p className="break-all text-sm leading-6">第三方告警 · {String(evidence.maskedRequestJson.externalAlert).slice(0,12)}<br/>{review?.reason} 本系统未保存第三方报文。</p> :
           <RequestPacketView
             key={evidence.id}
             method={requestMethod}
             path={requestPath}
             request={evidence.maskedRequestJson}
-            rawPacket={activeRawPacket}
+            maskedPacket={hasPacket}
+            rawPacket={hasBusiness ? null : shown}
+            businessPacket={hasBusiness ? shown : null}
             httpStatus={evidence.httpStatus}
             maskedResponseSnippet={evidence.maskedResponseSnippet}
-          />
+          />}
 
           {hasSnapshot && (
             <details className="rounded-xl border border-slate-200 bg-slate-50/50 dark:border-slate-800 dark:bg-slate-950/50">

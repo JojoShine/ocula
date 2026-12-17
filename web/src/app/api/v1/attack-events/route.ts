@@ -42,6 +42,8 @@ export async function GET(req: Request) {
   if (!auth.ok) return auth.response;
 
   const { searchParams } = new URL(req.url);
+  const outcome=searchParams.get("outcome");
+  if (outcome!==null && !["attempt","blocked","impact"].includes(outcome)) return jsonError("判定结果无效",400);
   const id=searchParams.get("id");
   if (id) return id.length>128 ? jsonError("无效记录",400) : detail(id);
   const { page, skip, take } = parsePaginationParams(searchParams, { defaultPageSize: 20, maxPageSize: 100 });
@@ -53,7 +55,7 @@ export async function GET(req: Request) {
     if (start.getTime() % WINDOW_MS !== 0) return jsonError("Invalid attack event window", 400);
     const items = await prisma.attackObservation.findMany({
       where: {
-        ...key, asset: { inventoryExcluded: false },
+        ...key, ...(outcome && {outcome}), asset: { inventoryExcluded: false },
         ...(sourceIp !== undefined ? {sourceIp: sourceIp || null} : {}),
         occurredAt: {
           gte: new Date(Math.max(+start, from ? Date.parse(from) : +start)),
@@ -90,6 +92,7 @@ export async function GET(req: Request) {
   const scope=Prisma.sql`
     FROM "AttackObservation" o JOIN "Asset" a ON a.id=o."assetId"
     WHERE NOT a."inventoryExcluded" AND o."occurredAt" >= ${start} AND o."occurredAt" < ${end}
+    ${outcome ? Prisma.sql`AND o.outcome=${outcome}` : Prisma.empty}
     ${host ? Prisma.sql`AND a.host=${host}` : Prisma.empty}
     ${source ? Prisma.sql`AND ${sourceId}=${source}` : Prisma.empty}
     ${target ? Prisma.sql`AND ${targetId}=${target}` : Prisma.empty}`;

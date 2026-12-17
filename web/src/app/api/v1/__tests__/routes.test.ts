@@ -13,6 +13,7 @@ const { mockPrisma, mockIngestEvents } = vi.hoisted(() => ({
     asset: { findUnique: vi.fn(), update: vi.fn(), findUniqueOrThrow: vi.fn() },
     apiEndpoint: { findMany: vi.fn(), updateMany: vi.fn() },
     factEvidence: { findFirst: vi.fn() },
+    knowledgeLink: { findUnique: vi.fn() },
     evidenceVault: { findUnique: vi.fn(), findMany: vi.fn(), deleteMany: vi.fn() },
     sensitiveField: { findMany: vi.fn() },
     auditLog: {
@@ -55,7 +56,7 @@ import { GET as agentPackagesGet } from "../agents/packages/route";
 import { GET as rulesGet } from "../rules/route";
 import { GET as whitelistsGet } from "../whitelists/route";
 import { apiFetch } from "@/lib/ui-types";
-import { ELIGIBLE_FACT_WHERE } from "@/lib/fact-eligibility";
+import { ACTION_QUEUE_FILTER, ELIGIBLE_FACT_WHERE } from "@/lib/fact-eligibility";
 
 describe("Ocula /api/v1 Route Handlers", () => {
   beforeEach(() => {
@@ -156,8 +157,10 @@ describe("Ocula /api/v1 Route Handlers", () => {
     };
     const blob = encryptRawPayload(rawPacket);
 
+    mockPrisma.knowledgeLink.findUnique.mockResolvedValue(null);
     mockPrisma.riskFact.findUnique.mockResolvedValue({
       id: "fact_raw_1",
+      reopenCount: 0,
       status: "open",
       excludedAt: null,
       asset: { id: "asset_1", host: "www.counttech.cloud", inventoryExcluded: false },
@@ -218,6 +221,7 @@ describe("Ocula /api/v1 Route Handlers", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toBe("no-store");
     const body = await res.json();
+    expect(body.fact.knowledge).toBeNull();
     expect(body.fact.evidences).toHaveLength(2);
     expect(body.fact.evidences[0].hasEphemeralPlaintext).toBe(true);
     expect(body.fact.evidences[0].rawStorageMode).toBe("database_encrypted");
@@ -231,6 +235,17 @@ describe("Ocula /api/v1 Route Handlers", () => {
     expect(auditCall.data.action).toBe("evidence.view_raw_batch");
     expect(JSON.stringify(auditCall)).not.toContain("PlaintextPassword999");
     expect(JSON.stringify(auditCall)).not.toContain("SecretBearerToken");
+    mockPrisma.auditLog.create.mockClear();
+    const preview = await factDetailGet(
+      new Request("https://console.example.test/api/v1/facts/fact_raw_1?masked=1", {
+        headers: { cookie: `${SESSION_COOKIE_NAME}=${session}` },
+      }),
+      { params: Promise.resolve({ id: "fact_raw_1" }) }
+    );
+    const masked = await preview.json();
+    expect(masked.fact.evidences[0]).toMatchObject({ephemeralAvailable:true,businessAvailable:false,rawPacket:null});
+    expect(JSON.stringify(masked)).not.toContain("PlaintextPassword999");
+    expect(mockPrisma.auditLog.create).not.toHaveBeenCalled();
   });
 
   it("filters the action queue while preserving historical and unfiltered queries", async () => {
@@ -239,7 +254,7 @@ describe("Ocula /api/v1 Route Handlers", () => {
     mockPrisma.riskFact.count.mockResolvedValue(0);
     mockPrisma.riskFact.findMany.mockResolvedValue([]);
     for (const [query, where] of [
-      ["?status=active", { AND: [ELIGIBLE_FACT_WHERE, { status: { in: ["open", "confirmed", "reopened"] } }] }],
+      ["?status=active", { AND: [ELIGIBLE_FACT_WHERE, ACTION_QUEUE_FILTER] }],
       ["?status=fixed", { AND: [ELIGIBLE_FACT_WHERE, { status: { in: ["fixed", "mitigated"] } }] }],
       ["", { AND: [ELIGIBLE_FACT_WHERE] }],
     ] as const) {
@@ -259,7 +274,7 @@ describe("Ocula /api/v1 Route Handlers", () => {
     const url = "https://console.example.test/api/v1/graph";
 
     expect((await graphGet(new Request(`${url}?status=active`, { headers }))).status).toBe(200);
-    const active = { AND: [ELIGIBLE_FACT_WHERE, { status: { in: ["open", "confirmed", "reopened"] } }] };
+    const active = { AND: [ELIGIBLE_FACT_WHERE, ACTION_QUEUE_FILTER] };
     expect(mockPrisma.apiEndpoint.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
       include: expect.objectContaining({ riskFacts: expect.objectContaining({ where: active }) }),
     }));
@@ -274,8 +289,7 @@ describe("Ocula /api/v1 Route Handlers", () => {
         AND: [
           {
             AND: [
-              ELIGIBLE_FACT_WHERE,
-              { status: { in: ["open", "confirmed", "reopened"] } },
+              ELIGIBLE_FACT_WHERE, ACTION_QUEUE_FILTER,
               { severity: "high" },
             ],
           },

@@ -1,5 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { ACTIVE_FACT_STATUSES } from "./governance";
+import { QUERY_RULE, PRACTICE_RULES, ATTACK_RULES } from "./risk-review";
 import { TRAVERSAL_RULE } from "./attack-outcome";
 
 export { ACTIVE_FACT_STATUSES };
@@ -20,12 +21,23 @@ export const ELIGIBLE_FACT_WHERE: Prisma.RiskFactWhereInput = {
   evidences: { some: RISK_EVIDENCE_WHERE },
 };
 
-export const ACTIONABLE_FACT_WHERE: Prisma.RiskFactWhereInput = {
+export const PENDING_FACT_WHERE: Prisma.RiskFactWhereInput = {
   ...ELIGIBLE_FACT_WHERE,
   status: { in: [...ACTIVE_FACT_STATUSES] },
 };
 
+// Retain low-grade URL findings for governance and evidence review without paging operators.
+export const ACTION_QUEUE_FILTER = {
+  status:{in:[...ACTIVE_FACT_STATUSES]},
+  NOT:{status:"open",severity:"low",rule:{code:QUERY_RULE}},
+} satisfies Prisma.RiskFactWhereInput;
+export const ACTIONABLE_FACT_WHERE: Prisma.RiskFactWhereInput = {
+  ...ELIGIBLE_FACT_WHERE,
+  ...ACTION_QUEUE_FILTER,
+};
+
 export interface FactFilterParams {
+  kind?: string;
   status?: string;
   severity?: string;
   assetId?: string;
@@ -41,6 +53,11 @@ export function buildFactListWhere(
 ): Prisma.RiskFactWhereInput {
   const conditions: Prisma.RiskFactWhereInput[] = [ELIGIBLE_FACT_WHERE];
 
+  if (params.kind==="confirmed") conditions.push({status:"confirmed"});
+  if (params.kind==="practice") conditions.push({status:{not:"confirmed"},rule:{code:{in:PRACTICE_RULES}}});
+  if (params.kind==="attack") conditions.push({status:{not:"confirmed"},rule:{code:{in:ATTACK_RULES}}});
+  if (params.kind==="potential") conditions.push({status:{not:"confirmed"},rule:{code:{notIn:[...PRACTICE_RULES,...ATTACK_RULES]}}});
+
   const status = params.status?.trim();
   const severity = params.severity?.trim();
   const assetId = params.assetId?.trim();
@@ -50,10 +67,9 @@ export function buildFactListWhere(
   const source = params.source?.trim();
   const search = params.search?.trim();
 
-  if (status) {
-    if (status === "active") {
-      conditions.push({ status: { in: [...ACTIVE_FACT_STATUSES] } });
-    } else if (status === "fixed" || status === "mitigated") {
+  if (status==="active") conditions.push(ACTION_QUEUE_FILTER);
+  else if (status) {
+    if (status === "fixed" || status === "mitigated") {
       conditions.push({ status: { in: ["fixed", "mitigated"] } });
     } else {
       conditions.push({ status });

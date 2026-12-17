@@ -29,7 +29,7 @@ async function readFile(file?: File) {
   return file.text();
 }
 
-export function RuleSourcesPanel() {
+export function RuleSourcesPanel({onBack}:{onBack:()=>void}) {
   const [kind,setKind] = useState("subscribe");
   const [name,setName] = useState("");
   const [url,setUrl] = useState("");
@@ -84,6 +84,7 @@ export function RuleSourcesPanel() {
   </div>;
 
   return <div className="space-y-4">
+    <button type="button" className={action} onClick={onBack}><ArrowLeft size={14}/>返回规则库与白名单</button>
     <form className={panel+" space-y-4"} onSubmit={e=>{e.preventDefault();void run(kind,undefined,file);}}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="flex items-center gap-2 text-sm font-semibold"><Rss size={16} className="text-cyan-600 dark:text-cyan-400"/>添加外部规则源</h3>
@@ -105,7 +106,7 @@ export function RuleSourcesPanel() {
         </div>}
         <button type="submit" disabled={busy} className="h-9 rounded-lg bg-cyan-700 px-4 text-sm font-medium text-white hover:bg-cyan-600 disabled:opacity-50">{kind==="subscribe" ? "添加订阅" : "导入规则包"}</button>
       </div>
-      <p className={muted}>支持 Ocula v1 敏感字段阈值规则。最多 20 个源，每源 200 条、256 KB。新源默认暂停，启用后按观察模式试跑。
+      <p className={muted}>支持 Ocula v1 敏感字段阈值规则。最多 20 个源，每源 200 条、256 KB。新源默认暂停，启用后由 Ocula 以观察模式检测新流量。
         {kind==="subscribe" ? " 仅支持公网 HTTPS 直链，不带密钥、参数或跳转。启用后每天检查更新。" : " 更新时请选择同一来源的更高版本文件。"}</p>
     </form>
     {error && <p role="alert" className="text-sm text-rose-600 dark:text-rose-300">{error}</p>}

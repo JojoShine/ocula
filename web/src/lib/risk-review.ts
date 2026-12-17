@@ -1,0 +1,299 @@
+import type { IngestEvent, IngestFinding } from "./protocol";
+import { KeyEvidenceSchema, type KeyEvidence } from "./protocol";
+
+export const SHADOW_FLOW = "SHADOW_API_SENSITIVE_FLOW";
+export const RESPONSE_RULES = ["SECRET_KEY_RESPONSE_LEAK", "UNAUTH_SENSITIVE_PLAINTEXT",
+  "BULK_SENSITIVE_EXPORT", "EXCESSIVE_PII_EXPOSURE", SHADOW_FLOW];
+export const CONFIDENCE = { high:"高可信", suspected:"疑似", watch:"待观察" };
+export type RiskReview = {
+  confidence: keyof typeof CONFIDENCE;
+  reason: string;
+  relatedRules?: string[];
+  keyEvidence?: KeyEvidence;
+};
+
+function leaf(path: string) {
+  return path.split(".").pop()?.replace(/[_-]/g,"").toLowerCase() ?? "";
+}
+
+// Old Agents split camelCase and classify any nonempty isPassword as a password.
+// Only match the full metadata key. Never exempt nested values or other detectors.
+export function passwordMetadata(path: string) {
+  return /^(?:(?:is|has|need|needs|require|requires|enable|disable|allow|use)(?:password|pwd|passwd)|(?:password|passwd|pwd)(?:policy|policyid|enabled|disabled|required|status|flag|switch|set|isset|minlength|maxlength|length|strength|expired|expiresat|updatedat|changedat|retrycount|errorcount))$/.test(leaf(path));
+}
+
+export function isMetadataField(f: IngestFinding) {
+  return (f.direction === "request_body" || f.direction === "response_body") &&
+    f.dataType === "password" && passwordMetadata(f.jsonPath);
+}
+
+export function ambiguousNumber(path: string, type: string) {
+  return (type === "cn_phone" || type === "bank_card") &&
+    (path === "$raw" || /^(?:menuhref|url|href|link|redirecturl|timestamp|traceid|requestid|orderid|orderno|serialno)$/.test(leaf(path)));
+}
+
+// One response can describe the same subjects in several columns. Count the
+// largest independently supported population, never the sum of field hits.
+export function distinctResponseCount(fields: IngestFinding[],
+  event: Pick<IngestEvent,"responseDistinctPhoneCount"|"responseValueHashes">, removed: number) {
+  const counts = new Map<string,number>();
+  for (const f of fields) counts.set(f.dataType,(counts.get(f.dataType) ?? 0)+f.matchedCount);
+  if (!counts.size) return 0;
+  const hashes = Math.max(0,new Set(event.responseValueHashes).size-removed);
+  const phones = Math.min(counts.get("cn_phone") ?? 0,event.responseDistinctPhoneCount ?? 0);
+  if (!hashes) return phones;
+  if (counts.size === 1) return Math.min(hashes, counts.has("cn_phone") && event.responseDistinctPhoneCount !== undefined
+    ? phones : fields.reduce((n,f)=>n+f.matchedCount,0));
+  // Old collectors send a combined set of digests, without their field types.
+  // Subtract the maximum other values to avoid inventing a population size.
+  const total = fields.reduce((n,f)=>n+f.matchedCount,0);
+  const largest = Math.max(...counts.values());
+  const supported = Math.max(hashes - (total - largest), Math.ceil(hashes / counts.size));
+  return Math.max(phones, Math.min(largest, supported));
+}
+
+export const QUERY_RULE = "QUERY_SENSITIVE_LEAK";
+export const HEADER_RULE = "ACTIVE_SECURITY_HEADERS_MISSING";
+const frontendAsset = /\.(?:[cm]?js|css|map|jsx|tsx|vue)$/i;
+export const KEY_LABEL: Record<KeyEvidence,string> = {
+  pem_parsed:"私钥结构完整", pem_encrypted:"加密私钥标记", pem_fragment:"疑似私钥片段",
+  secret_complex:"高复杂度密钥候选", secret_possible:"疑似密钥字段", secret_weak:"密钥字段证据较弱",
+};
+
+// Weak matches must not downgrade independent credentials in the same response.
+export function keyReview(fields: IngestFinding[], path: string): RiskReview | undefined {
+  if (!fields.length) return;
+  const asset = frontendAsset.test(path);
+  const has = (kind: KeyEvidence) => fields.some(f => f.keyEvidence === kind);
+  if (has("pem_parsed")) return {confidence:"high", keyEvidence:"pem_parsed",
+    reason:(asset ? "前端静态资源" : "响应")+"中含可解析的 PEM 私钥。Agent 已在本地解析密钥结构，未验证是否在用或具有访问权限。"};
+  if (fields.some(f => !f.keyEvidence)) return;
+  if (has("pem_encrypted")) return {confidence:"suspected",keyEvidence:"pem_encrypted",
+    reason:"识别到完整 PEM 块及加密标记，未解密，无法确认内部密钥结构和用途。"};
+  if (has("secret_complex")) return {confidence:"suspected",keyEvidence:"secret_complex",
+    reason:"字段名与密钥相关，值至少 20 字节，包含多类字符且信息熵较高。需核实是否为实际凭证。"};
+  if (has("secret_possible")) return {confidence:"suspected",keyEvidence:"secret_possible",
+    reason:"字段名与密钥相关，值有一定复杂度，缺少可验证的密钥结构。请核对业务用途。"};
+  if (has("pem_fragment")) {
+    const staticOnly = asset && fields.every(f => f.jsonPath === "$raw" && f.keyEvidence === "pem_fragment");
+    return {confidence:staticOnly ? "watch" : "suspected",keyEvidence:"pem_fragment",
+      reason:staticOnly ? "前端静态资源仅命中私钥标记和部分内容，可能来自示例或截断。未能解析完整私钥，请核对构建产物。"
+        : "命中 PEM 私钥标记和部分内容，结构未通过解析或格式暂不支持，请核对原始文件。"};
+  }
+  return {confidence:"watch",keyEvidence:"secret_weak",
+    reason:"仅字段名像密钥，值较短、重复度高或不符合常见密钥字符格式。保留观察，需排除弱凭证。"};
+}
+const privateKeyReview: RiskReview = {
+  confidence:"suspected",
+  reason:"命中 PEM 私钥起始标记及部分内容，尚未确认密钥完整性、有效性或用途。请优先核对构建产物与密钥清单。",
+};
+export const VERIFIED_IMPACT = {
+  credential:"有效凭证被未授权方获取", unauthorized:"未授权访问敏感数据",
+  bulk:"批量数据泄露", cross_account:"越权获取他人数据",
+};
+export const PRACTICE_RULES = [QUERY_RULE, HEADER_RULE, SHADOW_FLOW];
+export const ATTACK_RULES = ["PATH_TRAVERSAL_OR_LFI","CMD_INJECTION_OR_SSRF","SQLI_ATTACK_DETECTED","XSS_ATTACK_DETECTED"];
+
+// Use the strongest field in the exchange. A request alone cannot establish who received it.
+export function queryAssessment(types:string[]) {
+  const phone = types.length > 0 && types.every(type=>type==="cn_phone");
+  const password = types.includes("password");
+  const secret = types.some(t=>["secret_key","private_key","aws_ak","aliyun_ak"].includes(t));
+  const jwt = types.includes("jwt");
+  const review:RiskReview = {
+    confidence:phone ? "watch" : "suspected",
+    reason:(password ? "URL 含密码字段，需核实是否为真实口令。" :
+      secret ? "URL 含密钥特征，需核实用途与有效性。" :
+      jwt ? "URL 参数符合 JWT 格式，签名、有效期和权限未验证。" :
+      phone ? "URL 仅命中手机号格式。" : "URL 命中个人信息格式。") +
+      "参数可能留在访问日志或浏览器历史中。仅凭请求无法证明第三方获取数据或攻击成功。",
+  };
+  return {
+    severity:password || secret ? "medium" : "low",
+    title:password ? "URL 含密码字段" : secret ? "URL 含密钥特征" : jwt ? "URL 含 JWT 格式参数" :
+      phone ? "URL 含手机号格式参数" : "URL 含个人信息格式参数",
+    review,
+  };
+}
+
+function headerReview(metadata:unknown,observed?:Date|string):RiskReview {
+  const at=observed ? new Date(observed).getTime() : NaN;
+  if (!Number.isFinite(at) || Date.now()-at>7*86400000) {
+    return {confidence:"suspected",reason:"超过 7 天未复检或缺少检测时间，请核对最新首页响应头。"};
+  }
+  const details=metadata && typeof metadata==="object" && "details" in metadata ? metadata.details : null;
+  const missing=details && typeof details==="object" && "missingHeaders" in details && Array.isArray(details.missingHeaders)
+    ? details.missingHeaders.filter(h=>["X-Content-Type-Options","X-Frame-Options","Content-Security-Policy","Strict-Transport-Security"].includes(h)) : [];
+  const leaks=details && typeof details==="object" && "versionLeaks" in details && Array.isArray(details.versionLeaks) && details.versionLeaks.length>0;
+  const summary=[missing.length ? "缺少 "+missing.join("、") : "", leaks ? "响应头包含版本信息":""].filter(Boolean);
+  return summary.length ? {confidence:"high",reason:summary.join("。")+"。"} :
+    {confidence:"suspected",reason:"响应头检测缺少明细，需复检。"};
+}
+
+export function reviewHit(code: string, fields: IngestFinding[]): RiskReview | undefined {
+  if (code === SHADOW_FLOW) {
+    if (fields.every(f=>ambiguousNumber(f.jsonPath,f.dataType))) return {
+      confidence:"watch",reason:"仅在非结构化内容、链接或编号中匹配到数字，尚不能确认数据类型。"};
+    return {confidence:"watch",reason:"接口尚未纳管，响应出现敏感字段。请在资产管理核对归属和访问权限。"};
+  }
+  if (code===QUERY_RULE) return queryAssessment(fields.map(f=>f.dataType)).review;
+  if (code==="SECRET_KEY_RESPONSE_LEAK" && fields.some(f=>f.dataType==="private_key")) return {...privateKeyReview};
+  if (code === "SECRET_KEY_RESPONSE_LEAK") return {
+    confidence:fields.some(f=>!["password","secret_key"].includes(f.dataType)) ? "high" : "suspected",
+    reason:"响应命中凭证特征。仅按字段名识别的值需要进一步核实。"};
+  if (code === "BULK_SENSITIVE_EXPORT") return {confidence:"high",reason:"单次响应有至少 20 个可区分的高敏值，已排除重复计数。"};
+  if (code === "UNAUTH_SENSITIVE_PLAINTEXT") return {
+    confidence:"suspected",reason:"响应含高敏数据，未观测到常规凭据。请核实网关和业务鉴权。"};
+  if (code === "EXCESSIVE_PII_EXPOSURE") return {confidence:"suspected",reason:"同一响应包含多类个人信息，请核对业务必要性。"};
+}
+
+type Evidence = {matchedPaths:string[]; matchedDataTypes:string[]; matchedCount:number};
+export function classifyHistorical(code: string, evidence: Evidence[]): RiskReview | null {
+  if (!evidence.length) return null;
+  if (code === SHADOW_FLOW) return {confidence:"watch",reason:"未纳管状态仅用于资产治理，原始命中保留供复核。"};
+  if (!RESPONSE_RULES.includes(code)) return null;
+  if (evidence.every(e=>e.matchedDataTypes.length===1 && e.matchedDataTypes[0]==="password" &&
+    e.matchedPaths.length>0 && e.matchedPaths.every(passwordMetadata))) {
+    return {confidence:"watch",reason:"历史证据只命中密码开关、策略或状态字段，缺少实际凭证泄露证据。"};
+  }
+  return null;
+}
+
+export function evidenceReview(value: unknown): RiskReview | undefined {
+  if (!value || typeof value !== "object" || !("riskReview" in value)) return;
+  const r = value.riskReview;
+  if (!r || typeof r !== "object" || !("confidence" in r) || !("reason" in r) ||
+    typeof r.reason !== "string") return;
+  if (r.confidence !== "high" && r.confidence !== "suspected" && r.confidence !== "watch") return;
+  const relatedRules = "relatedRules" in r && Array.isArray(r.relatedRules)
+    ? r.relatedRules.filter((v): v is string => typeof v === "string" && RESPONSE_RULES.includes(v)) : undefined;
+  const key = KeyEvidenceSchema.safeParse("keyEvidence" in r ? r.keyEvidence : undefined);
+  return {confidence:r.confidence, reason:r.reason, relatedRules, ...(key.success && {keyEvidence:key.data})};
+}
+
+export function factReview(fact:{status:string;severity?:string;rule:{code:string};endpoint?:{normalizedPath:string}}, latest?:{
+  occurredAt?:Date|string; maskedRequestJson:unknown; matchedDataTypes:string[];matchedPaths:string[]; matchedCount:number;
+}): RiskReview {
+  if (fact.status === "confirmed") return {confidence:"high",reason:"风险已由管理员确认。"};
+  if (latest && fact.rule.code===QUERY_RULE) {
+    const grade=queryAssessment(latest.matchedDataTypes);
+    if (fact.severity==="medium" && grade.severity==="low") return {
+      confidence:"suspected",reason:"当前级别保留此前较高的定级。最新证据仅命中低危参数，请核对历史证据与规则配置。",
+    };
+    return grade.review;
+  }
+  const review = evidenceReview(latest?.maskedRequestJson);
+  if (fact.rule.code===HEADER_RULE) return headerReview(latest?.maskedRequestJson,latest?.occurredAt);
+  if (fact.rule.code==="SECRET_KEY_RESPONSE_LEAK" && review?.keyEvidence) {
+    if (review.confidence==="watch" && fact.status!=="observing") return {
+      confidence:"suspected",reason:"最新证据仅供观察，先前的待处理证据仍需复核。",relatedRules:review.relatedRules};
+    return review;
+  }
+  if (latest && fact.status!=="observing") {
+    if (fact.rule.code==="SECRET_KEY_RESPONSE_LEAK" && latest.matchedDataTypes.includes("private_key") &&
+      frontendAsset.test(fact.endpoint?.normalizedPath ?? "") && latest.matchedPaths.includes("$raw"))
+      return {confidence:"suspected",reason:"旧版在前端静态资源中匹配到私钥特征，未记录结构校验结果。请核对构建产物，或查看升级后的新证据。",relatedRules:review?.relatedRules};
+    if (fact.rule.code==="SECRET_KEY_RESPONSE_LEAK" && latest.matchedDataTypes.includes("private_key"))
+      return {...privateKeyReview,relatedRules:review?.relatedRules};
+  }
+  if (fact.status==="observing" && (fact.rule.code===AUTH_REVIEW || fact.rule.code===PII_REVIEW) && review?.confidence!=="watch") return passiveReview(fact.rule.code,"");
+  if (review && (review.confidence !== "watch" || fact.status==="observing")) return review;
+  if (fact.status==="observing") {
+    if (latest && fact.rule.code===SHADOW_FLOW && latest.matchedPaths.some(p=>p.startsWith("$.query."))) {
+      return {confidence:"watch",reason:"URL 参数风险单独评估，影子接口仅保留资产治理记录。"};
+    }
+    return classifyHistorical(fact.rule.code,latest?[latest]:[]) ??
+      {confidence:"watch",reason:"保留命中证据供复核，暂不计入待处置风险。"};
+  }
+  return {confidence:"suspected",reason:"规则已命中，请结合访问权限、用途和响应证据核实影响。"};
+}
+
+// Token issuance and signed downloads need context. Keep them reviewable;
+// a second credential or an unrelated field must still alert independently.
+export function credentialContext(method:string,path:string,status:number,types:string[],paths:string[],
+  snippet:string|null|undefined,hasPasswordInput:boolean): RiskReview | null {
+  if (status < 200 || status >= 300 || !paths.length || types.length!==1) return null;
+  const authEndpoint = /(?:^|\/)(?:auth|login|signin|sign-in|token|oauth|session|refresh|authenticate)(?:\.do)?$/i.test(path);
+  const pairedSession = paths.some(p=>/\.session\.access_?token$/i.test(p)) &&
+    paths.some(p=>/\.session\.refresh_?token$/i.test(p));
+  const issuancePath = /(?:^|\/)[^/]*(?:bind|verify|sign[-_]?in|login|oauth|session)[^/]*$/i.test(path) ||
+    (pairedSession && /\/(?:bind|binding|userBind|accountBind)\/[^/]+$/i.test(path));
+  if (types[0]==="jwt" && method==="POST" && (issuancePath || authEndpoint) && !/(?:unbind|export|list)/i.test(path) &&
+    paths.every(p=>/^\$(?:\.data)?(?:\.session)?\.(?:access_?token|refresh_?token|token)$/i.test(p)) &&
+    (authEndpoint || hasPasswordInput || pairedSession)) {
+    return {confidence:"watch",reason:"成功的身份验证或绑定请求返回会话令牌，仍需核对签发条件。"};
+  }
+  if ((types[0]==="aliyun_ak" || types[0]==="aws_ak") && snippet && !/accesskeysecret|secretkey|privatekey/i.test(snippet) &&
+    paths.every(p=>/(?:photo|image|url|href|avatar|icon)$/i.test(p))) {
+    let data: unknown;
+    try { data = JSON.parse(snippet); } catch { return null; }
+    const signed = (value: unknown) => {
+      if (typeof value!=="string" || !/^https?:\/\//i.test(value)) return false;
+      let url: URL;
+      try { url = new URL(value); } catch { return false; }
+      const params = url.searchParams;
+      if (url.username || url.password) return false;
+      if (types[0]==="aws_ak") return /^(?:[\w.-]+\.)?s3(?:[.-][\w-]+)?\.amazonaws\.com$/.test(url.hostname) &&
+        !!params.get("X-Amz-Credential") && !!params.get("X-Amz-Signature");
+      return url.hostname.endsWith(".aliyuncs.com") && !!(params.get("OSSAccessKeyId") || params.get("x-oss-credential")) &&
+        !!(params.get("Signature") || params.get("x-oss-signature"));
+    };
+    if (paths.every(path => {
+      if (!path.startsWith("$.")) return false;
+      let nodes: unknown[] = [data];
+      for (const part of path.slice(2).split(".")) {
+        const name = part.replace(/\[\*\]$/, "");
+        nodes = nodes.flatMap(node => {
+          if (!node || typeof node!=="object" || !Object.hasOwn(node,name)) return [];
+          const next: unknown = Reflect.get(node,name);
+          return part.endsWith("[*]") ? Array.isArray(next) ? next : [] : [next];
+        });
+      }
+      return nodes.length > 0 && nodes.every(signed);
+    })) return {confidence:"watch",reason:"签名资源链接中出现访问密钥 ID，需核对有效期与授权范围，尚无密钥本体泄露证据。"};
+  }
+  return null;
+}
+
+export const AUTH_REVIEW = "UNAUTH_SENSITIVE_PLAINTEXT";
+export const PII_REVIEW = "EXCESSIVE_PII_EXPOSURE";
+export const AUTH_GUIDANCE = "先核对网关、请求签名和业务会话是否限制访问，再核实返回字段是否必要。确认越权后收紧权限并裁剪响应。";
+
+export function businessIdentifier(path:string) {
+  return /^(?:(?:active|parent|owner)?(?:dept|department|org|organization|tenant|menu|role|region|district|area|company|project|workflow|process|task|form|order|trace|request|transaction|record|serial|batch)(?:ids?|no|number)|timestamp)$/.test(leaf(path.replace(/(?:\[\*\])+$/,"")));
+}
+
+// Field names alone are untrusted. They explain uncertainty, never grant
+// access or suppress independent leak, bulk, URL or attack rules.
+export function authClue(headers:string[],body:string[],query:string[],shape?:string) {
+  const keys=(names:string[])=>names.map(leaf);
+  const gateway=/^(?:x)?(?:authenticateduser|authrequestuser|forwardeduser|remoteuser|gatewayuser|gatewaytoken|consumerid|sslclientverify|verifieduser|authrequestemail)$/;
+  const sign=/^(?:x)?(?:request|api|app|management|gateway|auth)?sign(?:ature)?$/;
+  const token=/^(?:x)?(?:(?:access|refresh|session|auth|user|login|sso|api|app|csrf)?token|sessionid|jsessionid|ticket|apikey|jwt|authorization|authcode|password|passwd|pwd)$/;
+  if(keys(headers).some(k=>gateway.test(k))) return "网关身份头";
+  if(keys([...headers,...body,...query]).some(k=>sign.test(k))) return "请求签名字段";
+  if(keys(headers).some(k=>token.test(k))) return "认证请求头";
+  if(keys(body).some(k=>token.test(k)) || (shape && /"(?:token|access_token|refresh_token|password|pwd|api_key|authorization)"\s*:/i.test(shape))) return "请求体凭据字段";
+  if(keys(query).some(k=>token.test(k))) return "查询参数凭据字段";
+}
+
+export function passiveReview(code:string,path:string,clue?:string): RiskReview {
+  if (/\.(?:ico|png|jpe?g|gif|webp|woff2?|css)$/i.test(path)) {
+    return {confidence:"watch",reason:"静态资源路径与敏感响应特征不一致，请先核对请求响应配对、重写及回退路由。"};
+  }
+  if(code===PII_REVIEW) return {confidence:"watch",reason:"同一响应出现多类个人信息，需结合调用者权限和业务用途判断是否超范围返回。"};
+  return {confidence:"watch",reason:(clue ? "发现"+clue+"，有效性未知。" : "采集点未识别常规凭据，网关及业务鉴权状态未知。")+"仅凭响应字段不能确认匿名访问或越权。"};
+}
+
+export function historicalNumberLabel(type:string, paths:string[]) {
+  if ((type==="cn_phone" || type==="bank_card") && paths.some(businessIdentifier)) {
+    if(paths.every(businessIdentifier)) return "业务编号（历史匹配）";
+    if(type==="bank_card" && !paths.some(p=>/card|bank|account|pan|银行卡/i.test(leaf(p)))) return "疑似卡号或业务编号";
+  }
+}
+
+export function evidenceAuthHint(metadata:unknown) {
+  if (!metadata || typeof metadata!=="object" || !("authClue" in metadata)) return;
+  const hint=metadata.authClue;
+  if (typeof hint==="string" && ["网关身份头","请求签名字段","认证请求头","请求体凭据字段","查询参数凭据字段"].includes(hint)) return hint+"待核实";
+}

@@ -546,3 +546,18 @@ func TestResponseMediaTypeExcludesParameters(t *testing.T) {
 		t.Fatal("expected the response media type without parameters")
 	}
 }
+
+func TestBusinessIDsNotPaymentCards(t *testing.T) {
+	const n = "4111111111111111"
+	for _, key := range []string{"activeDeptIds", "dept_id", "orgId", "orderNo", "requestId"} {
+		hits, _, preview := InspectBodyText(`{"`+key+`":"`+n+`","paymentCard":"`+n+`","phone":"13812345678"}`, "response_body", 1024)
+		if len(hits) != 2 || strings.Contains(preview, n) {
+			t.Fatal(key, len(hits))
+		}
+		for _, f := range hits {
+			if f.JSONPath == "$."+key {
+				t.Fatal(key)
+			}
+		}
+	}
+}

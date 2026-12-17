@@ -1,5 +1,7 @@
 import { isIP } from "node:net";
 import { NextResponse } from "next/server";
+import { routeMap } from "@/lib/api-routing";
+import { logicalPage } from "@/lib/api-inventory";
 import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { resourceLabels } from "@/lib/endpoint-kind";
@@ -92,6 +94,10 @@ export async function GET(req: Request) {
     if (!assetId || assetId.length > 128 || !Object.hasOwn(resourceLabels, resourceKind)) {
       return jsonError("无效的资产或资源类别");
     }
+    if (resourceKind==="api" && searchParams.get("physical")!=="1") {
+      const map=await routeMap(prisma,assetId);
+      if (map) return NextResponse.json(await logicalPage(assetId,map,searchParams,page,pageSize));
+    }
     const filter = {
       assetId, resourceKind, asset: { inventoryExcluded: false },
       ...(resourceKind === "api" && searchParams.get("sensitive") === "1" ? { sensitiveFields: { some: {} } } : {}),
@@ -143,9 +149,15 @@ export async function GET(req: Request) {
 
   const counts = new Map<string, Record<string, number>>();
   if (summary && assets.length) {
+    const logical=await prisma.$queryRaw<{assetId:string;total:number;shadow:number}[]>`
+      SELECT i."assetId",count(DISTINCT i."logicalId")::int AS total,
+        count(DISTINCT i."logicalId") FILTER (WHERE e."isShadow")::int AS shadow
+      FROM "ApiIdentity" i JOIN "ApiEndpoint" e ON e.id=i.id
+      WHERE i."assetId"=ANY(${assets.map(a=>a.id)}::text[]) GROUP BY 1`;
+    for(const row of logical) counts.set(row.assetId,{api:row.total,shadow:row.shadow});
     const groups = await prisma.apiEndpoint.groupBy({
       by: ["assetId", "resourceKind", "isShadow"],
-      where: { assetId: { in: assets.map(a => a.id) } },
+      where: { assetId: { in: assets.map(a => a.id) },resourceKind:{not:"api"} },
       _count: { id: true },
     });
     for (const group of groups) {

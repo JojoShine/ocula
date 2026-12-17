@@ -23,7 +23,7 @@ export type NavTabId =
   | "agents"
   | "collectors";
 
-export type FactSource = "passive_traffic" | "active_probe" | "both";
+export type FactSource = "external" | "passive_traffic" | "active_probe" | "both";
 
 export type ScanProfileId =
   | "exposures"
@@ -355,6 +355,8 @@ export interface FactEvidenceDTO {
   matchedCount: number;
   maskedRequestJson: unknown;
   maskedResponseSnippet: string | null;
+  businessAvailable?: boolean;
+  packetAvailable?: boolean;
   hasEphemeralPlaintext?: boolean;
   ephemeralAvailable?: boolean;
   ephemeralExpiresAt?: string | null;
@@ -669,7 +671,8 @@ export const EXPOSURE_LABEL: Record<string, string> = {
 };
 
 export const AUTH_TYPE_LABEL: Record<string, string> = {
-  none: "无鉴权",
+  mixed:"鉴权识别不一致",
+  none: "未识别常规凭据",
   bearer: "Bearer",
   bearer_jwt: "Bearer JWT",
   api_key: "API Key",
@@ -750,3 +753,7 @@ export function formatDateTime(iso: string | null | undefined): string {
     d.getHours()
   )}:${pad(d.getMinutes())}`;
 }
+
+export const VERIFICATION_METHOD = {
+  evidence: "证据复核", artifact: "构建产物核验", owner: "业务方核实", manual: "人工核验",
+} as const;

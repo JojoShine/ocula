@@ -78,7 +78,7 @@ export async function POST(req: Request) {
   }
 
   const data = parsed.data;
-  if (data.code.startsWith("EXT_") || data.category === retired) return jsonError("外部规则编号和归档分类为系统保留");
+  if (data.code.startsWith("EXT_") || data.category === retired || data.category==="external_alert") return jsonError("外部规则编号和归档分类为系统保留");
   if (data.category === FIELD_THRESHOLD && !thresholdSchema.safeParse(data.ruleConfigJson).success) {
     return jsonError("请选择有效的字段位置、数据类型和正整数阈值", 400);
   }

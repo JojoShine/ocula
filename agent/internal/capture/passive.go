@@ -1,0 +1,89 @@
+package capture
+
+import (
+	"encoding/json"
+	"net/http"
+	"ocula/agent/internal/protocol"
+	"path"
+	"strings"
+)
+
+func passiveScope(cfg StreamConfig, req *parsedHTTPReq) bool {
+	host := cfg.RawEvidenceHost
+	p := req.rawPath
+	if host == "" || !matchesRawEvidenceHost(req.authority, host) || !matchesRawEvidenceHost(req.host, host) ||
+		path.Clean(p) != strings.TrimSuffix(p, "/") || strings.ContainsAny(p, "\\%;?#\x00") {
+		return false
+	}
+	for _, prefix := range cfg.PassiveHTTPPaths {
+		if len(prefix) > 1 && prefix[0] == '/' && (p == prefix || strings.HasPrefix(p, prefix+"/")) {
+			return true
+		}
+	}
+	return false
+}
+
+// Preserve nested arrays and objects for the approved fields. Never fall back
+// to copying unparsed text, opaque values or an unrecognized container.
+func passiveBody(text, media string) any {
+	if len(text) == 0 || len(text) > 65536 {
+		return nil
+	}
+	if strings.HasPrefix(strings.ToLower(media), "application/x-www-form-urlencoded") {
+		return businessFields(text, media)
+	}
+	var root any
+	if json.Unmarshal([]byte(text), &root) != nil {
+		return nil
+	}
+	budget := 512
+	var project func(any, int) any
+	project = func(v any, depth int) any {
+		budget--
+		if depth > 8 || budget < 0 {
+			return nil
+		}
+		switch x := v.(type) {
+		case []any:
+			if len(x) > budget {
+				budget = -1
+				return nil
+			}
+			out := make([]any, len(x))
+			for i, child := range x {
+				out[i] = project(child, depth+1)
+			}
+			return out
+		case map[string]any:
+			out := make(map[string]any)
+			for k, child := range x {
+				if businessContainer.MatchString(k) {
+					out[k] = project(child, depth+1)
+				} else if allowedBusinessValue(k, child) {
+					out[k] = child
+				}
+			}
+			return out
+		}
+		return nil
+	}
+	result := project(root, 0)
+	if budget < 0 {
+		return nil
+	}
+	return result
+}
+
+func passivePair(req *parsedHTTPReq, headers http.Header, response string) *protocol.PassiveHTTP {
+	pair := &protocol.PassiveHTTP{
+		RequestHeaders: businessHeaders(req.headers), ResponseHeaders: businessHeaders(headers),
+		Query:    businessFields(req.rawQuery, "application/x-www-form-urlencoded"),
+		Request:  passiveBody(req.body, req.headers.Get("Content-Type")),
+		Response: passiveBody(response, headers.Get("Content-Type")),
+	}
+	data, err := json.Marshal(pair)
+	if err != nil || len(data) > 16384 {
+		return nil
+	}
+	return pair
+}

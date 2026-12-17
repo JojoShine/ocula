@@ -25,10 +25,14 @@ import (
 	"ocula/agent/internal/reporter"
 )
 
-const agentVersion = "0.4.0"
+const agentVersion = "0.4.7"
 
 type AgentConfig struct {
-	HostMetrics *hostmetrics.Config `json:"hostMetrics,omitempty"`
+	RiskHTTPPackets    bool                `json:"riskHttpPackets,omitempty"`
+	PassiveHTTPHost    string              `json:"passiveHttpHost,omitempty"`
+	PassiveHTTPPaths   []string            `json:"passiveHttpPaths,omitempty"`
+	RiskBusinessFields bool                `json:"riskBusinessFields"`
+	HostMetrics        *hostmetrics.Config `json:"hostMetrics,omitempty"`
 
 	Mode                string `json:"mode"`
 	Listen              string `json:"listen"`

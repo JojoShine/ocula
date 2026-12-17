@@ -54,6 +54,7 @@ var (
 	aliyunAKRegex           = regexp.MustCompile(`\bLTAI[A-Za-z0-9]{12,26}\b`)
 	awsAKRegex              = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)
 	chinaIDCandidate        = regexp.MustCompile(`[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]`)
+	businessIDKey           = regexp.MustCompile(`(?i)^(?:(?:active|parent|owner)?(?:dept|department|org|organization|tenant|menu|role|region|district|area|company|project|workflow|process|task|form|order|trace|request|transaction|record|serial|batch)(?:ids?|no|number)|timestamp)$`)
 	bankCardCandidate       = regexp.MustCompile(`[3-6]\d{14,18}`)
 	cnPhoneCandidate        = regexp.MustCompile(`1[3-9]\d{9}`)
 	uuidToken               = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b`)
@@ -79,6 +80,7 @@ var (
 )
 
 type DetectedMatch struct {
+	KeyEvidence  string
 	DataType     string
 	Level        string
 	MaskedSample string
@@ -329,8 +331,10 @@ func DetectSensitiveInString(raw string, fieldKey string) []DetectedMatch {
 
 func detectSensitiveInString(raw, fieldKey string, stats *responseStats) []DetectedMatch {
 	var matches []DetectedMatch
-	for _, m := range pemKeyMaterialRegex.FindAllString(raw, -1) {
+	for _, span := range pemKeyMaterialRegex.FindAllStringIndex(raw, -1) {
+		m := raw[span[0]:span[1]]
 		matches = append(matches, DetectedMatch{
+			KeyEvidence:  privateKeyEvidence(raw[span[0]:]),
 			DataType:     protocol.DataTypePrivateKey,
 			Level:        SensitiveLevelMap[protocol.DataTypePrivateKey],
 			MaskedSample: stats.mask(protocol.DataTypePrivateKey, m),
@@ -348,15 +352,18 @@ func detectSensitiveInString(raw, fieldKey string, stats *responseStats) []Detec
 				Level:        SensitiveLevelMap[protocol.DataTypePassword],
 				MaskedSample: stats.mask(protocol.DataTypePassword, raw),
 			})
-		} else if isSecretKey(fieldKey) && len(trimmed) >= 4 {
-			matches = append(matches, DetectedMatch{
-				DataType:     protocol.DataTypeSecretKey,
-				Level:        SensitiveLevelMap[protocol.DataTypeSecretKey],
-				MaskedSample: stats.mask(protocol.DataTypeSecretKey, raw),
-			})
+		} else if len(matches) == 0 && isSecretKey(fieldKey) && len(trimmed) >= 4 {
+			if evidence := secretEvidence(fieldKey, trimmed); evidence != "" {
+				matches = append(matches, DetectedMatch{
+					KeyEvidence:  evidence,
+					DataType:     protocol.DataTypeSecretKey,
+					Level:        SensitiveLevelMap[protocol.DataTypeSecretKey],
+					MaskedSample: stats.mask(protocol.DataTypeSecretKey, raw),
+				})
+			}
 		}
-	}
 
+	}
 	for _, m := range jwtRegex.FindAllString(raw, -1) {
 		matches = append(matches, DetectedMatch{
 			DataType:     protocol.DataTypeJWT,
@@ -393,7 +400,11 @@ func detectSensitiveInString(raw, fieldKey string, stats *responseStats) []Detec
 		}
 	}
 
+	businessID := len(raw) >= 11 && businessIDKey.MatchString(strings.ReplaceAll(strings.ReplaceAll(fieldKey, "_", ""), "-", "")) && strings.Trim(raw, "0123456789,;| []\t") == ""
 	for _, m := range findBoundedMatches(raw, bankCardCandidate, isDigitByte) {
+		if businessID {
+			continue
+		}
 		if _, isID := validIDCards[m]; isID {
 			continue
 		}
@@ -407,7 +418,9 @@ func detectSensitiveInString(raw, fieldKey string, stats *responseStats) []Detec
 	}
 
 	phoneText := raw
-	if len(raw) >= 36 && strings.Contains(raw, "-") {
+	if businessID {
+		phoneText = ""
+	} else if len(raw) >= 36 && strings.Contains(raw, "-") {
 		phoneText = uuidToken.ReplaceAllString(raw, " ")
 	}
 	for _, m := range findBoundedMatches(phoneText, cnPhoneCandidate, isDigitByte) {
@@ -506,7 +519,7 @@ func newFindingAggregator() *findingAggregator {
 }
 
 func (a *findingAggregator) add(direction, jsonPath string, m DetectedMatch) {
-	key := direction + "::" + jsonPath + "::" + m.DataType
+	key := direction + "::" + jsonPath + "::" + m.DataType + "::" + m.KeyEvidence
 	if existing, ok := a.items[key]; ok {
 		existing.MatchedCount++
 		return
@@ -515,6 +528,7 @@ func (a *findingAggregator) add(direction, jsonPath string, m DetectedMatch) {
 	a.items[key] = &protocol.IngestFinding{
 		Direction:    direction,
 		JSONPath:     jsonPath,
+		KeyEvidence:  m.KeyEvidence,
 		DataType:     m.DataType,
 		Level:        m.Level,
 		MatchedCount: 1,
@@ -523,7 +537,7 @@ func (a *findingAggregator) add(direction, jsonPath string, m DetectedMatch) {
 }
 
 func (a *findingAggregator) merge(f protocol.IngestFinding) {
-	key := f.Direction + "::" + f.JSONPath + "::" + f.DataType
+	key := f.Direction + "::" + f.JSONPath + "::" + f.DataType + "::" + f.KeyEvidence
 	if existing, ok := a.items[key]; ok {
 		existing.MatchedCount += f.MatchedCount
 		return
@@ -565,7 +579,8 @@ func inspectJSONPayload(payload any, direction string, stats *responseStats) (fi
 			})
 			return masked
 		}
-		if len(raw) < 11 {
+		secret := isSecretKey(fieldKey)
+		if len(raw) < 11 && !secret {
 			return ""
 		}
 		// Decimal and exponent fragments of JSON numbers are not standalone identifiers.
@@ -575,6 +590,9 @@ func inspectJSONPayload(payload any, direction string, stats *responseStats) (fi
 			numberPhones = stats
 		}
 		masked := ""
+		if secret {
+			masked = "[REDACTED_SECRET]"
+		}
 		for _, m := range detectSensitiveInString(raw, fieldKey, numberPhones) {
 			if wholeDigits || m.DataType == protocol.DataTypeSecretKey {
 				agg.add(direction, path, m)
@@ -604,10 +622,17 @@ func inspectJSONPayload(payload any, direction string, stats *responseStats) (fi
 			if masked := inspectNumber(v.String(), path, fieldKey); masked != "" {
 				return masked
 			}
+			if safe := SanitizeText(v.String()); safe != v.String() {
+				return safe
+			}
 			return v
 		case float64:
 			if masked := inspectNumber(strconv.FormatFloat(v, 'f', -1, 64), path, fieldKey); masked != "" {
 				return masked
+			}
+			raw := strconv.FormatFloat(v, 'f', -1, 64)
+			if safe := SanitizeText(raw); safe != raw {
+				return safe
 			}
 			return v
 		case []any:
@@ -1051,7 +1076,15 @@ func BuildEvent(ex HTTPExchange) protocol.IngestEvent {
 	resFindings, resKeys, maskedSnippet := inspectBodyText(ex.ResponseBody, protocol.DirectionResponseBody, DefaultMaxSnippetLen, stats)
 	phoneCount := len(stats.phones)
 	knownPolicy := isReviewedPasswordPolicyResponse(host, method, rawPath, ex.StatusCode, ex.ResponseBody)
+	var artifactDigest string
 	for _, f := range resFindings {
+		if f.DataType == protocol.DataTypePrivateKey && f.JSONPath == "$raw" &&
+			!ex.Truncated && ex.StatusCode == 200 && (strings.HasSuffix(rawPath, ".js") || strings.HasSuffix(rawPath, ".mjs")) {
+			if artifactDigest == "" {
+				artifactDigest = sha256Short(ex.ResponseBody, 64)
+			}
+			f.ArtifactSHA256 = artifactDigest
+		}
 		if knownPolicy && f.JSONPath == "$.data.password_policy" && f.DataType == protocol.DataTypePassword {
 			clear(stats.hashes)
 			stats.incomplete = true

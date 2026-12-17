@@ -1,12 +1,16 @@
 import type { Business, Inventory } from "./business";
 
 export type TopologyData = Pick<Inventory,"apiGroups"|"resources"> & {
-  systems:Pick<Business,"id"|"name"|"state"|"risks"|"alerts"|"apis"|"resources">[];
+  systems:Pick<Business,"id"|"name"|"state"|"risks"|"alerts"|"apis"|"resources"|"collectors">[];
 };
 export type TopologyNode = {
   key:string; owners:string[]; title:string; type:string; state:string; alerts:number;
   count?:number; summary:string; detail:string;
 };
+
+export function linkedResourceKeys(b:Pick<Business,"resources"|"collectors">) {
+  return [...new Set([...b.resources,...(b.collectors??[]).map(c=>c.key)])];
+}
 
 export function buildTopology(data:TopologyData,filter:string):TopologyNode[][] {
   const apis = new Map<string,TopologyNode>();
@@ -24,16 +28,20 @@ export function buildTopology(data:TopologyData,filter:string):TopologyNode[][] 
     apis.set(key,node);
   }
   const owners = new Map<string,string[]>();
-  for (const b of data.systems) for (const key of b.resources) {
+  const inventory = new Map(data.resources.map(r=>[r.key,r]));
+  for (const b of data.systems) for (const c of b.collectors??[]) {
+    inventory.set(c.key,{key:c.key,name:c.name,state:c.state,type:"采集节点",alerts:inventory.get(c.key)?.alerts??0});
+  }
+  for (const b of data.systems) for (const key of linkedResourceKeys(b)) {
     const ids = owners.get(key)??[];
     ids.push(b.id);
     owners.set(key,ids);
   }
   const systems = data.systems.filter(b=>!filter || b.id===filter).map(b=>({
     key:b.id,owners:[b.id],title:b.name,type:"业务",state:b.state,alerts:b.alerts,
-    summary:b.apis+" 个 API · "+b.resources.length+" 项资源",detail:b.risks+" 条风险 · "+b.alerts+" 条告警",
+    summary:b.apis+" 个 API · "+linkedResourceKeys(b).length+" 项资源",detail:b.risks+" 条风险 · "+b.alerts+" 条告警",
   }));
-  const resources = data.resources.flatMap(r=>{
+  const resources = [...inventory.values()].flatMap(r=>{
     const ids = owners.get(r.key);
     if (!ids || (filter && !ids.includes(filter))) return [];
     const shared = ids.length>1 ? " · "+ids.length+" 个业务共享" : "";

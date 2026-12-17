@@ -1,3 +1,4 @@
+import { validBusinessHeader } from "./business-headers";
 import { RequestBodyPreviewSchema } from "./protocol";
 import type { RawHttpPacketDTO } from "./ui-types";
 
@@ -39,7 +40,7 @@ export function sanitizeRequestBodyPreview(input: unknown) {
   }
 }
 
-export function requestPacketSections(request: unknown) {
+export function requestPacketSections(request: unknown, requestHeaders?: Record<string, string>) {
   const metadata = request && typeof request === "object"
     ? request as { headerKeys?: unknown; contentType?: unknown; bodyPreview?: unknown }
     : {};
@@ -53,7 +54,10 @@ export function requestPacketSections(request: unknown) {
   }
   if (MEDIA_TYPES.has(contentType)) recorded.add("content-type");
 
+  const values = new Map(Object.entries(requestHeaders ?? {}).filter(([name, value]) => validBusinessHeader(name, value)));
+  for (const name of values.keys()) recorded.add(name);
   const headers = Array.from(recorded, (name) => {
+    if (values.has(name)) return `${name}: ${values.get(name)}`;
     if (name === "content-type" && MEDIA_TYPES.has(contentType)) return `${name}: ${contentType}`;
     const isCredential = /cookie|authorization|password|token|secret|api[-_]key/i.test(name);
     return `${name}: ${isCredential ? REDACTED : "[值未记录]"}`;

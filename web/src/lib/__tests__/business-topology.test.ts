@@ -37,3 +37,11 @@ it("filters to one business without counting another business's endpoints or los
   expect(systems[0].key).toBe("b");
   expect(buildTopology(data,"c").map(col=>col.length)).toEqual([0,1,0]);
 });
+
+it("displays inferred collectors without duplicating manually linked resources",()=>{
+  const collector={key:"agent:1",name:"A",state:"正常",source:"入口映射",reason:"采集中"};
+  const systems=data.systems.map(b=>({...b,collectors:[collector]}));
+  const [,,resources]=buildTopology({...data,systems},"c");
+  expect(resources).toMatchObject([{key:"agent:1",owners:["a","b","c"],type:"采集节点"}]);
+  expect(systems[2].resources).toEqual([]);
+});

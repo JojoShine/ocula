@@ -360,6 +360,22 @@ export async function runExposureProbes(
   return findings;
 }
 
+export function missingSecurityHeaders(headers: Headers, isHttps: boolean) {
+  const missing: string[] = [];
+  const media = headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+  const document = media === "text/html" || media === "application/xhtml+xml";
+  if (!headers.get("x-content-type-options")) missing.push("X-Content-Type-Options");
+  if (document) {
+    const csp = headers.get("content-security-policy");
+    if (!headers.get("x-frame-options") && !/(?:^|;)\s*frame-ancestors\s+[^;]+/i.test(csp ?? "")) {
+      missing.push("X-Frame-Options");
+    }
+    if (!csp) missing.push("Content-Security-Policy");
+  }
+  if (isHttps && !headers.get("strict-transport-security")) missing.push("Strict-Transport-Security");
+  return missing;
+}
+
 export async function runHeadersCorsProbes(
   baseUrl: string,
   signal?: AbortSignal,
@@ -376,14 +392,7 @@ export async function runHeadersCorsProbes(
   });
 
   if (getRes) {
-    const missingHeaders: string[] = [];
-    if (!getRes.headers.get("x-content-type-options")) missingHeaders.push("X-Content-Type-Options");
-    if (!getRes.headers.get("x-frame-options")) missingHeaders.push("X-Frame-Options");
-    if (!getRes.headers.get("content-security-policy")) missingHeaders.push("Content-Security-Policy");
-    if (isHttps && !getRes.headers.get("strict-transport-security")) {
-      missingHeaders.push("Strict-Transport-Security");
-    }
-
+    const missingHeaders = missingSecurityHeaders(getRes.headers, isHttps);
     const versionLeaks: string[] = [];
     for (const hName of ["server", "x-powered-by"]) {
       const val = getRes.headers.get(hName);
@@ -406,7 +415,7 @@ export async function runHeadersCorsProbes(
             evidenceSnippet: maskActiveEvidence(
               `missing=[${missingHeaders.join(", ")}] leaks=[${versionLeaks.join("; ")}]`
             ),
-            evidenceDetails: { missingHeaders, versionLeaks },
+            evidenceDetails: { missingHeaders, versionLeaks, media: getRes.headers.get("content-type")?.split(";")[0] ?? "" },
           },
           buildHttpRawSnapshot({
             method: "GET",

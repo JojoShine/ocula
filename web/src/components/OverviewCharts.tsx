@@ -144,7 +144,7 @@ export function OverviewCharts({ data }: OverviewChartsProps) {
               <TermTooltip termKey="auth_none" />
             </div>
             <span className="text-xs font-semibold tabular-nums text-rose-600 dark:text-rose-400">
-              无鉴权 {authNonePct}%（{authNoneCount}/{authTotal}）
+              未识别常规凭据 {authNonePct}%（{authNoneCount}/{authTotal}）
             </span>
           </div>
           <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">

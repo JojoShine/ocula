@@ -351,12 +351,18 @@ describe("ingest.ts", () => {
     const rule = store.riskRules.find((item) => item.code === "CLEARTEXT_PASSWORD_TRANSPORT");
     expect(store.riskFacts.some((fact) => fact.ruleId === rule?.id)).toBe(false);
 
-    await ingestEvents([login], { db, windowStore, sniffTraffic: true });
+    const businessRequests: {index: number; id: string}[] = [];
+    await ingestEvents([{...login, hasBusiness: true}], {
+      db, windowStore, sniffTraffic: true, unifiedSource: "network", businessRequests,
+    });
     const fact = store.riskFacts.find((item) => item.ruleId === rule?.id);
     expect(fact).toMatchObject({ status: "open", occurrenceCount: 1 });
+    expect(businessRequests).toEqual([{index: 0, id: expect.any(String)}]);
     expect(store.factEvidences.find((item) => item.factId === fact?.id)).toMatchObject({
+      id: businessRequests[0].id,
       matchedDataTypes: ["password"], matchedPaths: ["$.password"],
       maskedRequestJson: {
+        businessPendingUntil: expect.any(Number),
         plaintextHttp: { scope: "loopback", destinationPort: 3218 },
         bodyPreview: { kind: "json", shape: '{"password":"[已遮蔽]"}' },
       },
@@ -374,6 +380,106 @@ describe("ingest.ts", () => {
     direction: "response_body", jsonPath: "$.data.items[*].phone_number", dataType: "cn_phone",
     level: "L3", matchedCount: 3, maskedSample: "138****5678",
   } as const;
+
+  it("observes only static fragments and retains stronger structural evidence on the same endpoint", async () => {
+    const path="/assets/main.js";
+    const field={...phones,matchedCount:1,jsonPath:"$raw",dataType:"private_key",level:"L4",artifactSha256:"a".repeat(64)} as const;
+    const send=(keyEvidence:"pem_fragment"|"pem_parsed")=>ingestEvents([makeEvent({
+      rawPath:path,normalizedPath:path,authType:"none",findings:[{...field,keyEvidence}],
+    })],{db,windowStore});
+    const fact=()=>store.riskFacts.find(f=>f.ruleId===store.riskRules.find(r=>r.code==="SECRET_KEY_RESPONSE_LEAK")?.id);
+    await send("pem_fragment");
+    expect(fact()).toMatchObject({status:"observing",severity:"low"});
+    expect(store.riskFacts.some(f=>f.status==="open")).toBe(false);
+    await send("pem_parsed");
+    expect(fact()).toMatchObject({status:"open",severity:"critical"});
+    expect(store.factEvidences.some(e=>JSON.stringify(e.maskedRequestJson).includes("pem_parsed"))).toBe(true);
+    expect(store.factEvidences.some(e=>JSON.stringify(e.maskedRequestJson).includes(field.artifactSha256))).toBe(true);
+    await send("pem_fragment");
+    expect(fact()).toMatchObject({status:"open",severity:"critical"});
+  });
+
+  it("observes only weak secrets and escalates a separate credential in the same response",async()=>{
+    const weak={...phones,matchedCount:1,jsonPath:"$.secret",dataType:"secret_key",keyEvidence:"secret_weak",level:"L4"} as const;
+    await ingestEvents([makeEvent({findings:[weak]})],{db,windowStore});
+    expect(store.riskFacts.every(f=>f.status==="observing")).toBe(true);
+    await ingestEvents([makeEvent({findings:[weak,{...weak,keyEvidence:"secret_complex",jsonPath:"$.clientSecret"}]})],{db,windowStore});
+    expect(store.riskFacts.some(f=>f.status==="open" && f.severity==="high")).toBe(true);
+  });
+
+  it("keeps exported tokens actionable even on an auth path",async()=>{
+    const jwt={...phones,matchedCount:1,jsonPath:"$.data.token",dataType:"jwt",level:"L4"} as const;
+    await ingestEvents([makeEvent({rawPath:"/auth/export",normalizedPath:"/auth/export",findings:[jwt]})],{db,windowStore});
+    expect(store.riskFacts.some(f=>f.status==="open")).toBe(true);
+  });
+
+  it("observes URL phones, grades mixed PII and JWT low, retains stronger password evidence",async()=>{
+    const mobile={...phones,matchedCount:1,direction:"query",jsonPath:"$.query.mobile"} as const;
+    const jwt={...mobile,dataType:"jwt",level:"L4",jsonPath:"$.query.token"} as const;
+    const send=(findings:IngestEvent["findings"])=>ingestEvents([makeEvent({findings})],{db,windowStore});
+    await send([mobile]);
+    expect(store.riskFacts).toMatchObject([{severity:"low",status:"observing"}]);
+    await send([mobile,jwt]);
+    expect(store.riskFacts[0]).toMatchObject({severity:"low",status:"open"});
+    await send([{...mobile,dataType:"china_id_card",jsonPath:"$.query.idcard",level:"L4"},mobile]);
+    expect(store.riskFacts[0].severity).toBe("low");
+    await send([{...jwt,dataType:"password",jsonPath:"$.query.password"},jwt]);
+    expect(store.riskFacts[0].severity).toBe("medium");
+    await send([mobile]);
+    expect(store.riskFacts[0]).toMatchObject({severity:"medium",status:"open"});
+  });
+
+  it("keeps form credentials and rejected input in inventory without creating a leak", async () => {
+    const form = { ...phones, direction:"request_body", jsonPath:"$raw", dataType:"jwt", level:"L4" } as const;
+    await ingestEvents([makeEvent({findings:[form]}),makeEvent({statusCode:400, authType:"none",
+      findings:[{...form,dataType:"password",jsonPath:"$.password"},{...form,dataType:"cn_phone",jsonPath:"$.account"}]})], {db,windowStore});
+    expect(store.sensitiveFields).toHaveLength(3);
+    expect(store.riskFacts).toHaveLength(0);
+  });
+
+  it("filters menu metadata before scoring while preserving a real secret and URL credential", async () => {
+    const flag = {...phones,dataType:"password",level:"L4",jsonPath:"$.data.menuList[*].isPassword",matchedCount:55} as const;
+    const href = {...phones,jsonPath:"$.data.menuList[*].menuHref"};
+    await ingestEvents([makeEvent({findings:[flag,href], responseDistinctPhoneCount:1})],{db,windowStore});
+    expect(store.sensitiveFields.map(f=>f.jsonPath)).toEqual([href.jsonPath]);
+    expect(store.riskFacts).toMatchObject([{status:"observing", severity:"low"}]);
+    await ingestEvents([makeEvent({statusCode:400,authType:"none",findings:[flag,
+      {...flag,jsonPath:"$.password",matchedCount:1},{...flag,direction:"query",dataType:"jwt",jsonPath:"$.query.openid",matchedCount:1}]})],{db,windowStore});
+    const active = store.riskFacts.filter(f=>f.status==="open");
+    expect(active.map(f=>store.riskRules.find(r=>r.id===f.ruleId)?.code).sort()).toEqual(["QUERY_SENSITIVE_LEAK","SECRET_KEY_RESPONSE_LEAK"]);
+    expect(store.factEvidences.some(e=>JSON.stringify(e.maskedRequestJson).includes("UNAUTH_SENSITIVE_PLAINTEXT"))).toBe(true);
+  });
+
+  it("treats passive PII as a review, excludes department numbers and preserves real payment data",async()=>{
+    const card={...phones,level:"L4",dataType:"bank_card",matchedCount:1,jsonPath:"$.data.activeDeptIds"} as const;
+    await ingestEvents([makeEvent({authType:"none",findings:[phones,card,{...card,jsonPath:"$.paymentCard"}]})],{db,windowStore});
+    expect(store.sensitiveFields.map(f=>f.jsonPath).sort()).toEqual([phones.jsonPath,"$.paymentCard"]);
+    expect(store.riskFacts.every(f=>f.status==="observing" && f.severity!=="critical")).toBe(true);
+    expect(store.riskFacts.some(f=>String(f.title).includes("鉴权待核实"))).toBe(true);
+  });
+
+  it("keeps real bulk and secret hits actionable alongside untrusted gateway hints",async()=>{
+    const event=makeEvent({authType:"none",requestKeys:["$.token"],responseDistinctPhoneCount:23,
+      findings:[{...phones,matchedCount:23}]});
+    await ingestEvents([event],{db,windowStore});
+    const active=()=>store.riskFacts.filter(f=>f.status==="open").map(f=>store.riskRules.find(r=>r.id===f.ruleId)?.code);
+    expect(active()).toEqual(["BULK_SENSITIVE_EXPORT"]);
+    await ingestEvents([{...event,findings:[{...phones,dataType:"private_key",level:"L4",jsonPath:"$.privateKey"}]}],{db,windowStore});
+    expect(active()).toContain("SECRET_KEY_RESPONSE_LEAK");
+  });
+
+  it("retains account PII as a review during session issuance and escalates private keys",async()=>{
+    const token={...phones,level:"L4",dataType:"jwt",jsonPath:"$.data.token",matchedCount:1} as const;
+    const login=makeEvent({method:"POST",authType:"none",normalizedPath:"/api/verifyBinding",
+      findings:[{...token,direction:"request_body",dataType:"password",jsonPath:"$.password"},token,phones]});
+    await ingestEvents([login],{db,windowStore});
+    const active=()=>store.riskFacts.filter(f=>f.status==="open").map(f=>store.riskRules.find(r=>r.id===f.ruleId)?.code);
+    expect(active()).toEqual([]);
+    const authRule=store.riskRules.find(r=>r.code==="UNAUTH_SENSITIVE_PLAINTEXT");
+    expect(store.riskFacts.find(f=>f.ruleId===authRule?.id)).toMatchObject({status:"observing"});
+    await ingestEvents([{...login,findings:[{...token,dataType:"private_key"}]}],{db,windowStore});
+    expect(active()).toContain("SECRET_KEY_RESPONSE_LEAK");
+  });
 
   it("checks the original trace header before discarding an older agent's phone match", async () => {
     const event = makeEvent({ authType: "none", findings: [{
@@ -474,12 +580,12 @@ describe("ingest.ts", () => {
     expect(store.endpoints.slice(2).map(ep => ep.isShadow)).toEqual([true, true, true]);
   });
 
-  it("lowers only small authenticated phone reads and preserves a higher risk on repeat", async () => {
+  it("keeps authenticated phone reads in inventory review regardless of the raw hit count", async () => {
     const event = makeEvent({ findings: [phones] });
     await ingestEvents([event], { db, windowStore });
-    expect(store.riskFacts).toMatchObject([{ severity: "medium", priorityScore: 38, maxAffectedRecords: 3 }]);
+    expect(store.riskFacts).toMatchObject([{ severity: "low", status:"observing", maxAffectedRecords: 3 }]);
     await ingestEvents([{ ...event, findings: [{ ...phones, matchedCount: 5 }] }, event], { db, windowStore });
-    expect(store.riskFacts).toMatchObject([{ severity: "high", maxAffectedRecords: 5 }]);
+    expect(store.riskFacts).toMatchObject([{ severity: "low", status:"observing", maxAffectedRecords: 5 }]);
   });
 
   it("honors a locally enforced high shadow severity for small reads", async () => {
@@ -492,12 +598,14 @@ describe("ingest.ts", () => {
 
   it.each([
     { authType: "none" }, { authType: "cookie" }, { statusCode: 403 }, { method: "POST" },
-    { findings: [{ ...phones, direction: "query" }] },
+
     { findings: [phones, { ...phones, dataType: "private_key", level: "L4" }] },
-  ] satisfies Partial<IngestEvent>[])("keeps higher-risk shadow flow at high for %j", async (overrides) => {
+  ] satisfies Partial<IngestEvent>[])("separates shadow governance from exposure rules for %j", async (overrides) => {
     await ingestEvents([makeEvent({ findings: [phones], ...overrides })], { db, windowStore });
     const rule = store.riskRules.find(r => r.code === "SHADOW_API_SENSITIVE_FLOW");
-    expect(store.riskFacts.find(f => f.ruleId === rule?.id)?.severity).toBe("high");
+    expect(store.riskFacts.find(f => f.ruleId === rule?.id)).toMatchObject({severity:"low",status:"observing"});
+    if (overrides.authType === "none") expect(store.riskFacts.every(f=>f.status==="observing")).toBe(true);
+    if (overrides.findings) expect(store.riskFacts.some(f=>f.status==="open")).toBe(true);
   });
 
   it("uses domain or non-loopback IP as the asset and keeps explicit ports on interfaces", async () => {
@@ -630,9 +738,8 @@ describe("ingest.ts", () => {
       .toEqual([expect.objectContaining({ jsonPath: "$.data.password_policy", hitCount: 1 })]);
     const unauthRuleId = store.riskRules.find(rule => rule.code === "UNAUTH_SENSITIVE_PLAINTEXT")?.id;
     const unauth = store.riskFacts.filter(fact => fact.ruleId === unauthRuleId);
-    expect(unauth.map(fact => fact.endpointId)).toEqual([
-      store.endpoints[3].id, store.endpoints[4].id, store.endpoints[1].id,
-    ]);
+    // A known policy value stays metadata across hosts and ports. A changed value retains evidence.
+    expect(unauth.map(fact => fact.endpointId)).toEqual([store.endpoints[1].id]);
   });
 
   it("keeps the reviewed PUT password policy out of risk facts and still reports separate secrets", async () => {
@@ -684,7 +791,10 @@ describe("ingest.ts", () => {
     const secret = { direction: "response_body", dataType: "secret_key", level: "L4", matchedCount: 19,
       jsonPath: "$.secrets[*]", maskedSample: "[REDACTED]" } as const;
     await ingestEvents([{ ...event, findings: [...event.findings, secret], responseDistinctPhoneCount: 1 }], options);
-    expect(bulkFacts()).toEqual([expect.objectContaining({ occurrenceCount: 2, maxAffectedRecords: 20 })]);
+    expect(bulkFacts()).toEqual([expect.objectContaining({ occurrenceCount: 1, maxAffectedRecords: 20 })]);
+    await ingestEvents([{...event, findings:[{...secret,matchedCount:20}],
+      responseValueHashes:Array.from({length:20},(_,i)=>i.toString(16).padStart(32,"0"))}],options);
+    expect(bulkFacts()).toEqual([expect.objectContaining({occurrenceCount:2,maxAffectedRecords:20})]);
   });
 
   it("closes only reviewed response fields on the expected successful route", async () => {
@@ -807,14 +917,19 @@ describe("ingest.ts", () => {
           occurredAt: new Date(baseMs).toISOString(),
           authType: "none",
           responseDistinctPhoneCount: 10,
+          responseValueHashes:Array.from({length:32},(_,i)=>i.toString(16).padStart(32,"0")),
           findings: [
             {
               direction: "response_body",
               jsonPath: "$.items[*].idCard",
               dataType: "china_id_card",
               level: "L4",
-              matchedCount: 15,
+              matchedCount: 20,
               maskedSample: "110*************14",
+            },
+            {
+              direction:"response_body",jsonPath:"$.items[*].card",dataType:"bank_card",
+              level:"L4",matchedCount:1,maskedSample:"[REDACTED]",
             },
             {
               direction: "response_body",
@@ -1029,15 +1144,15 @@ describe("ingest.ts", () => {
 
   it("reopens fixed facts with reopenCount+1 and preserves false_positive/accepted statuses", async () => {
     const ev = makeEvent({
-      authType: "none",
+      authType: "none", statusCode:403,
       findings: [
         {
           direction: "response_body",
-          jsonPath: "$.phone",
-          dataType: "cn_phone",
-          level: "L3",
+          jsonPath: "$.user.idNumber",
+          dataType: "china_id_card",
+          level: "L4",
           matchedCount: 2,
-          maskedSample: "138****5678",
+          maskedSample: "[REDACTED_ID]",
         },
       ],
     });

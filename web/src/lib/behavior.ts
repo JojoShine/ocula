@@ -1,3 +1,5 @@
+import { apiPeers } from "./api-routing";
+import { ambiguousNumber } from "./risk-review";
 import { createHash, randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import type { Observation } from "./unified-overlap";
@@ -10,10 +12,10 @@ import { isBenignAuthJwtOnlyResponse, isReviewedPrototypeMockPreviewHit } from "
 const WINDOW = 300000;
 let nextCleanup = 0;
 
-export async function windowReference(db: Prisma.TransactionClient, endpointId: string, end: Date) {
+export async function windowReference(db: Prisma.TransactionClient, endpointId: string | string[], end: Date) {
   const start = new Date(+end - WINDOW);
   const rows = await db.$queryRaw<{ n: number }[]>`
-    SELECT (SELECT count(*)::int FROM "ApiVisit" v WHERE v."endpointId" = ${endpointId}
+    SELECT (SELECT count(*)::int FROM "ApiVisit" v WHERE v."endpointId" = ANY(${typeof endpointId==="string"?[endpointId]:endpointId}::text[])
       AND v."occurredAt" > ${start}::timestamp - d * interval '1 day'
       AND v."occurredAt" <= ${end}::timestamp - d * interval '1 day') AS n
     FROM generate_series(1,30) d ORDER BY d`;
@@ -41,14 +43,18 @@ export async function recordVisit({ endpointId, agentId, event, findings, path, 
   const minute = new Date(+end - 60000);
   const ip = event.sourceIp && isIP(event.sourceIp) ? event.sourceIp : null;
   const actor = event.actorHash && /^act_[a-f0-9]{20}$/.test(event.actorHash) ? event.actorHash : ip;
-  const high = findings.filter(f => f.direction === "response_body" && ["L3", "L4"].includes(f.level));
+  const high = findings.filter(f => f.direction === "response_body" && ["L3", "L4"].includes(f.level) &&
+    !ambiguousNumber(f.jsonPath,f.dataType));
   const eligible = event.statusCode >= 200 && event.statusCode < 300 && high.length &&
     !isBenignAuthJwtOnlyResponse(path, high.map(f => f.dataType)) &&
     !isReviewedPrototypeMockPreviewHit({ host, method: event.method, pathTemplate: path,
       responseSnippet: event.ephemeralRaw?.responseSnippet || event.maskedResponseSnippet,
       responseDataTypes: findings.filter(f => f.direction === "response_body").map(f => f.dataType) });
   const sensitive = eligible ? high.reduce((sum, f) => sum + f.matchedCount, 0) : 0;
-  const hashes = sensitive ? [...new Set(event.responseValueHashes)] : [];
+  // Mixed digests from older collectors cannot be mapped back to excluded fields.
+  const filtered = event.findings.some(f=>f.direction==="response_body" && ["L3","L4"].includes(f.level) &&
+    !high.some(h=>h.jsonPath===f.jsonPath && h.dataType===f.dataType));
+  const hashes = sensitive && !filtered ? [...new Set(event.responseValueHashes)] : [];
   const id = unified?.match?.id ?? createHash("sha256").update([agentId, endpointId, event.occurredAt, fingerprint].join(":")).digest("hex");
 
   const save = async (tx:Prisma.TransactionClient) => {
@@ -58,9 +64,13 @@ export async function recordVisit({ endpointId, agentId, event, findings, path, 
     const duplicate = !unified && await tx.apiVisit.findFirst({ where: { endpointId, fingerprint,
       occurredAt: { gte: new Date(+end - 3), lte: new Date(+end + 3) } }, select: { id: true } });
     if (duplicate) return [];
-    const mature = !!ep.firstVisitAt && +end - +ep.firstVisitAt >= 7 * DAY;
+    const ids=await apiPeers(tx,endpointId);
+    const span=ids.length>1 ? await tx.apiEndpoint.aggregate({where:{id:{in:ids}},_min:{firstVisitAt:true},_max:{lastVisitAt:true}}) : null;
+    const first=span?._min.firstVisitAt ?? ep.firstVisitAt;
+    const last=span?._max.lastVisitAt ?? ep.lastVisitAt;
+    const mature=!!first && +end- +first>=7*DAY;
     const resumed = unified?.match?.endpointId === endpointId ? unified.match.resumed
-      : !!ep.lastVisitAt && +end - +ep.lastVisitAt >= 14 * DAY;
+      : !!last && +end - +last >= 14 * DAY;
     await tx.apiEndpoint.update({ where: { id: endpointId }, data: {
       firstVisitAt: ep.firstVisitAt && ep.firstVisitAt < end ? undefined : end,
       lastVisitAt: ep.lastVisitAt && ep.lastVisitAt > end ? undefined : end,
@@ -78,30 +88,37 @@ export async function recordVisit({ endpointId, agentId, event, findings, path, 
     }
     const checkVolume = mature && (enabled("BEHAVIOR_SURGE") || enabled("BEHAVIOR_ANON"));
     const checkDistinct = enabled("BEHAVIOR_DISTINCT") && actor && hashes.length;
-    if (!checkVolume && !checkDistinct && !(mature && (enabled("BEHAVIOR_RATE") || enabled("BEHAVIOR_DORMANT")))) return [];
+    const checkPages = enabled("BEHAVIOR_PAGED") && !anonymous && event.authType !== "none" &&
+      actor?.startsWith("act_") && !values.incomplete && hashes.length > 0 && hashes.length <= 10;
+    if (!checkVolume && !checkDistinct && !checkPages && !(mature && (enabled("BEHAVIOR_RATE") || enabled("BEHAVIOR_DORMANT")))) return [];
     const [stats] = await tx.$queryRaw<Stats[]>`
       SELECT count(*)::int AS requests, count(*) FILTER (WHERE anonymous)::int AS anonymous,
         count(*) FILTER (WHERE actor = ${actor} AND "occurredAt" > ${minute})::int AS actor,
         count(*) FILTER (WHERE ip = ${ip} AND "occurredAt" > ${minute})::int AS ip,
         bool_or(resumed) AS dormant
-      FROM "ApiVisit" WHERE "endpointId" = ${endpointId} AND "occurredAt" > ${start} AND "occurredAt" <= ${end}`;
-    const distinct = checkDistinct && actor ? (await tx.$queryRaw<{n:number}[]>`
-      SELECT count(DISTINCT h)::int AS n FROM "ApiVisit" v, unnest(v.hashes) h
-      WHERE "endpointId" = ${endpointId} AND actor = ${actor} AND "agentId" = ${agentId}
-      AND "occurredAt" > ${start} AND "occurredAt" <= ${end}`)[0].n : 0;
-    const ref = checkVolume && stats.requests > 100 ? await windowReference(tx, endpointId, end) : null;
-    const candidates = analyze({ ...stats, distinct, mature }, ref).filter(x => enabled(x.code));
+      FROM "ApiVisit" WHERE "endpointId" = ANY(${ids}::text[]) AND "occurredAt" > ${start} AND "occurredAt" <= ${end}`;
+    const totals = (checkDistinct || checkPages) && actor ? (await tx.$queryRaw<{n:number;pages:number;pagedValues:number}[]>`
+      SELECT count(DISTINCT h)::int AS n,
+        count(DISTINCT v.hashes) FILTER (WHERE small)::int AS pages,
+        count(DISTINCT h) FILTER (WHERE small)::int AS "pagedValues"
+      FROM "ApiVisit" v, unnest(v.hashes) h,
+        LATERAL (SELECT ${!!checkPages} AND NOT v.anonymous AND NOT v.incomplete AND v."httpStatus" BETWEEN 200 AND 299
+          AND cardinality(v.hashes) BETWEEN 1 AND 10 AS small) batch
+      WHERE "endpointId" = ANY(${ids}::text[]) AND actor = ${actor} AND "agentId" = ${agentId}
+      AND "occurredAt" > ${start} AND "occurredAt" <= ${end}`)[0] : null;
+    const ref = checkVolume && stats.requests > 100 ? await windowReference(tx, ids, end) : null;
+    const candidates = analyze({ ...stats, distinct:totals?.n??0, mature, ...(checkPages && totals && {pages:totals.pages,pagedValues:totals.pagedValues}) }, ref).filter(x => enabled(x.code));
     if (!candidates.length) return [];
-    const recent = await tx.apiVisit.findMany({ where: { endpointId, occurredAt: { gt: start, lte: end },
+    const recent = await tx.apiVisit.findMany({ where: { endpointId:{in:ids}, occurredAt: { gt: start, lte: end },
       alerts: { not: [] } }, select: { alerts: true, occurredAt: true, actor: true, ip: true } });
     const alerts = candidates.filter(({ code }) => !recent.some(v => {
       if (code === "BEHAVIOR_RATE" && (v.occurredAt <= minute || (stats.actor >= stats.ip ? v.actor !== actor : v.ip !== ip))) return false;
-      if (code === "BEHAVIOR_DISTINCT" && v.actor !== actor) return false;
+      if ((code === "BEHAVIOR_DISTINCT" || code === "BEHAVIOR_PAGED") && v.actor !== actor) return false;
       return (v.alerts as {code:string}[]).some(a => a.code === code || (code === "BEHAVIOR_SURGE" && a.code === "BEHAVIOR_ANON"));
     }));
     if (alerts.length) await tx.apiVisit.update({ where: { id }, data: { alerts } });
     return alerts.map(alert => ({ code: alert.code, affectedRecords: alert.observed, behavior: alert,
-      matchedFindings: ["BEHAVIOR_DISTINCT", "BEHAVIOR_ANON"].includes(alert.code) ? high : [] }));
+      matchedFindings: ["BEHAVIOR_DISTINCT", "BEHAVIOR_ANON", "BEHAVIOR_PAGED"].includes(alert.code) ? high : [] }));
   };
   return unified ? save(unified.tx) : prisma.$transaction(save);
 }

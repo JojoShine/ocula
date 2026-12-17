@@ -57,6 +57,8 @@ export async function PATCH(
   }
 
   const data = parsed.data;
+  if (data.category==="external_alert" || existing.category==="external_alert" && Object.keys(data).some(k=>k!=="enabled"))
+    return jsonError("第三方告警规则只支持启停",409);
   if (existing.category === retired || data.category === retired) return jsonError("已归档的外部规则不可修改",409);
   if (existing.sourceId && Object.keys(data).some(key => key !== "enabled" && key !== "mode")) {
     return jsonError("外部规则的定义由规则源维护，只能调整启停和运行模式",409);
@@ -91,7 +93,7 @@ export async function PATCH(
         cveId: baseline.cveId,
         inTheWild: baseline.inTheWild,
         enabled: true,
-        mode: "enforce",
+        mode: baseline.mode ?? "enforce",
         ruleConfigJson: baseline.ruleConfigJson,
         remediation: baseline.remediation,
         ruleVersion: BUILTIN_RULE_VERSION,

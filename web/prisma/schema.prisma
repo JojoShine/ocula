@@ -23,6 +23,7 @@ model Asset {
   firstSeenAt    DateTime          @default(now())
   lastSeenAt     DateTime          @default(now())
 
+  apiRouteMap ApiRouteMap?
   endpoints   ApiEndpoint[]
   riskFacts   RiskFact[]
   whitelists  IngestWhitelist[]
@@ -32,6 +33,15 @@ model Asset {
   @@index([environment, exposure])
   @@index([lastSeenAt])
   @@index([scanAuthorized])
+}
+
+model ApiRouteMap {
+  assetId        String @id
+  asset          Asset  @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  entries        String[]
+  nodes          Json
+  includeUnknown Boolean @default(false)
+  revision       String
 }
 
 model ApiEndpoint {
@@ -163,7 +173,42 @@ model RiskRule {
   @@index([mode])
 }
 
+// Immutable snapshots. Each source can have only one successor per parent.
+model KnowledgeEdition {
+  id           Int      @id @default(autoincrement())
+  source       String
+  version      String
+  parent       Int
+  restoredFrom Int?
+  digest       String
+  entries      Json
+  total        Int
+  added        Int
+  updated      Int
+  removed      Int
+  createdAt    DateTime @default(now())
+  links        KnowledgeLink[]
+
+  @@unique([source, parent])
+  @@index([source, id])
+}
+
+model KnowledgeLink {
+  factId      String
+  cycle       Int
+  editionId   Int
+  entryId     String
+  entry       Json
+  fact        RiskFact @relation(fields:[factId], references:[id], onDelete:Cascade)
+  edition     KnowledgeEdition @relation(fields:[editionId], references:[id], onDelete:Restrict)
+
+  @@id([factId, cycle])
+  @@index([editionId, entryId])
+}
+
 model RiskFact {
+  externalAlerts ExternalAlert[]
+  knowledgeLinks     KnowledgeLink[]
   id                 String         @id @default(cuid())
   assetId            String
   endpointId         String
@@ -172,7 +217,7 @@ model RiskFact {
   severity           String // critical|high|medium|low
   priorityScore      Int            @default(0)
   status             String         @default("open") // open|confirmed|false_positive|fixed|accepted|reopened|observing
-  source             String         @default("passive_traffic") // passive_traffic|active_probe|both
+  source             String         @default("passive_traffic") // passive_traffic|active_probe|both|external
   occurrenceCount    Int            @default(1)
   maxAffectedRecords Int            @default(0)
   reopenCount        Int            @default(0)
@@ -667,4 +712,32 @@ model BusinessCall {
   @@unique([businessId, at, callerId, version])
   @@index([callerId, at])
   @@index([at])
+}
+
+model AlertFeed {
+  provider String @id
+  tokenHash String? @unique
+  revision Int @default(0)
+  lastPushAt DateTime?
+}
+
+model ExternalAlert {
+  id String @id
+  provider String
+  ruleKey String
+  level String
+  host String?
+  method String?
+  path String?
+  port Int?
+  httpStatus Int?
+  observedAt DateTime?
+  receivedAt DateTime @default(now())
+  status String @default("pending")
+  factId String?
+  fact RiskFact? @relation(fields:[factId],references:[id],onDelete:SetNull)
+
+  @@index([status,receivedAt(sort: Desc)])
+  @@index([provider,receivedAt(sort: Desc)])
+  @@index([factId])
 }

@@ -1,3 +1,4 @@
+import { apiPeers, routeMap } from "@/lib/api-routing";
 import { NextResponse } from "next/server";
 import { jsonError, requireAdminSession } from "@/lib/api-auth";
 import { baseline, DAY } from "@/lib/behavior-rules";
@@ -21,23 +22,24 @@ export async function GET(req: Request) {
     const { take, skip } = parsePaginationParams(params, { defaultPageSize: 12, maxPageSize: 50 });
     const search = (params.get("q") || "").trim().slice(0, 128);
     const endpoints = await prisma.$queryRaw`
-      SELECT e.id, e.method, e."normalizedPath", e."observedPort", a.host, count(*)::int AS requests,
+      SELECT i."logicalId" AS id, e.method, e."normalizedPath", CASE WHEN i.scope=-1 THEN 0 ELSE i.scope END AS "observedPort", a.host, count(*)::int AS requests,
         sum(jsonb_array_length(v.alerts))::int AS anomalies, count(*) OVER()::int AS total
-      FROM "ApiVisit" v JOIN "ApiEndpoint" e ON e.id=v."endpointId" JOIN "Asset" a ON a.id=e."assetId"
+      FROM "ApiVisit" v JOIN "ApiEndpoint" e ON e.id=v."endpointId" JOIN "ApiIdentity" i ON i.id=e.id JOIN "Asset" a ON a.id=e."assetId"
       WHERE NOT a."inventoryExcluded" AND e."resourceKind"='api' AND a.exposure <> 'internal' AND v."occurredAt" > ${since} AND v."occurredAt" <= ${now}
         AND strpos(lower(e.method || ' ' || a.host || e."normalizedPath"), lower(${search})) > 0
-      GROUP BY e.id, a.host ORDER BY anomalies DESC, requests DESC, e.id LIMIT ${take} OFFSET ${skip}`;
+      GROUP BY i."logicalId",e.method,e."normalizedPath",i.scope,a.host ORDER BY anomalies DESC, requests DESC, i."logicalId" LIMIT ${take} OFFSET ${skip}`;
     return NextResponse.json({ endpoints });
   }
   const endpoint = await prisma.apiEndpoint.findFirst({ where: { id: endpointId, resourceKind: "api",
     asset: { inventoryExcluded: false, exposure: { not: "internal" } } },
-    select: { firstVisitAt: true, lastVisitAt: true } });
+    select: { assetId:true } });
   if (!endpoint) return jsonError("接口不存在", 404);
-  const where = { endpointId, occurredAt: { gt: since, lte: now } };
+  const ids=await apiPeers(prisma,endpointId);
+  const where = { endpointId:{in:ids}, occurredAt: { gt: since, lte: now } };
   const step = days === 1 ? DAY / 24 : days === 7 ? DAY / 4 : DAY;
-  const [summary, buckets, ips, actors, events, facts, ref] = await Promise.all([
+  const [summary, buckets, ips, actors, events, facts, ref, span, breakdown, agents, mapping] = await Promise.all([
     prisma.$queryRaw<{ requests: number; actorCount: number; bytes: number; sensitive: number; distinct: number; incomplete: boolean; current: number }[]>`
-      WITH visits AS (SELECT * FROM "ApiVisit" WHERE "endpointId"=${endpointId} AND "occurredAt" > ${since} AND "occurredAt" <= ${now})
+      WITH visits AS (SELECT * FROM "ApiVisit" WHERE "endpointId"=ANY(${ids}::text[]) AND "occurredAt" > ${since} AND "occurredAt" <= ${now})
       SELECT count(*)::int requests, count(DISTINCT actor)::int "actorCount", coalesce(sum(bytes),0)::float8 bytes,
         coalesce(sum(sensitive),0)::float8 sensitive, coalesce(bool_or(incomplete),false) incomplete,
         (SELECT count(DISTINCT h)::int FROM visits, unnest(hashes) h) AS "distinct",
@@ -45,14 +47,21 @@ export async function GET(req: Request) {
     prisma.$queryRaw<{ idx: number; n: number; abnormal:boolean }[]>`
       SELECT floor(extract(epoch FROM (${now}::timestamp - "occurredAt")) * 1000 / ${step})::int idx,
         count(*)::int n, bool_or(alerts <> '[]'::jsonb) abnormal FROM "ApiVisit"
-      WHERE "endpointId"=${endpointId} AND "occurredAt" > ${new Date(+now - 31 * DAY)} AND "occurredAt" <= ${now} GROUP BY 1`,
+      WHERE "endpointId"=ANY(${ids}::text[]) AND "occurredAt" > ${new Date(+now - 31 * DAY)} AND "occurredAt" <= ${now} GROUP BY 1`,
     prisma.apiVisit.groupBy({ by: ["ip"], where: { ...where, ip: { not: null } }, _count: { ip: true }, orderBy: { _count: { ip: "desc" } }, take: 10 }),
     prisma.apiVisit.groupBy({ by: ["actor"], where: { ...where, actor: { not: null } }, _count: { actor: true }, orderBy: { _count: { actor: "desc" } }, take: 10 }),
     prisma.apiVisit.findMany({ where: { ...where, alerts: { not: [] } }, orderBy: { occurredAt: "desc" }, take: 20,
-      select: { occurredAt: true, alerts: true } }),
-    prisma.riskFact.findMany({ where: { ...ELIGIBLE_FACT_WHERE, endpointId, rule: { category: "behavior_anomaly" } },
-      select: { id: true, rule: { select: { code: true } } } }),
-    windowReference(prisma, endpointId, now),
+      select: { endpointId:true, occurredAt: true, alerts: true } }),
+    prisma.riskFact.findMany({ where: { ...ELIGIBLE_FACT_WHERE, endpointId:{in:ids}, rule: { category: "behavior_anomaly" } },
+      select: { id: true, endpointId:true, rule: { select: { code: true } } } }),
+    windowReference(prisma, ids, now),
+    prisma.apiEndpoint.aggregate({where:{id:{in:ids}},_min:{firstVisitAt:true},_max:{lastVisitAt:true}}),
+    prisma.$queryRaw<{agentId:string;port:number;requests:number;bytes:number;errors:number;anomalies:number}[]>`
+      SELECT v."agentId",e."observedPort" port,count(*)::int requests,sum(v.bytes)::float8 bytes,
+        count(*) FILTER(WHERE v."httpStatus">=500)::int errors,sum(jsonb_array_length(v.alerts))::int anomalies
+      FROM "ApiVisit" v JOIN "ApiEndpoint" e ON v."endpointId"=e.id WHERE v."endpointId"=ANY(${ids}::text[])
+        AND v."occurredAt" > ${since} AND v."occurredAt" <= ${now} GROUP BY 1,2 ORDER BY 3 DESC`,
+    prisma.agentNode.findMany({select:{id:true,name:true}}),routeMap(prisma,endpoint.assetId),
   ]);
   const counts = new Map(buckets.map(b => [b.idx, b]));
   const trend = Array.from({ length: days * DAY / step }, (_, i) => {
@@ -61,11 +70,15 @@ export async function GET(req: Request) {
     return { time, requests: counts.get(i)?.n || 0, abnormal: !!counts.get(i)?.abnormal, median: baseline(time, previous)?.median ?? null };
   }).reverse();
   return NextResponse.json({
-    ...endpoint, ...summary[0], trend, ref, mature: !!endpoint.firstVisitAt && +now - +endpoint.firstVisitAt >= 7*DAY,
+    ...span._min,...span._max,...summary[0],trend,ref,mature:!!span._min.firstVisitAt && +now- +span._min.firstVisitAt>=7*DAY,
+    nodes:breakdown.map(({agentId,port,...counts})=>({
+      name:agents.find(a=>a.id===agentId)?.name ?? "历史节点",port,...counts,
+      mappedPort:mapping?.nodes.find(n=>n.agentId===agentId)?.port,
+    })),
     ips: await Promise.all(ips.map(async x => ({ name: x.ip, count: x._count.ip, location: await ipLocation(x.ip) }))),
     actors: actors.map(x => ({ name: x.actor, count: x._count.actor })),
     events: events.flatMap(e => (e.alerts as {code:string;reason:string}[]).map(a => ({
-      time: e.occurredAt, reason: a.reason, code: a.code, factId: facts.find(f => f.rule.code === a.code)?.id,
+      time: e.occurredAt, reason: a.reason, code: a.code, factId: facts.find(f => f.endpointId===e.endpointId && f.rule.code === a.code)?.id,
     }))),
   });
 }

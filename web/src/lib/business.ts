@@ -39,17 +39,27 @@ export type Resource = {
   host?:string;port?:number;path?:string;paused?:boolean;label?:string;confirmedDown?:boolean;
   key:string;name:string;type:string;state:string;alerts:number;total?:number;success?:number;successMs?:number;
 };
+export type Collector = {
+  key:string;name:string;state:string;reason:string;
+};
 export type Business = {
+  collectors?:(Collector & {source:string})[];
+  activeChecks?:number;
+  healthReasons?:string[];
   accessUrl:string|null;
   id:string;name:string;owner:string;unit:string;environment:string;importance:string;rules:BusinessRule[];
   resources:string[];apis:number;risks:number;alerts:number;state:string;total:number;success:number;
 };
 export type ApiGroup = {businessId:string;host:string;port:number;count:number;risks:number};
+export type PrefixSuggestion = {
+  key:string; rule:BusinessRule; count:number; hits:number; examples:string[];
+};
 export type Inventory = {
+  suggestions?:{rows:PrefixSuggestion[];page:number;pageSize:number;total:number};
   links?:import("./diagnosis").CallEdge[];
   monitorHosts:string[];apiGroups:ApiGroup[];
   systems:Business[];resources:Resource[];unassigned:number;conflicts:number;count:number;
   rows:{id:string;host:string;method:string;normalizedPath:string;observedPort:number;
-    assigned:string|null;reason:string;risks:number;hitCount:number}[];
+    memberIds?:string[];ports?:number[];assigned:string|null;reason:string;risks:number;hitCount:number}[];
   page:number;total:number;
 };

@@ -1,0 +1,31 @@
+[Unit]
+Description=Ocula Suricata passive IDS
+After=network.target ocula-ids-send.service
+Wants=ocula-ids-send.service
+
+[Service]
+Type=simple
+User=ocula-ids
+Group=ocula-ids
+RootDirectory=/opt/ocula-ids/root
+ExecStart=/usr/bin/suricata --af-packet=eth0 --runmode single -c /etc/suricata/suricata.yaml -S /etc/suricata/et.rules --init-errors-fatal
+Restart=on-failure
+RestartSec=60
+StartLimitInterval=600
+StartLimitBurst=2
+NoNewPrivileges=yes
+SecureBits=keep-caps
+CapabilityBoundingSet=CAP_NET_RAW
+Capabilities=cap_net_raw+eip
+CPUAccounting=yes
+MemoryAccounting=yes
+MemoryLimit=1850M
+CPUQuota=40%
+Nice=15
+IOSchedulingClass=idle
+UMask=0077
+TimeoutStopSec=30
+OOMScoreAdjust=800
+
+[Install]
+WantedBy=multi-user.target

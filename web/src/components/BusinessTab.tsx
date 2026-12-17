@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowLeft, Boxes, ChevronRight, Plus, RefreshCw, Server, Workflow, X } from "lucide-react";
 import type { Business, BusinessRule, Inventory } from "@/lib/business";
+import { linkedResourceKeys } from "@/lib/business-topology";
 import { deploymentHosts, parseEntry, recommend } from "@/lib/business-setup";
 import { apiFetch } from "@/lib/ui-types";
 import { Checkbox, Input } from "./ui/Input";
@@ -24,7 +25,7 @@ const availability = (r:{total?:number;success?:number})=>r.total ? ((r.success?
 function State({value}:{value:string}) {
   const color = ["运行正常","正常"].includes(value) ? "text-emerald-700 dark:text-emerald-300 bg-emerald-500/10" :
     value==="业务空闲" ? "text-sky-700 dark:text-sky-300 bg-sky-500/10" :
-    value==="监控不完整" ? "text-amber-700 dark:text-amber-300 bg-amber-500/10" :
+    value==="监控不完整" ? "text-slate-600 dark:text-slate-300 bg-slate-500/10" :
     value==="运行异常" ? "text-orange-700 dark:text-orange-300 bg-orange-500/10" :
     ["业务故障","异常","采集失败"].includes(value) ? "text-rose-600 dark:text-rose-300 bg-rose-500/10" : "bg-slate-400/10";
   return <span className={"shrink-0 rounded-full px-2.5 py-1 text-xs "+color}>{value}</span>;
@@ -173,11 +174,72 @@ function Overview({item}:{item:Business}) {
       <State value={item.state}/>
     </div>
     <div className={muted+" break-words"}>{item.environment} · {item.importance} · {item.unit||"未填单位"} · 负责人 {item.owner||"未指定"}</div>
+    <div className={muted}>被动采集 · {!item.apis?"未关联 API":item.collectors?.length?item.collectors.filter(c=>c.state==="正常").length+"/"+item.collectors.length+" 个节点正常":"未匹配节点"}</div>
+    {item.healthReasons?.length ? <p className={muted+" break-words"}>{item.healthReasons.join(" · ")}</p> : null}
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-      {[["24h 可用率",availability(item)],["已发现 API",item.apis],["待处置风险",item.risks],["资源告警",item.alerts]].map(([key,n])=>
+      {[[item.activeChecks?"24h 主动可用率":"主动检查",item.activeChecks?availability(item):"未启用"],["已发现 API",item.apis],["待处置风险",item.risks],["资源告警",item.alerts]].map(([key,n])=>
         <div key={key}><div className={muted}>{key}</div><strong className={"text-lg "+(typeof n==="number"&&n&&key!=="已发现 API"?"text-amber-600 dark:text-amber-400":"")}>{n}</strong></div>)}
     </div>
   </>;
+}
+
+function PrefixClaims({suggestions,systems,turn,done}:{
+  suggestions:NonNullable<Inventory["suggestions"]>;systems:Business[];turn:(page:number)=>void;done:(id:string)=>void;
+}) {
+  const [keys,select]=useState<string[]>([]);
+  const [target,choose]=useState("");
+  const [name,rename]=useState("");
+  const [busy,setBusy]=useState(false);
+  const [error,warn]=useState("");
+  const selected=suggestions.rows.filter(s=>keys.includes(s.key));
+  const count=selected.reduce((n,s)=>n+s.count,0);
+  const stale=selected.length!==keys.length;
+  const ready=!busy && !stale && count>0 && !!(target||name.trim());
+  async function save(e:FormEvent) {
+    e.preventDefault();
+    if (!ready) return;
+    setBusy(true);warn("");
+    try {
+      const result=await post({action:"claimPrefixes",keys,target:target?{id:target}:{name:name.trim()}});
+      done(result.id);
+    } catch (err) {warn(err instanceof Error?err.message:"认领失败，请刷新后重试。");}
+    finally {setBusy(false);}
+  }
+  return <form className={panel+" space-y-4"} onSubmit={save}>
+    <div className="space-y-1.5">
+      <h3 className="font-semibold">按路径前缀认领 · {suggestions.total} 组建议</h3>
+      <p className={muted}>勾选属于同一业务的前缀。保存后，当前和新增的匹配接口都会自动归入该业务，手动指定的归属保持不变。</p>
+    </div>
+    <div className="space-y-2">
+      {suggestions.rows.map(({key,rule,count,hits,examples})=>{
+        const checked=keys.includes(key);
+        return <label key={key} className={"flex cursor-pointer items-center gap-3 rounded-lg border p-3 hover:border-cyan-500 "+
+          (checked?"border-cyan-600 bg-cyan-500/5":"border-slate-200 dark:border-slate-800")}>
+          <Checkbox checked={checked} disabled={busy} aria-label={"选择 "+rule.host+(rule.port?":"+rule.port:"")+rule.path}
+            onChange={()=>select(checked?keys.filter(k=>k!==key):[...keys,key])}/>
+          <span className="min-w-0 flex-1 space-y-1.5">
+            <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1 break-all">
+              <strong className="font-mono text-cyan-700 dark:text-cyan-300">{rule.path}</strong>
+              <span>{rule.host} · {rule.port?"端口 "+rule.port:"不限端口"}</span>
+              <span className="ml-auto">{count} 个 API · {hits.toLocaleString()} 次访问</span>
+            </span>
+            <span className={muted+" block truncate font-mono"} title={examples.join("\n")}>{examples.join("　")}</span>
+          </span>
+        </label>;
+      })}
+    </div>
+    {suggestions.total>suggestions.pageSize && <Pagination {...suggestions} compact label="前缀建议分页" onPageChange={turn}/>}
+    <div className="flex flex-wrap items-center gap-2">
+      <Select className="w-44" ariaLabel="认领到业务系统" value={target} onChange={choose} disabled={busy}
+        options={[{value:"",label:"新建业务系统"},...systems.map(s=>({value:s.id,label:s.name}))]}/>
+      {!target&&<Input className="min-w-0 flex-1 basis-44" placeholder="填写系统名称" aria-label="新业务系统名称"
+        required maxLength={100} disabled={busy} value={name} onChange={e=>rename(e.target.value)}/>}
+      <button className={primary+" ml-auto"} disabled={!ready}>{busy?"正在保存…":(target?"归入已有系统":"创建并认领")+(count?" · "+count+" 个 API":"")}</button>
+    </div>
+    {!target&&<p className={muted}>新系统默认使用生产环境、一般重要性。可在系统配置中调整。</p>}
+    {stale&&<p role="alert">建议已更新。<button type="button" className="underline" onClick={()=>select([])}>重新选择</button></p>}
+    {error&&<p role="alert" className="text-rose-500">{error}</p>}
+  </form>;
 }
 
 function Assignment({row,systems,reload}:{row:Inventory["rows"][number];systems:Business[];reload:()=>void}) {
@@ -186,7 +248,7 @@ function Assignment({row,systems,reload}:{row:Inventory["rows"][number];systems:
   const [error,warn] = useState(false);
   async function save() {
     setBusy(true);warn(false);
-    try {await post({action:"assign",endpointId:row.id,businessId:choice||null});reload();}
+    try {await post({action:"assign",endpointId:row.id,memberIds:row.memberIds,businessId:choice||null});reload();}
     catch {warn(true);}
     finally {setBusy(false);}
   }
@@ -208,6 +270,7 @@ export function BusinessTab({topology,switchView,initialScope="",onIncidents,onR
   const restore = useRef(false);
   const [filter,setFilter] = useState("");
   const [scope,setScope] = useState(initialScope);
+  const [prefixPage,setPrefixPage] = useState(1);
   const [editing,edit] = useState(false);
   const [query,search] = useState("");
   const [page,turn] = useState(1);
@@ -219,7 +282,8 @@ export function BusinessTab({topology,switchView,initialScope="",onIncidents,onR
   const [saving,busy] = useState(false);
   const reload = ()=>refresh(n=>n+1);
   const overview = !scope;
-  const request = topology ? "topology=1" : new URLSearchParams({scope,view:overview&&!editing?"list":"detail",q:query,page:String(page),pageSize:String(size)}).toString();
+  const request = topology ? "topology=1" : new URLSearchParams({scope,view:overview&&!editing?"list":"detail",q:query,page:String(page),pageSize:String(size),
+    ...(scope==="unassigned"?{prefixPage:String(prefixPage)}:{})}).toString();
   const item = data?.systems.find(s=>s.id===scope);
   const groups = data?.systems??[];
   const current = data?.page??1;
@@ -229,7 +293,7 @@ export function BusinessTab({topology,switchView,initialScope="",onIncidents,onR
     if (overview && next) list.current={page,scroll:main?.scrollTop??0};
     restore.current=!next;
     if (main) main.scrollTop=0;
-    edit(false);setScope(next);turn(next?1:list.current.page);search("");select("关联资源");reload();
+    edit(false);setScope(next);setPrefixPage(1);turn(next?1:list.current.page);search("");select("关联资源");reload();
   }
   useEffect(()=>{
     const c = new AbortController();
@@ -287,13 +351,13 @@ export function BusinessTab({topology,switchView,initialScope="",onIncidents,onR
     {error && <p role="alert" className="text-rose-500">{error}</p>}
     {(overview || editing) && request!==loaded ? (!error && <p>正在读取业务系统…</p>) : isSystem&&!item ? <p>{loaded===request?"该系统已不存在。":"正在读取业务系统…"}</p> : editing ? <BusinessForm item={item} data={data} done={open}/> :
       overview ? <>
-        <p className={muted}>近 24 小时可用率按已启用的 HTTP(S) 成功次数占比计算。资源异常提示关联的主机或服务需要排查，实际业务影响需进一步确认。</p>
+        <p className={muted}>被动采集按流量来源、入口映射和资产 IP 自动关联。主动检查可选，仅用其成功次数占比计算 24 小时可用率。资源异常提示关联的主机或服务需要排查，实际业务影响需进一步确认。</p>
         {!groups.length && <div className={panel}>暂无业务系统。新建系统后，可按域名、IP、端口和路径归集 API，关联主机与服务。</div>}
         <div className="grid gap-4 xl:grid-cols-2">{groups.map(g=>
           <button key={g.id} className={panel+" min-w-0 space-y-4 text-left transition hover:border-cyan-500"} onClick={()=>open(g.id)}>
             <Overview item={g}/>
             <div className="flex items-center justify-between border-t border-slate-200 pt-3 dark:border-slate-800">
-              <span className={muted}>{g.resources.length} 项关联资源 · {g.rules.length} 条规则</span>
+              <span className={muted}>{linkedResourceKeys(g).length} 项关联资源 · {g.rules.length} 条规则</span>
               <span className="inline-flex items-center gap-1 text-cyan-700 dark:text-cyan-300">查看详情<ChevronRight size={15}/></span>
             </div>
           </button>)}</div>
@@ -305,7 +369,7 @@ export function BusinessTab({topology,switchView,initialScope="",onIncidents,onR
             <div className="flex flex-wrap gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
               {["关联资源","已关联 API","变更与调用","系统配置"].map(name=><button key={name} aria-pressed={section===name}
                 onClick={()=>select(name)} className="rounded-lg px-3 py-2 text-xs hover:bg-slate-400/10 aria-pressed:bg-cyan-700 aria-pressed:text-white">
-                {name}{name==="关联资源"?" · "+item.resources.length:name==="已关联 API"?" · "+item.apis:""}
+                {name}{name==="关联资源"?" · "+linkedResourceKeys(item).length:name==="已关联 API"?" · "+item.apis:""}
               </button>)}
             </div>
           </div>
@@ -324,7 +388,15 @@ export function BusinessTab({topology,switchView,initialScope="",onIncidents,onR
           </div>}
           {section==="变更与调用" && <BusinessOperations key={item.id} item={item} data={data}/>}
           {section==="关联资源" && <>
-          {!item.resources.length && <p className={muted}>可通过编辑系统关联主机、服务与 SNMP 设备。</p>}
+          {!linkedResourceKeys(item).length && <p className={muted}>可通过编辑系统关联主机、服务与 SNMP 设备。</p>}
+          {!!item.collectors?.length && <div className={panel+" space-y-3"}>
+            <h3 className="font-semibold">被动采集节点</h3>
+            {item.collectors.map(c=><div key={c.key} className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0 break-all">{c.name}<p className={muted+" mt-1"}>{c.source} · {c.reason}</p></div>
+              <State value={c.state}/>
+            </div>)}
+            <p className={muted}>自动匹配不改变手动绑定。下方单独展示手动关联的主机和服务监控。</p>
+          </div>}
           <div className="grid gap-3 lg:grid-cols-2">{item.resources.map(key=>{
             const r = data.resources.find(r=>r.key===key);
             if (!r) return <div key={key} className={panel}>资源不可用</div>;
@@ -336,6 +408,8 @@ export function BusinessTab({topology,switchView,initialScope="",onIncidents,onR
             </button>;
           })}</div></>}
         </>}
+        {scope==="unassigned" && !query && loaded===request && data.suggestions && data.suggestions.total>0 &&
+          <PrefixClaims key={data.suggestions.page} suggestions={data.suggestions} systems={groups} turn={setPrefixPage} done={id=>{open(id);select("已关联 API");}}/>}
         {(!item || section==="已关联 API") && <><div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-semibold">{item?"已关联 API":scope==="all"?"全部 API":scope==="conflicts"?"规则冲突":"待认领 API"}</h3>
           <Input className="sm:w-72" aria-label="搜索业务接口" placeholder="搜索域名、方法或路径" value={query} onChange={e=>{search(e.target.value);turn(1);}}/>
@@ -345,7 +419,7 @@ export function BusinessTab({topology,switchView,initialScope="",onIncidents,onR
           {loaded!==request ? <tr><td colSpan={5}>正在读取接口…</td></tr> : !data.rows.length && <tr><td colSpan={5} className="text-center">当前条件下暂无接口</td></tr>}
           {loaded===request && data.rows.map(r=><tr key={r.id}>
             <td className="min-w-48 break-all"><span className="font-mono text-xs">{r.method} {r.normalizedPath}</span>
-              <div className={muted}>{r.host}{r.observedPort?":"+r.observedPort:" · 端口未记录"}</div></td>
+              <div className={muted}>{r.host}{r.ports && r.ports.length>1?" · 合并端口 "+r.ports.map(p=>p||"未标").join(" / "):r.observedPort?":"+r.observedPort:" · 端口未记录"}</div></td>
             <td className="min-w-28 break-all">{groups.find(g=>g.id===r.assigned)?.name??"待认领"}<div className={muted}>{r.reason}</div></td>
             <td>{r.hitCount.toLocaleString()}</td><td>{r.risks}</td>
             <td className="min-w-52"><Assignment key={r.reason+r.assigned} row={r} systems={groups} reload={reload}/></td>

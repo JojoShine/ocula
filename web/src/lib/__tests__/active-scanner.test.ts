@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   ALL_SCAN_PROFILES,
+  missingSecurityHeaders,
   runApiReverifyProbes,
   runExposureProbes,
   runHeadersCorsProbes,
@@ -245,4 +246,13 @@ describe("active-scanner & active-probes", () => {
     expect(nextSunday.getHours()).toBe(1);
     expect(nextSunday.getMinutes()).toBe(0);
   });
+});
+
+it("scopes document headers to rendered pages and recognizes CSP framing policy",()=>{
+  const headers=new Headers({"Content-Type":"application/json; charset=utf-8"});
+  expect(missingSecurityHeaders(headers,true)).toEqual(["X-Content-Type-Options","Strict-Transport-Security"]);
+  headers.set("content-type","text/html");
+  expect(missingSecurityHeaders(headers,true)).toHaveLength(4);
+  headers.set("content-security-policy","default-src 'self'; frame-ancestors 'none'");
+  expect(missingSecurityHeaders(headers,false)).toEqual(["X-Content-Type-Options"]);
 });

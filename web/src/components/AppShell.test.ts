@@ -33,7 +33,8 @@ describe("console navigation", () => {
     for (const name of ["工作台","事件中心","业务系统","资产中心","安全分析","设置"]) expect(nav).toContain(name);
     const html=shell(props);
     expect(html).toContain("我的通知 4");
-    expect(html).toContain("采集与规则");
+    expect(html).not.toContain("采集与规则");
+    expect(shell({activeTab:"collectors"})).toContain('aria-label="安全分析分栏"');
     expect(html).not.toContain("攻击记录");
   });
 
@@ -41,6 +42,7 @@ describe("console navigation", () => {
     const security=shell({activeTab:"attack-events"});
     expect(security).toContain("风险发现");
     expect(security).toContain("攻击记录");
+    expect(security).toContain("采集与规则");
     expect(security).not.toContain("告警明细");
     expect(shell({activeTab:"incidents"})).toContain("告警明细");
     expect(shell({activeTab:"health"})).not.toContain("告警明细");

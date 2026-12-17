@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import {displayPacket} from "./risk-packet";
 import type { PrismaClient } from "@prisma/client";
 import prisma from "./prisma";
 
@@ -16,6 +17,7 @@ const KEY_DERIVATION_DOMAIN = "ocula-evidence-vault-v1:";
 const MS_PER_DAY = 86_400_000;
 
 export interface EphemeralRawPayload {
+  maskedOnly?: boolean;
   requestLine?: string;
   requestHeaders?: Record<string, string>;
   queryString?: string;
@@ -118,6 +120,7 @@ function truncateHeadersRecord(
 
 function normalizePersistentPayload(payload: EphemeralRawPayload): EphemeralRawPayload {
   const out: EphemeralRawPayload = {};
+  if (payload.maskedOnly) out.maskedOnly=true;
   if (typeof payload.requestLine === "string" && payload.requestLine.length > 0) {
     out.requestLine = payload.requestLine.slice(0, MAX_REQUEST_LINE_LENGTH);
   }
@@ -304,11 +307,11 @@ export async function getBatchPersistentRawEvidenceStatus(
   evidenceIds: string[],
   db: PrismaClient = prisma
 ): Promise<
-  Map<string, { available: boolean; expiresAt: string | null; storage: "database_encrypted" }>
+  Map<string, { available: boolean; expiresAt: string | null; storage: "database_encrypted" | "memory" }>
 > {
   const result = new Map<
     string,
-    { available: boolean; expiresAt: string | null; storage: "database_encrypted" }
+    { available: boolean; expiresAt: string | null; storage: "database_encrypted" | "memory" }
   >();
 
   const uniqueIds = Array.from(new Set(evidenceIds.filter((id) => Boolean(id))));
@@ -340,6 +343,11 @@ export async function getBatchPersistentRawEvidenceStatus(
     });
   }
 
+  for (const id of uniqueIds) {
+    if (result.has(id)) continue;
+    const expiresAt = ephemeralVault.getExpiresAt(id);
+    if (expiresAt !== null) result.set(id,{available:true,expiresAt,storage:"memory"});
+  }
   return result;
 }
 
@@ -365,7 +373,7 @@ export async function revealPersistentRawEvidence(
         ciphertext: record.ciphertext,
       });
       return {
-        raw,
+        raw:displayPacket(raw),
         expiresAt: record.expiresAt ? record.expiresAt.toISOString() : null,
         storage: "database_encrypted",
       };
@@ -434,7 +442,7 @@ export async function revealBatchPersistentRawEvidence(
           ciphertext: row.ciphertext,
         });
         result.set(row.evidenceId, {
-          raw,
+          raw:displayPacket(raw),
           expiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
           storage: "database_encrypted",
         });

@@ -1,0 +1,26 @@
+[Unit]
+Description=Ocula filtered Suricata alert delivery
+After=network.target
+
+[Service]
+User=ocula-send
+Group=ocula-send
+WorkingDirectory=/opt/ocula-ids/relay
+ExecStart=/opt/ocula-ids/relay/send
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+CPUAccounting=yes
+MemoryAccounting=yes
+CPUQuota=5%
+MemoryLimit=64M
+Nice=15
+UMask=0077
+OOMScoreAdjust=800
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

@@ -474,7 +474,7 @@ describe("fact-eligibility", () => {
     expect(jwtOnlyCodes.has("UNAUTH_SENSITIVE_PLAINTEXT")).toBe(false);
     expect(jwtOnlyCodes.has("SECRET_KEY_RESPONSE_LEAK")).toBe(false);
 
-    // 2. Same login path returning JWT + cn_phone / china_id_card still triggers UNAUTH_SENSITIVE_PLAINTEXT as critical
+    // 2. Same login path returning JWT + cn_phone / china_id_card retains the PII evidence without assuming an unauthenticated disclosure
     const piiLeakRun = createMockDb();
     await ingestEvents(
       [
@@ -512,7 +512,7 @@ describe("fact-eligibility", () => {
     );
     const unauthFact = piiLeakRun.store.riskFacts.find((f) => f.ruleId === unauthRule?.id);
     expect(unauthFact).toBeDefined();
-    expect(unauthFact?.severity).toBe("critical");
+    expect(unauthFact).toMatchObject({status:"observing", severity:"medium"});
   });
 
   it("grades CLEARTEXT_PASSWORD_TRANSPORT as low for HTTPS-terminated loopback hops and high for public/non-loopback HTTP", async () => {

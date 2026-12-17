@@ -16,7 +16,7 @@ const link = "inline-flex items-center gap-1 font-medium text-cyan-700 hover:und
 const tone:Record<HealthState,string> = {
   "业务故障":"text-rose-700 dark:text-rose-300 bg-rose-500/10",
   "运行异常":"text-orange-700 dark:text-orange-300 bg-orange-500/10",
-  "监控不完整":"text-amber-700 dark:text-amber-300 bg-amber-500/10",
+  "监控不完整":"text-slate-600 dark:text-slate-300 bg-slate-500/10",
   "业务空闲":"text-sky-700 dark:text-sky-300 bg-sky-500/10",
   "运行正常":"text-emerald-700 dark:text-emerald-300 bg-emerald-500/10",
 };
@@ -38,17 +38,27 @@ function Details({row,onOpen,onIncidents,onEnabled}:Actions & {row:Row;onEnabled
       </div>
     </div>
     {row.reasons.length>0 && <p className="leading-5">{row.reasons.join(" · ")}</p>}
-    {row.needsCheck && onEnabled && <BusinessCheckSetup key={row.checkSuggestion?.url} suggestion={row.checkSuggestion} id={row.id} onEnabled={onEnabled}/>}
-    {(current.requests>0 || row.state==="业务空闲" || (row.resourceState==="监控不完整" && !row.needsCheck)) && <p className="leading-6">
+    <div className="space-y-2">
+      <h4 className="font-medium">被动采集 · {row.collectors.length} 个节点</h4>
+      {row.collectors.map(c=><div key={c.key} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="break-all">{c.name}</span><span className={muted}>{c.source}</span>
+        <span className={c.state==="正常"?"text-emerald-700 dark:text-emerald-300":"text-amber-700 dark:text-amber-300"}>{c.state}</span>
+      </div>)}
+      {!row.collectors.length && <p className={muted}>暂无匹配节点，可在业务详情核对 API 归属和关联资源。</p>}
+    </div>
+    {row.needsCheck && onEnabled && <details>
+      <summary className="cursor-pointer text-cyan-700 dark:text-cyan-300">配置 HTTP(S) 主动检查（可选）</summary>
+      <div className="mt-3"><BusinessCheckSetup key={row.checkSuggestion?.url} suggestion={row.checkSuggestion} id={row.id} onEnabled={onEnabled}/></div>
+    </details>}
+    {!row.needsCheck && <p className={muted}>已启用 {row.activeChecks} 项主动检查 · 24h 可用率 {percent(row.availability)} · 平均耗时 {row.checkMs===null?"—":count(row.checkMs)+" ms"}</p>}
+    {current.requests>0 && <p className="leading-6">
       {abnormalWindows>0 && <strong className="mr-2 text-rose-700 dark:text-rose-300">
         {abnormalWindows===1 ? "本窗口 5xx 异常" : `近 ${abnormalWindows*minutes} 分钟，连续 ${abnormalWindows} 个窗口异常`}
         {abnormalWindows===windowCount && "（已达回看上限）"}
       </strong>}
       {current.known ? <>已记录 {count(current.known)} 次响应状态，5xx 占比 {percent(current.rate)}，前一窗口 {percent(previousRate)}。</>
         : current.requests ? "请求缺少响应状态码，无法计算错误率。" : null}
-      {current.requests>0 && current.known<thresholds.known && `有效状态码 ${current.known}/${thresholds.known} 条，暂不判定 5xx 异常。`}
-      {row.state==="业务空闲" && "主动检查正常。空闲仅表示当前未观测到流量，若预期有访问，请核对采集和 API 归属。"}
-      {(row.resourceState==="监控不完整" && !row.needsCheck) && "请在业务详情中核对 HTTP(S) 检查和关联资源的采样状态。"}
+      {current.known>0 && current.known<thresholds.known && `有效状态码 ${current.known}/${thresholds.known} 条，暂不判定 5xx 异常。`}
     </p>}
     {paths.length>0 && <div className="space-y-2">
       <p className={muted}>5xx 最多的接口（最多 5 个）</p>
@@ -57,8 +67,7 @@ function Details({row,onOpen,onIncidents,onEnabled}:Actions & {row:Row;onEnabled
         <span className="text-xs">5xx {count(p.failures)} 次 / 已知状态 {count(p.known)} 次</span>
       </div>)}
     </div>}
-    <p className="text-xs text-slate-500 sm:hidden dark:text-slate-400">24h 检查耗时 {row.checkMs===null?"—":count(row.checkMs)+" ms"}</p>
-    <p className={muted}>{row.apis} 个 API · 关联资源{row.resourceState==="资源异常"?"异常":row.resourceState} · {row.alerts} 条资源告警 · {row.risks} 条待处置风险</p>
+    <p className={muted}>{row.apis} 个 API · {row.alerts} 条资源告警 · {row.risks} 条待处置风险</p>
   </div>;
 }
 
@@ -67,7 +76,7 @@ function HealthSummary({data, onOpen, brief}: {data: HealthPage; onOpen: Actions
   const urgent = counts["需处理"];
   const missing = counts["监控不完整"];
   const headline = counts["业务故障"] ? `${counts["业务故障"]} 个业务出现故障` : urgent ? `${urgent} 个业务需要处理` : brief?.unlinked ? `${brief.unlinked} 条告警尚未关联事件`
-    : brief?.total ? `${brief.total} 件业务事件待跟进` : missing ? `${missing} 个业务需补全监控` : "已监控业务运行正常";
+    : brief?.total ? `${brief.total} 件业务事件待跟进` : missing ? `${missing} 个业务需补全监控` : "当前未发现运行异常";
   const metrics = [
     {label: `${minutes} 分钟请求`, value: traffic.requests ? count(traffic.requests) : "—"},
     {label: "5xx 占比", value: percent(traffic.rate)},
@@ -77,7 +86,7 @@ function HealthSummary({data, onOpen, brief}: {data: HealthPage; onOpen: Actions
     <WorkbenchSignal/>
     <div className="relative sm:w-1/2">
       <h2 className="text-xl font-semibold">接入第一个业务系统</h2>
-      <p className="mt-2 leading-6 text-slate-500 dark:text-slate-400">关联 API 和 HTTP(S) 检查，集中查看请求量、错误率和服务可用性。</p>
+      <p className="mt-2 leading-6 text-slate-500 dark:text-slate-400">关联 API 查看请求量和错误率，可按需开启 HTTP(S) 检查。</p>
       <button onClick={()=>onOpen("")} className={link+" mt-4"}>前往业务系统<ArrowRight size={16}/></button>
     </div>
   </div>;
@@ -85,6 +94,7 @@ function HealthSummary({data, onOpen, brief}: {data: HealthPage; onOpen: Actions
     <div>
       <h2 className="text-xl font-semibold tracking-tight sm:text-2xl">{headline}</h2>
       <p className={muted+" mt-2"}>共 {counts["全部业务"]} 个业务 · 正常 {counts["运行正常"]} · 空闲 {counts["业务空闲"]} · 监控不完整 {missing} · 异常或故障 {counts["运行异常"]+counts["业务故障"]}</p>
+      <p className={muted+" mt-2"}>被动采集正常 {data.coverage.passive}/{counts["全部业务"]} · 主动检查已启用 {data.coverage.active}/{counts["全部业务"]}</p>
     </div>
     <dl className="flex flex-wrap gap-x-6 gap-y-2 sm:gap-x-10">
       {metrics.map(metric=><div key={metric.label}>
@@ -101,7 +111,7 @@ const shortcuts = [
   {id:"topology", label:"业务拓扑", description:"查看业务与资源的依赖关系", icon:Workflow},
 ] as const;
 
-export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,sample,sampleBrief,visible=true}:Actions & {visible?:boolean; onTask:(id:string)=>void; sampleBrief?:Brief; sample?: BusinessHealth; onNavigateTab:(tab:NavTabId)=>void}) {
+export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,sample,sampleBrief,visible=true}:Actions & {visible?:boolean; onTask:(id:string)=>void; sampleBrief?:Brief; sample?: BusinessHealth; onNavigateTab:(tab:NavTabId,priority?:boolean)=>void}) {
   const [data,setData] = useState<HealthPage>();
   const [brief,setBrief] = useState<Brief|undefined>(sampleBrief);
   const [failed,warn] = useState(false);
@@ -223,20 +233,21 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,sampl
               <span className="flex min-w-0 items-center justify-between gap-3">
                 <span className="min-w-0"><strong className="block break-all">{row.name}</strong>
                   <span className={muted+" mt-1 block break-all"}>{importance} · {environment} · {owner||"未指定负责人"}</span>
-                  {row.needsCheck && !sample && !open && <span className="mt-1 block text-xs text-cyan-700 dark:text-cyan-300">未启用 HTTP(S) 检查 · 展开配置</span>}
+                  {state==="监控不完整" && !open && <span className={muted+" mt-1 block break-all"}>{row.reasons[0]}</span>}
                   {row.risks>0 && <span className="mt-1 block text-xs text-rose-700 dark:text-rose-300">{row.risks} 条待处置风险</span>}
                 </span>
                 <span className={"shrink-0 rounded-full px-2.5 py-1 text-xs "+tone[state]}>{state}</span>
               </span>
               <span className="flex items-center gap-2 lg:col-span-2">
-                <span className="grid min-w-0 flex-1 grid-cols-3 gap-2 sm:grid-cols-4">
+                <span className="grid min-w-0 flex-1 grid-cols-2 gap-3 sm:grid-cols-4">
                   <span><span className={muted}>{minutes} 分钟请求</span><strong className="mt-1 block break-all">{c.requests || state==="业务空闲" ? count(c.requests) : "—"}</strong></span>
                   <span><span className={muted}>5xx 占比</span>
                     <span className="mt-1 block"><strong className={row.abnormalWindows?"text-rose-700 dark:text-rose-300":""}>{percent(c.rate)}</strong>
                       {!!c.known && <span className={muted}> · {count(c.failures)} 次{c.known<thresholds.known && "（样本少）"}</span>}</span>
                   </span>
-                  <span><span className={muted}>24h 可用率</span><strong className="mt-1 block">{percent(row.availability)}</strong></span>
-                  <span className="hidden sm:block"><span className={muted}>24h 检查耗时</span><strong className="mt-1 block">{row.checkMs===null?"—":count(row.checkMs)+" ms"}</strong></span>
+                  <span><span className={muted}>被动采集</span><strong className="mt-1 block">{!row.apis?"未关联 API":row.collectors.length ? row.collectors.filter(n=>n.state==="正常").length+"/"+row.collectors.length+" 正常":"未匹配"}</strong></span>
+                  <span><span className={muted}>{row.needsCheck?"主动检查":"24h 主动可用率"}</span>
+                    <span className="mt-1 block">{row.needsCheck?"未启用":row.availability===null?"待采样":percent(row.availability)}</span></span>
                 </span>
                 <ChevronDown size={16} className={open?"rotate-180":""}/>
               </span>
@@ -253,8 +264,8 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,sampl
         <summary className="cursor-pointer">统计口径与异常判定</summary>
         <p>优先展示最多 5 件未结案事件，先看活跃信号，再按信号严重程度、业务重要性、处置期限和最近命中时间排序。每次只展示事件中优先级最高的一条信号。未关联事件的告警单独统计。</p>
         <p>“需处理”包括业务故障、运行异常和有待处置风险的业务。风险单独统计，可与运行状态重叠。</p>
-        <p>全部启用的 HTTP(S) 检查均连续失败 3 次且采样有效时，标记为业务故障。部分检查失败、资源异常或 5xx 异常标记为运行异常。缺少可用性检查或关联资源采样不完整时，标记为监控不完整。</p>
-        <p>监控正常时，已关联 API 但近 {minutes} 分钟未观测到请求的业务显示为空闲。未关联 API 时只看主动检查和资源状态。请求量门槛仅用于判定 5xx 异常。</p>
+        <p>全部启用的 HTTP(S) 检查均连续失败 3 次且采样有效时，标记为业务故障。部分检查失败、资源异常或 5xx 异常标记为运行异常。采集链路异常、关联资源采样缺失或缺少有效观测时，标记为监控不完整。</p>
+        <p>未启用主动检查也可判断业务状态。按近 24 小时流量、入口映射和资产 IP 匹配采集节点。已关联 API、采集正常且近 {minutes} 分钟无请求时显示空闲。未关联 API 时需有效的主动检查。</p>
         <p>仅统计已归属且进入行为分析的实时 API 请求。每 {minutes} 分钟至少 {thresholds.known} 条已知状态码、{thresholds.failures} 次 5xx，且 5xx 占比达到 {thresholds.rate}% 或较前一窗口上升至少 {thresholds.increase} 个百分点时提示异常。比较时前窗也需满足样本量。最多回看 {windowCount} 个窗口。</p>
         <p>可用率和平均检查耗时取自启用的 HTTP(S) 检查，耗时仅计成功样本。资源异常需另行确认业务影响。缺少观测时显示“—”。</p>
       </details>

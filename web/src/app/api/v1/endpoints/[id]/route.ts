@@ -1,3 +1,4 @@
+import { apiPeers } from "@/lib/api-routing";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
@@ -10,6 +11,7 @@ import {
 
 const PatchEndpointSchema = z.object({
   isShadow: z.boolean(),
+  logical:z.boolean().optional(),
 });
 
 export async function PATCH(
@@ -39,21 +41,21 @@ export async function PATCH(
     return jsonError("Endpoint not found", 404);
   }
 
-  const updated = await prisma.apiEndpoint.update({
-    where: { id },
-    data: { isShadow: parsed.data.isShadow },
+  const ids=parsed.data.logical ? await apiPeers(prisma,id) : [id];
+  const updated = await prisma.$transaction(async tx=>{
+    await tx.apiEndpoint.updateMany({where:{id:{in:ids},assetId:existing.assetId,resourceKind:"api"},data:{isShadow:parsed.data.isShadow}});
+    return tx.apiEndpoint.findUniqueOrThrow({where:{id}});
   });
-
   await writeAuditLog({
     actor: auth.username,
     action: "endpoint.update",
     targetType: "endpoint",
     targetId: id,
     detailJson: {
+      members:ids,
       previousIsShadow: existing.isShadow,
       isShadow: updated.isShadow,
     },
   });
-
   return NextResponse.json({ ok: true, endpoint: updated });
 }

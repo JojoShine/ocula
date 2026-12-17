@@ -1,0 +1,15 @@
+[Unit]
+Description=Ocula passive detection on authorized telemetry
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/ocula-passive
+ExecStart=/usr/bin/python3 -B src/worker.py
+TimeoutStartSec=12min
+Nice=10
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full

@@ -54,7 +54,7 @@ export async function readRuntimeRules(db: Prisma.TransactionClient) {
       if (disabled.some(row => row.code === rule.code)) continue;
       const row = await db.riskRule.upsert({
         where: { code: rule.code }, update: {}, select,
-        create: { ...rule, mode: "enforce", ruleVersion: BUILTIN_RULE_VERSION },
+        create: { ...rule, mode: rule.mode ?? "enforce", ruleVersion: BUILTIN_RULE_VERSION },
       });
       if (row.enabled) rules.set(row.code, row);
     }

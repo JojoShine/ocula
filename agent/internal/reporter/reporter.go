@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -57,8 +58,9 @@ type Reporter struct {
 	hostname string
 	logger   *log.Logger
 
-	queue     chan protocol.IngestEvent
-	startTime time.Time
+	packetSlots atomic.Int64
+	queue       chan protocol.IngestEvent
+	startTime   time.Time
 
 	droppedCount  atomic.Int64
 	sentEvents    atomic.Int64
@@ -127,10 +129,20 @@ func (r *Reporter) Enqueue(ev protocol.IngestEvent) bool {
 		r.droppedCount.Add(1)
 		return false
 	}
+	// Large packet candidates share a fixed budget. Keep normal event delivery
+	// working even if the evidence endpoint is slow.
+	if ev.Packet != nil && r.packetSlots.Add(1) > 96 {
+		r.packetSlots.Add(-1)
+		ev.Packet = nil
+		ev.HasPacket = false
+	}
 	select {
 	case r.queue <- ev:
 		return true
 	default:
+		if ev.Packet != nil {
+			r.packetSlots.Add(-1)
+		}
 		r.droppedCount.Add(1)
 		return false
 	}
@@ -207,6 +219,12 @@ func (r *Reporter) flushLoop() {
 		if err := r.SendBatch(ctx, batch); err != nil {
 			r.logger.Printf("[ocula-agent] batch flush failed (%d events): %v", len(batch), err)
 		}
+		for i := range batch {
+			if batch[i].Packet != nil {
+				r.packetSlots.Add(-1)
+			}
+		}
+		clear(batch)
 		batch = batch[:0]
 	}
 
@@ -346,6 +364,11 @@ func (r *Reporter) sendBatch(ctx context.Context, receipt *protocol.LogBatch, ev
 			!reply.OK || reply.Accepted != len(events) || reply.Batch == nil || *reply.Batch != *receipt {
 			r.failedBatches.Add(1)
 			return fmt.Errorf("missing matching log batch acknowledgment")
+		}
+	} else if r.cfg.Mode == protocol.ModeUnified && slices.ContainsFunc(events, func(e protocol.IngestEvent) bool { return e.HasBusiness || e.HasPacket }) {
+		if err := r.sendBusiness(ctx, resp.Body, events); err != nil {
+			r.logger.Printf("[ocula-agent] %v", err)
+			r.failedBatches.Add(1)
 		}
 	} else {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))

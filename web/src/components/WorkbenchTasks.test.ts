@@ -15,6 +15,13 @@ it("keeps blocked attempts out of the queue without hiding unlinked alerts",()=>
   expect(renderToStaticMarkup(createElement(RecentChanges,{...props,data}))).toContain("已拦截 12 条");
 });
 
+it("prioritizes confirmed findings and observed impacts separately",()=>{
+  const data={...empty,confirmed:4,impacts:1};
+  const html=renderToStaticMarkup(createElement(WorkbenchTasks,{...props,data}));
+  expect(html).toContain("已确认漏洞 · 待修复 4 条");
+  expect(html).toContain("已证实影响的攻击 · 近 24 小时 1 条");
+});
+
 it("distinguishes recovery observation from ongoing impact",()=>{
   const task={id:"case",businessName:"业务",importance:"核心",stage:"watching",assignee:null,
     openedAt:"2026-01-01",endedAt:"2026-01-02",title:"服务异常",severity:"high",uncertain:false};

@@ -1,0 +1,22 @@
+env:
+  contexts:
+    - name: offline
+      urls: ["https://example.invalid/"]
+  parameters:
+    failOnError: true
+    progressToStdout: true
+jobs:
+  - type: import
+    parameters:
+      type: har
+      fileName: /tmp/input.har
+      sendRequests: false
+  - type: passiveScan-wait
+    parameters:
+      maxDuration: 2
+  - type: report
+    parameters:
+      template: traditional-json
+      reportDir: /tmp
+      reportFile: findings.json
+      displayReport: false

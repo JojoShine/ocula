@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { AlertTriangle, Eye, RefreshCw, RotateCcw, ShieldCheck } from "lucide-react";
+import { AlertTriangle, Eye, RefreshCw, RotateCcw, Rss, ShieldCheck } from "lucide-react";
 import { directions, fieldTypes, FIELD_THRESHOLD } from "@/lib/field-threshold";
 import { DataTable } from "@/components/ui/DataTable";
 import { ConfirmButton } from "@/components/ui/ConfirmDialog";
@@ -76,7 +76,7 @@ function formatVersion(v?: string): string {
   return raw.startsWith("v") ? raw : `v${raw}`;
 }
 
-export function RulesWhitelistsPanel({sourceId}: {sourceId?:string} = {}) {
+export function RulesWhitelistsPanel({sourceId,onSources}: {sourceId?:string;onSources?:()=>void} = {}) {
   const [rules, setRules] = useState<RuleItem[]>([]);
   const [whitelists, setWhitelists] = useState<WhitelistItem[]>([]);
   const [targets, setTargets] = useState<SelectOption<string>[]>([]);
@@ -263,8 +263,8 @@ export function RulesWhitelistsPanel({sourceId}: {sourceId?:string} = {}) {
 
       {/* 1. 新建自定义规则 */}
       {!sourceId && <form onSubmit={handleCreateRule} className={`${CARD_CLS} space-y-3`}>
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="inline-flex items-center text-sm font-semibold text-slate-900 dark:text-slate-100">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="mr-auto inline-flex items-center text-sm font-semibold text-slate-900 dark:text-slate-100">
             <span>新建自定义规则</span>
             <TermTooltip
               title="规则模式（观察 / 正式告警）"
@@ -272,6 +272,9 @@ export function RulesWhitelistsPanel({sourceId}: {sourceId?:string} = {}) {
               why="新规则试跑时先开观察模式可防止线上告警风暴。"
             />
           </h3>
+          {onSources && <button type="button" onClick={onSources} className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-cyan-700 hover:bg-cyan-50 dark:border-slate-700 dark:text-cyan-300 dark:hover:bg-slate-800">
+            <Rss size={14}/>外部规则源
+          </button>}
           <button type="button" onClick={() => { setError(null); refreshRules(n=>n+1); refreshWhitelists(n=>n+1); }} disabled={loading} className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800">
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />刷新
           </button>
@@ -363,7 +366,7 @@ export function RulesWhitelistsPanel({sourceId}: {sourceId?:string} = {}) {
                 </td>
                 <td className="text-xs text-slate-600 dark:text-slate-400">{r.category === FIELD_THRESHOLD && r.ruleConfigJson
                   ? <>{directions[r.ruleConfigJson.direction]} · {getDataTypeLabel(r.ruleConfigJson.dataType)} ≥ {r.ruleConfigJson.minCount} 条</>
-                  : r.category === "custom" ? "仅登记" : r.category}</td>
+                  : r.category === "external_alert" ? "第三方告警" : r.category === "custom" ? "仅登记" : r.category}</td>
                 <td className="text-xs tabular-nums">{r.factsCount ?? 0}</td>
                 <td className="text-right">
                   <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
@@ -373,7 +376,7 @@ export function RulesWhitelistsPanel({sourceId}: {sourceId?:string} = {}) {
                         <RotateCcw className="h-3 w-3" />恢复基线
                       </button>
                     )}
-                    <button type="button" disabled={isBusy} onClick={() => void patchRule(r, { mode: mode === "observe" ? "enforce" : "observe" }, "切换规则模式失败")}
+                    <button type="button" disabled={isBusy || r.category==="external_alert"} onClick={() => void patchRule(r, { mode: mode === "observe" ? "enforce" : "observe" }, "切换规则模式失败")}
                       title="点击一键切换正式告警与观察模式"
                       className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
                         mode === "observe"

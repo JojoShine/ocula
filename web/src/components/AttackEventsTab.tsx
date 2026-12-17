@@ -194,11 +194,12 @@ function Analysis({view,query,focus,page,pageSize,setPage,setPageSize}:{
   </>;
 }
 
-export function AttackEventsTab({onFact,onIncident}:Actions) {
+export function AttackEventsTab({onFact,onIncident,initialImpact}:Actions & {initialImpact?:boolean}) {
+  const [outcome,setOutcome]=useState(initialImpact?"impact":"");
   const [view,setView]=useState<View>("records");
   const [selected,select]=useState<{group:AttackGroup;event:AttackEvent}|null>(null);
   const [focus,setFocus]=useState<Focus>();
-  const [days,setDays]=useState(7);
+  const [days,setDays]=useState(initialImpact?1:7);
   const [until,setUntil]=useState(()=>Date.now());
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
@@ -207,6 +208,7 @@ export function AttackEventsTab({onFact,onIncident}:Actions) {
   const query = new URLSearchParams();
   function reset(){setOpened(null);select(null);setPage(1);setUntil(Date.now());}
   function drill(value:Focus){reset();setFocus(value);setView("records");}
+  if (outcome) query.set("outcome",outcome);
   if (focus) query.set(focus.kind,focus.id);
   if (day) {
     const start = new Date(`${day}T00:00:00`);
@@ -238,6 +240,10 @@ export function AttackEventsTab({onFact,onIncident}:Actions) {
           <DatePicker label="筛选日期" value={day} placeholder="指定日期" resetLabel="清除日期"
             onChange={value=>{setDay(value);reset();}}/>
         </div>
+      </div>
+      <div className="mb-3 flex flex-wrap items-center gap-1" aria-label="按判定结果筛选">
+        {Object.entries({"":"全部结果",...outcomeLabels}).map(([value,label])=>
+          <button key={value} className={tab} aria-pressed={outcome===value} onClick={()=>{reset();setOutcome(value);}}>{label}</button>)}
       </div>
       {focus && <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
         <span className="break-all rounded-md bg-cyan-500/10 px-3 py-2">{focus.kind==="source"?"来源":"目标"} · {focus.label}</span>

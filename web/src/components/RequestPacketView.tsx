@@ -24,6 +24,8 @@ export interface RequestPacketViewProps {
   method: string;
   path: string;
   request?: unknown;
+  businessPacket?: RawHttpPacketDTO | null;
+  maskedPacket?: boolean;
   rawPacket?: RawHttpPacketDTO | null;
   httpStatus?: number;
   maskedResponseSnippet?: string | null;
@@ -249,6 +251,8 @@ export function RequestPacketView({
   path,
   request,
   rawPacket,
+  maskedPacket,
+  businessPacket,
   httpStatus,
   maskedResponseSnippet,
 }: RequestPacketViewProps) {
@@ -273,13 +277,13 @@ export function RequestPacketView({
         {rawPacket.truncated && (
           <div className="flex items-center gap-2 rounded-lg border border-amber-300/90 bg-amber-50/90 px-3.5 py-2 text-xs font-medium text-amber-900 dark:border-amber-800/80 dark:bg-amber-950/40 dark:text-amber-200">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-            <span>超过单条 128 KB 上限，已完整保留前段</span>
+            <span>{maskedPacket?"部分内容因截断、大小限制或不支持的格式未保留。":"超过单条 128 KB 上限，已完整保留前段"}</span>
           </div>
         )}
 
         <HttpPacketPanel
           direction="request"
-          title="完整请求报文"
+          title={maskedPacket?"请求报文（脱敏）":"完整请求报文"}
           subtitle="HTTP Request"
           content={requestText}
           emptyPlaceholder="（无原始请求报文内容）"
@@ -292,7 +296,7 @@ export function RequestPacketView({
 
         <HttpPacketPanel
           direction="response"
-          title="完整响应报文"
+          title={maskedPacket?"响应报文（脱敏）":"完整响应报文"}
           subtitle="HTTP Response"
           content={responseText}
           emptyPlaceholder="（无原始响应报文内容）"
@@ -306,7 +310,9 @@ export function RequestPacketView({
     );
   }
 
-  const { headers, body } = requestPacketSections(request);
+  const { headers, body } = requestPacketSections(request, businessPacket?.requestHeaders);
+  const requestFields = formatFallbackSnippet(businessPacket?.requestBody);
+  const responseFields = formatFallbackSnippet(businessPacket?.responseBody);
   const formattedMaskedResponse = formatFallbackSnippet(maskedResponseSnippet);
 
   const status = httpStatus ? "HTTP " + httpStatus : "未记录状态码";
@@ -319,13 +325,13 @@ export function RequestPacketView({
       <div className="min-w-0 space-y-3">
         <FallbackPacketBlock label="请求方法与路径" content={`${method} ${path.split(/[?#]/, 1)[0]}`} />
         {queryKeys.length > 0 && <FallbackPacketBlock label="查询参数名" content={queryKeys.join(", ")} />}
-        <FallbackPacketBlock label="请求头（脱敏）" content={headers} />
-        <FallbackPacketBlock label="请求体（脱敏字段结构）" content={body} />
+        <FallbackPacketBlock label={businessPacket?.requestHeaders ? "请求头" : "请求头（脱敏）"} content={headers} />
+        <FallbackPacketBlock label={requestFields ? "请求体（业务字段）" : "请求体（脱敏字段结构）"} content={requestFields || body} />
       </div>
       <div className="min-w-0 space-y-3">
         <FallbackPacketBlock label="响应状态" content={status} />
-        <FallbackPacketBlock label="响应片段（脱敏）"
-          content={formattedMaskedResponse || "这条证据未记录响应片段"} />
+        <FallbackPacketBlock label={responseFields ? "响应体（业务字段）" : "响应片段（脱敏）"}
+          content={responseFields || formattedMaskedResponse || "这条证据未记录响应片段"} />
       </div>
     </div>
   );

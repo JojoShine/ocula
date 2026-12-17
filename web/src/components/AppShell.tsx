@@ -163,9 +163,9 @@ const NAV_ITEMS: NavItemConfig[] = [
   },
   {
     id: "collectors",
-    group: "设置",
+    group: "安全分析",
     label: "采集与规则",
-    subtitle: "外部规则源、日志源、HAR 离线导入、检测规则与白名单管理",
+    subtitle: "管理日志源、导入 HAR、配置规则与白名单，查看被动检测结果和第三方告警",
     icon: SlidersHorizontal,
   },
   {

@@ -1,6 +1,6 @@
 # Ocula
 
-[在线演示](https://tbtparent.me/ocula/demo) · [用户操作指南](docs/User-Guide.md) · [业务系统配置示例](docs/Business-Setup.md) · [部署、迁移与回滚](docs/Migration-Deployment.md)
+[首次使用与安装](docs/Getting-Started.md) · [日常操作](docs/Quick-Start.md) · [在线演示](https://tbtparent.me/ocula/demo) · [用户操作指南](docs/User-Guide.md) · [业务系统配置示例](docs/Business-Setup.md) · [部署、迁移与回滚](docs/Migration-Deployment.md)
 
 演示版免登录，使用虚构的业务、接口和采集节点。试着在「业务总览」选择「需处理」，展开「订单中心」，再点「关联事件」查看排查过程。也可直接体验[知识图谱](https://tbtparent.me/ocula/demo#graph)和[行为分析](https://tbtparent.me/ocula/demo#behavior)。自托管时在登录页选择「在线演示」，或在控制台地址后加 `/demo`。
 
@@ -8,11 +8,8 @@ Ocula 是一款面向企业与研发团队的 **API 资产倒推、敏感数据�
 
 ## 核心架构
 
-- **Go 采集探针 (`agent/`, 后续切片)**：支持 3 种运行模式：
-  - `proxy`：正向/反向透明代理模式；
-  - `mirror`：旁路流量镜像接收模式；
-  - `replay`：离线 HAR / 日志回放模式。
-  - 所有高敏字段在采集侧与服务端均执行不可逆掩码脱敏，**严禁保存任何明文敏感凭据或 PII 原文**。
+- **Go 采集端 (`agent/`)**　Linux 推荐统一 Agent（`unified`），按需启用主机监控、日志发现、访问日志和 HTTP 旁路。也支持独立日志（`logs`）、旁路（`sniff`）、反向代理（`proxy`）、镜像接收（`mirror`）和离线回放（`replay`）。按[采集位置与覆盖范围](docs/Getting-Started.md#系统覆盖范围与工作原理)选择接入方式。
+- **风险证据**　统一 Agent 默认关闭报文补传。0.4.7 起可在授权范围内为待处置风险补传过滤凭据后的 HTTP 请求和响应。报文加密保留最长 24 小时，Web 展示脱敏。配置见[按场景选择操作流程](docs/Getting-Started.md#按场景选择操作流程)。
 - **Web 控制台与检测引擎 (`web/`)**：Next.js 15 App Router + TypeScript + Tailwind CSS + Prisma + PostgreSQL 16。
 - **风险事实知识图谱 (`PostgreSQL`)**：通过 `Asset`、`ApiEndpoint`、`SensitiveField`、`RiskRule`、`RiskFact`、`FactEvidence`、`GraphEdge` 构建可追溯的实体与关系网络。
 
@@ -81,7 +78,7 @@ pnpm build
 
 ### Linux 统一 Agent
 
-0.4.0 起，在「部署与维护」选择 `unified`，一台主机使用一个服务和一份 Token。在「节点与健康 → 采集设置」管理主机指标、服务与日志发现、最多 8 个日志文件及 HTTP 旁路采集。旁路默认关闭，日志逐个验证确认，统一模式禁用原始报文快照。网络流量页可切换节点。部署前应用 `20261217090000_unified_agent` 迁移。
+0.4.0 起，在「部署与维护」选择 `unified`，一台主机使用一个服务和一份 Token。在「节点与健康 → 采集设置」管理主机指标、服务与日志发现、最多 8 个日志文件及 HTTP 旁路采集。旁路默认关闭，日志逐个验证确认，统一模式不上传完整原始报文。0.4.1 起可在 HTTPS 节点启用 `riskBusinessFields`，仅待处置风险支持管理员按需查看允许的业务字段原值。0.4.3 起，风险证据默认脱敏，管理员在单条证据中点击「查看业务明文」可查看已记录的普通请求头和业务字段。请先升级接收端，再升级 Agent。网络流量页可切换节点。部署前应用 `20261217090000_unified_agent` 迁移。
 
 跨来源逐条配对的范围、限制及旧服务切换请参阅[操作指南](docs/User-Guide.md)和[迁移说明](docs/Migration-Deployment.md)。原有各模式保持独立，直接调用安装脚本接口时显式指定 `mode=unified`。
 

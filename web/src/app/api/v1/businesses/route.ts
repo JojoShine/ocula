@@ -1,3 +1,5 @@
+import { linkCollectors, trafficCollector } from "@/lib/business-collectors";
+import { apiPeers } from "@/lib/api-routing";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { jsonError, parseJsonBody, requireAdminSession, writeAuditLog } from "@/lib/api-auth";
@@ -6,18 +8,19 @@ import { ACTIONABLE_FACT_WHERE } from "@/lib/fact-eligibility";
 import { businessHealth, healthPage, windowCount, windowMs, type BusinessHealth, type HealthEndpoint } from "@/lib/business-health";
 import { callEdges } from "@/lib/incident-diagnosis";
 import { businessEndpoints, visitBuckets } from "@/lib/business-traffic";
+import { suggestPrefixes } from "@/lib/business-prefixes";
 import { freshHost } from "@/lib/host-metrics";
 import { allowedHosts, checkService } from "@/lib/service-check";
 import { parseEntry } from "@/lib/business-setup";
 import { checkState, kinds, monitorInput } from "@/lib/availability";
-import { parsePaginationParams } from "@/lib/pagination";
+import { buildPaginationMeta, parsePaginationParams } from "@/lib/pagination";
 import prisma from "@/lib/prisma";
 
 const ids = {select:{id:true}};
 const activeAlerts = {select:{alerts:{where:{resolvedAt:null}}}};
-async function inventory(now:number,health:boolean):Promise<Resource[]> {
+async function inventory(now:number,health:boolean) {
   const [agents,devices,monitors,counts] = await Promise.all([
-    prisma.agentNode.findMany({where:{status:"active"},select:{id:true,name:true,statsJson:true,_count:activeAlerts}}),
+    prisma.agentNode.findMany({where:{status:"active"},select:{id:true,name:true,mode:true,status:true,lastHeartbeatAt:true,statsJson:true,_count:activeAlerts}}),
     prisma.sshDevice.findMany({select:{id:true,name:true,host:true,paused:true,sampledAt:true,lastError:true,_count:activeAlerts}}),
     prisma.serviceMonitor.findMany({select:{id:true,name:true,kind:true,host:true,port:true,path:true,paused:true,_count:activeAlerts,
       checks:{orderBy:{at:"desc"},take:3,select:{at:true,ok:true}}}}),
@@ -27,8 +30,10 @@ async function inventory(now:number,health:boolean):Promise<Resource[]> {
       FROM "ServiceCheck" WHERE "at">=${new Date(now-86400000)} AND "at"<=${new Date(now)} GROUP BY "monitorId"`,
   ]);
   const resources:Resource[] = [];
+  const collectors = [];
   for (const a of agents) {
-    const info = a.statsJson as Record<string,unknown>|null;
+    const info = a.statsJson && typeof a.statsJson==="object" && !Array.isArray(a.statsJson) ? a.statsJson : null;
+    collectors.push(trafficCollector({...a,statsJson:info},now));
     if (!info?.host) continue;
     resources.push({key:"agent:"+a.id,type:"探针",name:a.name,host:a.name.trim().toLowerCase(),alerts:a._count.alerts,
       state:freshHost(info.hostReceivedAt,now)?"正常":"采样过期"});
@@ -47,7 +52,7 @@ async function inventory(now:number,health:boolean):Promise<Resource[]> {
       state:m.paused?"已暂停":!last?"待采样":now- +last.at>120000?"采样过期":last.ok?"正常":"异常",
       total:stats?.total??0,success:stats?.success??0,...(health ? {successMs:stats?.successMs??0} : {})});
   }
-  return resources;
+  return {resources,collectors};
 }
 
 // Reuse just the last admin summary while paging within the one-minute refresh cycle.
@@ -70,10 +75,10 @@ export async function GET(req:Request) {
   if (pagedHealth && lastHealth && params.get("at") === String(lastHealth.at) && at - lastHealth.at < 60000) {
     return respond(healthPage(lastHealth, page, pageSize, filter, search));
   }
-  const [groups,resources,endpoints,risks,visits,links] = await Promise.all([
+  const [groups,{resources,collectors},endpoints,risks,visits,links] = await Promise.all([
     prisma.businessSystem.findMany({orderBy:{name:"asc"},include:{agents:ids,devices:ids,monitors:ids}}),
     inventory(at,health),
-    businessEndpoints(prisma),
+    businessEndpoints(prisma,at),
     prisma.riskFact.groupBy({by:["endpointId"],where:ACTIONABLE_FACT_WHERE,_count:{id:true}}),
     visitBuckets(prisma,at,2),
     topology ? callEdges(new Date(at-86400000),new Date(at)) : undefined,
@@ -84,10 +89,10 @@ export async function GET(req:Request) {
     const linked = keys.map(key=>byKey.get(key)).filter(r=>r!==undefined);
     const web = linked.filter(r=>["HTTP","HTTPS"].includes(r.type) && r.state!=="已暂停");
     const alerts = linked.reduce((n,r)=>n+r.alerts,0);
-    const missing = linked.some(r=>r.state!=="正常") || linked.length<keys.length;
+    const missing = linked.some(r=>r.state!=="正常" && !(r.paused && ["HTTP","HTTPS"].includes(r.type))) || linked.length<keys.length;
     const state = alerts || linked.some(r=>["异常","采集失败"].includes(r.state)) ? "资源异常"
-      : missing || !web.length ? "监控不完整" : "正常";
-    return {...g,rules:rules as BusinessRule[],resources:keys,apis:0,risks:0,state,alerts,
+      : missing ? "监控不完整" : "正常";
+    return {...g,rules:rules as BusinessRule[],resources:keys,activeChecks:web.length,apis:0,risks:0,state,alerts,
       total:web.reduce((n,r)=>n+(r.total??0),0),success:web.reduce((n,r)=>n+(r.success??0),0)};
   });
   const riskCounts = new Map(risks.map(r=>[r.endpointId,r._count.id]));
@@ -95,15 +100,19 @@ export async function GET(req:Request) {
   const matches:Inventory["rows"] = [];
   const apiGroups = new Map<string,ApiGroup>();
   const assigned = new Map<string,HealthEndpoint>();
+  const counted=new Set<string>();
+  const logicalRows=new Map<string,Inventory["rows"][number]>();
   let unassigned=0,conflicts=0;
-  for (const e of endpoints) {
+  for (const {observed,routed,...e} of endpoints) {
     const {id,reason} = assignEndpoint(e,systems);
     const target = id && byId.get(id);
     const count = riskCounts.get(e.id)??0;
     if (target) {
-      target.apis++;
+      const key=target.id+":"+e.logicalId;
+      if (!counted.has(key)) target.apis++;
+      counted.add(key);
       target.risks+=count;
-      assigned.set(e.id,{...e,businessId:target.id});
+      assigned.set(e.id,{...e,businessId:target.id,observed,routed});
       if (topology) {
         const key = [target.id,e.host,e.observedPort].join("|");
         const group = apiGroups.get(key) ?? {businessId:target.id,host:e.host,port:e.observedPort,count:0,risks:0};
@@ -111,11 +120,26 @@ export async function GET(req:Request) {
         group.risks+=count;
         apiGroups.set(key,group);
       }
-    } else {unassigned++;if(reason==="规则冲突")conflicts++;}
-    if (!scope || !(scope==="all" || scope===id || scope==="unassigned"&&!id || scope==="conflicts"&&reason==="规则冲突")) continue;
-    if (search && !(e.method+" "+e.host+(e.observedPort?":"+e.observedPort:"")+e.normalizedPath).toLowerCase().includes(search)) continue;
-    matches.push({...e,assigned:id,reason,risks:count});
+    }
+    const key=JSON.stringify([e.logicalId,id,reason]);
+    const prior=logicalRows.get(key);
+    if (prior) {
+      prior.hitCount+=e.hitCount;
+      prior.risks+=count;
+      prior.memberIds?.push(e.id);
+      prior.ports?.push(e.observedPort);
+    } else {
+      logicalRows.set(key,{...e,assigned:id,reason,risks:count,memberIds:[e.id],ports:[e.observedPort]});
+      if (!target) {unassigned++;if(reason==="规则冲突")conflicts++;}
+    }
   }
+  for (const e of logicalRows.values()) {
+    const {assigned:id,reason}=e;
+    if (!scope || !(scope==="all" || scope===id || scope==="unassigned"&&!id || scope==="conflicts"&&reason==="规则冲突")) continue;
+    if (search && !(e.method+" "+e.host+e.normalizedPath+" "+e.ports?.join(" ")).toLowerCase().includes(search)) continue;
+    matches.push(e);
+  }
+  linkCollectors(systems,collectors,assigned.values());
   let rows = businessHealth(systems, resources, assigned, visits);
   if (health) {
     // Only a currently abnormal window can have a consecutive history to display.
@@ -131,22 +155,35 @@ export async function GET(req:Request) {
     lastHealth = snapshot;
     return respond(healthPage(snapshot, page, pageSize, filter, search));
   }
-  for (const row of rows) byId.get(row.id)!.state = row.state;
+  for (const row of rows) {
+    const system = byId.get(row.id)!;
+    system.state = row.state;
+    system.healthReasons = row.reasons;
+  }
   if (list) {
     const current = Math.min(page, Math.max(1, Math.ceil(systems.length / pageSize)));
     return respond({
       systems: systems.slice((current - 1) * pageSize, current * pageSize), page: current, total: systems.length,
-      count: endpoints.length, unassigned, conflicts, rows: [], resources: [], monitorHosts: [], apiGroups: [],
+      count: logicalRows.size, unassigned, conflicts, rows: [], resources: [], monitorHosts: [], apiGroups: [],
     } satisfies Inventory);
   }
   const current = Math.min(page,Math.max(1,Math.ceil(matches.length/pageSize)));
-  return Response.json({systems,resources,links,monitorHosts:allowedHosts(),apiGroups:[...apiGroups.values()],count:endpoints.length,unassigned,conflicts,total:matches.length,page:current,
-    rows:matches.slice((current-1)*pageSize,current*pageSize)} satisfies Inventory,{headers:{"Cache-Control":"no-store"}});
+  let suggestions:Inventory["suggestions"];
+  if (scope==="unassigned" && !search) {
+    const candidates=suggestPrefixes(endpoints,systems.flatMap(s=>s.rules));
+    const meta=buildPaginationMeta(candidates.length,Number(params.get("prefixPage")),5);
+    const start=(meta.page-1)*meta.pageSize;
+    suggestions={...meta,rows:candidates.slice(start,start+meta.pageSize)};
+  }
+  return Response.json({systems,resources,links,monitorHosts:allowedHosts(),apiGroups:[...apiGroups.values()],count:logicalRows.size,unassigned,conflicts,total:matches.length,page:current,
+    suggestions,rows:matches.slice((current-1)*pageSize,current*pageSize)} satisfies Inventory,{headers:{"Cache-Control":"no-store"}});
 }
 
 const id = z.string().min(1).max(64);
 const checkUrl = z.string().trim().min(1).max(2048);
 const input = z.discriminatedUnion("action",[
+  z.object({action:z.literal("claimPrefixes"),keys:z.array(z.string().regex(/^[a-f0-9]{64}$/)).min(1).max(5),
+    target:z.union([z.object({id}).strict(),z.object({name:z.string().trim().min(1).max(100)}).strict()])}).strict(),
   z.object({action:z.literal("testCheck"),checkUrl}).strict(),
   z.object({action:z.literal("enableCheck"),id,checkUrl}).strict(),
   z.object({action:z.literal("save"),id:id.optional(),name:z.string().trim().min(1).max(100),
@@ -155,7 +192,7 @@ const input = z.discriminatedUnion("action",[
     environment:z.enum(["生产","测试","开发","其他"]),importance:z.enum(["核心","重要","一般"]),
     rules:z.array(businessRule).max(50),resources:z.array(z.string().regex(/^(agent|ssh|monitor):[\w-]{1,64}$/)).max(500)}).strict(),
   z.object({action:z.literal("remove"),id}).strict(),
-  z.object({action:z.literal("assign"),endpointId:id,businessId:id.nullable()}).strict(),
+  z.object({action:z.literal("assign"),endpointId:id,memberIds:z.array(id).min(1).max(64).optional(),businessId:id.nullable()}).strict(),
 ]);
 
 async function testEntry(url:string) {
@@ -188,7 +225,27 @@ export async function POST(req:Request) {
       const check = await testEntry(data.checkUrl);
       return check instanceof Response ? check : Response.json(check.result);
     }
-    if (data.action==="save" || data.action==="enableCheck") {
+    if (data.action==="claimPrefixes") {
+      const target=data.target;
+      const saved=await prisma.$transaction(async tx=>{
+        const systems=await tx.businessSystem.findMany({select:{id:true,rules:true}});
+        const bySystem=new Map(systems.map(s=>[s.id,z.array(businessRule).parse(s.rules)]));
+        const existing=[...bySystem.values()].flat();
+        // Rebuild the preview inside the write transaction. The client never supplies rules.
+        const selected=suggestPrefixes(await businessEndpoints(tx),existing).filter(s=>data.keys.includes(s.key));
+        if (selected.length!==data.keys.length) return jsonError("待认领范围已变化，请刷新后重新选择。",409);
+        const rules=selected.map(s=>s.rule);
+        if ("name" in target) return tx.businessSystem.create({select:{id:true},
+          data:{name:target.name,owner:"",unit:"",environment:"生产",importance:"一般",rules}});
+        const current=bySystem.get(target.id);
+        if (!current) return jsonError("业务系统已变更，请刷新。",409);
+        const combined=[...current,...rules];
+        if (combined.length>50) return jsonError("该业务最多可设置 50 条匹配规则。");
+        return tx.businessSystem.update({where:{id:target.id},data:{rules:combined},select:{id:true}});
+      },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});
+      if (saved instanceof Response) return saved;
+      targetId=saved.id;
+    } else if (data.action==="save" || data.action==="enableCheck") {
       const entry = data.action==="save" && data.accessUrl ? parseEntry(data.accessUrl) : null;
       if (data.action==="save" && data.accessUrl && !entry) return jsonError("请填写不含账号、参数和片段的 HTTP(S) 地址。");
       const check = data.action==="enableCheck" || data.createCheck ? await testEntry(data.checkUrl ?? entry?.url ?? "") : null;
@@ -219,7 +276,12 @@ export async function POST(req:Request) {
       if (!saved) return jsonError("该检查已暂停，请刷新后重试。",409);
       targetId = saved.id;
     } else if (data.action==="assign") {
-      const changed = await prisma.apiEndpoint.updateMany({where:{id:data.endpointId,resourceKind:"api",asset:{inventoryExcluded:false}},data:{businessId:data.businessId}});
+      const ids=data.memberIds ?? [data.endpointId];
+      if (data.memberIds) {
+        const peers=await apiPeers(prisma,data.endpointId);
+        if (!ids.includes(data.endpointId) || ids.some(item=>!peers.includes(item))) return jsonError("接口映射已变化，请刷新",409);
+      }
+      const changed = await prisma.apiEndpoint.updateMany({where:{id:{in:ids},resourceKind:"api",asset:{inventoryExcluded:false}},data:{businessId:data.businessId}});
       if (!changed.count) return jsonError("接口不存在",404);
       targetId = data.endpointId;
     } else {
@@ -228,6 +290,7 @@ export async function POST(req:Request) {
     }
   } catch(e) {
     if (e instanceof Prisma.PrismaClientKnownRequestError) {
+      if (e.code==="P2034" && data.action==="claimPrefixes") return jsonError("业务归属正在变化，请刷新后重试。",409);
       if (e.code==="P2002") return jsonError(e.meta?.modelName==="ServiceMonitor"
         ? "该检查已存在，请刷新后关联现有检查。" : "业务系统名称已存在",409);
       if (["P2025","P2003","P2018"].includes(e.code)) return jsonError("系统或资源已变更，请刷新后重试",409);
@@ -236,6 +299,7 @@ export async function POST(req:Request) {
   }
   lastHealth = undefined;
   await writeAuditLog({actor:auth.username,action:"business."+data.action,targetType:data.action==="assign"?"apiEndpoint":"businessSystem",
-    targetId,detailJson:data.action==="assign"?{businessId:data.businessId}:data.action==="save"?{createCheck:!!data.createCheck}:{}});
+    targetId,detailJson:data.action==="assign"?{businessId:data.businessId}:data.action==="save"?{createCheck:!!data.createCheck}:
+      data.action==="claimPrefixes"?{prefixCount:data.keys.length,created:"name" in data.target}:{}});
   return Response.json({ok:true,id:targetId});
 }

@@ -1,3 +1,4 @@
+import { KEY_LABEL, keyReview, QUERY_RULE, queryAssessment, AUTH_REVIEW, PII_REVIEW, authClue, businessIdentifier, passiveReview, ambiguousNumber, credentialContext, distinctResponseCount, isMetadataField, RESPONSE_RULES, reviewHit, SHADOW_FLOW, type RiskReview } from "./risk-review";
 import { runtimeRules, matchThresholds } from "./runtime-rules";
 import type { BehaviorRuleCode } from "./behavior-rules";
 import { classify, responseKind } from "./endpoint-kind";
@@ -44,8 +45,6 @@ import {
 } from "./governance";
 import {
   LOOPBACK_CLEARTEXT_PASSWORD_TITLE_PREFIX,
-  isBenignAuthCredentialShadowFlow,
-  isBenignAuthJwtOnlyResponse,
   isBenignAuthJwtResponseSecretHit,
   isHttpsTerminatedLoopbackPlaintextPassword,
   isReviewedPrototypeMockPreviewHit,
@@ -337,7 +336,9 @@ function sanitizeEventEvidencePayload(
     .filter((s) => s.length > 0)
     .slice(0, 50);
 
+  const clue = event.authType === "none" ? authClue(event.maskedRequest.headerKeys,event.requestKeys,event.maskedRequest.queryKeys,bodyPreview?.shape) : undefined;
   const requestPayload: Record<string, unknown> = {
+    ...(clue && {authClue:clue}),
     queryKeys: Array.isArray(sanitizedRequest.queryKeys) ? sanitizedRequest.queryKeys : [],
     headerKeys: Array.isArray(sanitizedRequest.headerKeys) ? sanitizedRequest.headerKeys : [],
     maskedQuery:
@@ -530,6 +531,7 @@ function filterSignedManagementFindings(event: IngestEvent, findings: IngestFind
 }
 
 interface RuleHit {
+  review?: RiskReview;
   behavior?: Prisma.InputJsonObject;
   code: string;
   affectedRecords: number;
@@ -582,29 +584,24 @@ function isReviewedSuccessResponse(config: unknown, event: IngestEvent, hit: Rul
 }
 
 function countBulkResponseFindings(
-  event: Pick<IngestEvent, "responseDistinctPhoneCount" | "responseBytes" | "ephemeralRaw">,
-  responseFindings: IngestFinding[],
+  event: Pick<IngestEvent, "responseDistinctPhoneCount" | "responseValueHashes" | "responseBytes" | "ephemeralRaw" | "findings">,
+  fields: IngestFinding[],
 ): number {
-  let phoneOccurrences = 0;
-  let others = 0;
-  for (const finding of responseFindings) {
-    if (finding.dataType === "cn_phone") phoneOccurrences += finding.matchedCount;
-    else others += finding.matchedCount;
-  }
-  if (phoneOccurrences === 0) return others;
-  if (event.responseDistinctPhoneCount !== undefined) {
-    return others + Math.min(phoneOccurrences, event.responseDistinctPhoneCount);
-  }
-
-  // Older Agents may provide complete evidence instead of the count. Masked samples
-  // and clipped snapshots cannot establish how many different phones were present.
+  const removed = event.findings.filter(f => f.direction === "response_body" && isHighSensitivity(f.level) &&
+    !fields.some(field => field.jsonPath === f.jsonPath && field.dataType === f.dataType))
+    .reduce((n,f)=>n+f.matchedCount,0);
+  let phones = event.responseDistinctPhoneCount;
   const raw = event.ephemeralRaw;
   const body = raw?.responseBody || raw?.responseSnippet;
-  if (!body || raw?.truncated || (event.responseBytes > 0 && Buffer.byteLength(body) < event.responseBytes)) return others;
-  const inspected = inspectBodyText(body, "response_body", 0);
-  const inspectedOccurrences = inspected.findings.reduce((total, finding) =>
-    total + (finding.dataType === "cn_phone" ? finding.matchedCount : 0), 0);
-  return others + (inspectedOccurrences === phoneOccurrences ? inspected.distinctPhoneCount : 0);
+  if (phones === undefined && body && !raw?.truncated && Buffer.byteLength(body) >= event.responseBytes) {
+    const inspected = inspectBodyText(body, "response_body", 0);
+    phones = inspected.distinctPhoneCount;
+  }
+  const ignoredPhones = event.findings.filter(f => f.direction === "response_body" && f.dataType === "cn_phone" &&
+    !fields.some(field => field.jsonPath === f.jsonPath && field.dataType === f.dataType))
+    .reduce((n,f)=>n+f.matchedCount,0);
+  return distinctResponseCount(fields, {responseValueHashes:event.responseValueHashes,
+    responseDistinctPhoneCount:phones === undefined ? undefined : Math.max(0,phones-ignoredPhones)}, removed);
 }
 
 function evaluateSensitiveRules(
@@ -615,8 +612,16 @@ function evaluateSensitiveRules(
   enabled: ReadonlyMap<string, unknown>
 ): RuleHit[] {
   const hits: RuleHit[] = [];
-  const highFindings = findings.filter((f) => isHighSensitivity(f.level));
-  const responseHighFindings = responseFindings.filter((f) => isHighSensitivity(f.level));
+  const allHigh = responseFindings.filter(f=>isHighSensitivity(f.level));
+  const secrets = responseFindings.filter(f=>SECRET_DATA_TYPES.has(f.dataType));
+  const context = secrets.length ? credentialContext(event.method,endpoint.normalizedPath,event.statusCode,
+    [...new Set(secrets.map(f=>f.dataType))],secrets.map(f=>f.jsonPath),event.maskedResponseSnippet,
+    findings.some(f=>f.direction==="request_body" && f.dataType==="password")) : null;
+  const assessment = context ?? keyReview(secrets, endpoint.normalizedPath);
+  const disclosures = assessment?.confidence==="watch" ? allHigh.filter(f=>!secrets.includes(f)) : allHigh;
+  const clue = event.authType === "none" ? authClue(event.maskedRequest.headerKeys,event.requestKeys,event.maskedRequest.queryKeys,event.maskedRequest.bodyPreview?.shape) : undefined;
+  const credible = responseFindings.filter(f=>!ambiguousNumber(f.jsonPath,f.dataType));
+  const responseHighFindings = credible.filter(f=>disclosures.includes(f));
   const parsedAuthority = parseAssetAuthority(event.host);
   const canonicalHost = parsedAuthority
     ? parsedAuthority.port === 0
@@ -630,10 +635,7 @@ function evaluateSensitiveRules(
     responseSnippet: event.ephemeralRaw?.responseSnippet || event.maskedResponseSnippet,
     responseDataTypes: responseFindings.map((f) => f.dataType),
   });
-  const isBenignAuthJwtOnly = isBenignAuthJwtOnlyResponse(
-    endpoint.normalizedPath,
-    responseHighFindings.map((f) => f.dataType)
-  );
+  const isBenignAuthJwtOnly = !!context && allHigh.every(f=>f.dataType==="jwt");
 
   // 1. UNAUTH_SENSITIVE_PLAINTEXT
   if (
@@ -641,13 +643,17 @@ function evaluateSensitiveRules(
     !isReviewedPrototypeMock &&
     !isBenignAuthJwtOnly &&
     event.authType === "none" &&
-    responseHighFindings.length > 0
+    disclosures.length > 0
   ) {
-    const total = responseHighFindings.reduce((sum, f) => sum + f.matchedCount, 0);
+    const denied = [401,403].includes(event.statusCode) && responseHighFindings.some(f=>
+      f.jsonPath.startsWith("$.") && (f.dataType==="china_id_card" || f.dataType==="private_key"));
+    const total = disclosures.reduce((sum, f) => sum + f.matchedCount, 0);
     hits.push({
       code: "UNAUTH_SENSITIVE_PLAINTEXT",
       affectedRecords: Math.max(1, total),
-      matchedFindings: responseHighFindings,
+      matchedFindings: disclosures,
+      review: denied ? {confidence:"high", reason:"401/403 拒绝响应中仍命中身份证或私钥特征，请核查错误响应内容。"}
+        : passiveReview(AUTH_REVIEW,endpoint.normalizedPath,clue),
     });
   }
 
@@ -676,21 +682,19 @@ function evaluateSensitiveRules(
   }
 
   // 4. SECRET_KEY_RESPONSE_LEAK
-  const secretFindings = responseFindings.filter((f) => SECRET_DATA_TYPES.has(f.dataType));
-  if (
-    enabled.has("SECRET_KEY_RESPONSE_LEAK") && secretFindings.length > 0 &&
-    !isBenignAuthJwtResponseSecretHit(
-      endpoint.normalizedPath,
-      secretFindings.map((f) => f.dataType)
-    )
-  ) {
+
+  const normalIssuance = context && isBenignAuthJwtResponseSecretHit(
+    endpoint.normalizedPath, secrets.map(f => f.dataType)
+  );
+  if (enabled.has("SECRET_KEY_RESPONSE_LEAK") && secrets.length > 0 && !normalIssuance) {
     hits.push({
       code: "SECRET_KEY_RESPONSE_LEAK",
       affectedRecords: Math.max(
         1,
-        secretFindings.reduce((sum, f) => sum + f.matchedCount, 0)
+        secrets.reduce((sum, f) => sum + f.matchedCount, 0)
       ),
-      matchedFindings: secretFindings,
+      matchedFindings: secrets,
+      review: assessment,
     });
   }
 
@@ -699,29 +703,30 @@ function evaluateSensitiveRules(
     enabled.has("SHADOW_API_SENSITIVE_FLOW") &&
     !isReviewedPrototypeMock &&
     endpoint.isShadow &&
-    highFindings.length > 0 &&
-    !isBenignAuthCredentialShadowFlow(endpoint.normalizedPath, highFindings)
+    allHigh.length > 0 && !isBenignAuthJwtOnly
   ) {
     hits.push({
-      code: "SHADOW_API_SENSITIVE_FLOW",
+      code: SHADOW_FLOW,
       affectedRecords: Math.max(
         1,
-        highFindings.reduce((sum, f) => sum + f.matchedCount, 0)
+        allHigh.reduce((sum, f) => sum + f.matchedCount, 0)
       ),
-      matchedFindings: highFindings,
+      matchedFindings: allHigh,
     });
   }
 
   // 6. EXCESSIVE_PII_EXPOSURE
-  const distinctResponseTypes = new Set(responseFindings.map((f) => f.dataType));
+  const pii = credible.filter(f=>!SECRET_DATA_TYPES.has(f.dataType));
+  const distinctResponseTypes = new Set(pii.map(f=>f.dataType));
   if (enabled.has("EXCESSIVE_PII_EXPOSURE") && distinctResponseTypes.size >= 3) {
     hits.push({
       code: "EXCESSIVE_PII_EXPOSURE",
       affectedRecords: Math.max(
         distinctResponseTypes.size,
-        responseFindings.reduce((sum, f) => sum + f.matchedCount, 0)
+        pii.reduce((sum, f) => sum + f.matchedCount, 0)
       ),
-      matchedFindings: responseFindings,
+      matchedFindings: pii,
+      review: passiveReview(PII_REVIEW,endpoint.normalizedPath),
     });
   }
   return hits;
@@ -926,7 +931,7 @@ async function upsertGraphEdge(
   });
 }
 
-async function pruneFactEvidences(db: PrismaClientLike, factId: string, confirmedTraversal = false): Promise<void> {
+export async function pruneFactEvidences(db: PrismaClientLike, factId: string, confirmedTraversal = false): Promise<void> {
   const evidences = await db.factEvidence.findMany({
     where: { factId, excludedAt: null, ...(confirmedTraversal ? { attackImpact: { not: null } } : {}) },
     orderBy: { occurredAt: "desc" },
@@ -1071,6 +1076,9 @@ export class PrismaIngestStore implements IngestStore {
       }
 
       const preserveHigherExisting =
+        (existingFact.status==="confirmed" && !input.severityOverride &&
+          (SEVERITY_RANK[existingFact.severity] ?? 0) > (SEVERITY_RANK[incomingSeverity] ?? 0)) ||
+        (isObserveMode && ["confirmed","open","reopened"].includes(existingFact.status)) ||
         input.severityOverride !== undefined &&
         (SEVERITY_RANK[existingFact.severity] ?? 0) > (SEVERITY_RANK[incomingSeverity] ?? 0);
       const effectiveSeverity = preserveHigherExisting ? existingFact.severity : incomingSeverity;
@@ -1080,7 +1088,7 @@ export class PrismaIngestStore implements IngestStore {
         severity: effectiveSeverity,
         exposure: asset.exposure,
         environment: asset.environment,
-        authType: eventAuthType,
+        authType: isObserveMode ? undefined : eventAuthType,
         isShadow: endpoint.isShadow,
         inTheWild: rule.inTheWild,
         maxAffectedRecords: nextMaxAffectedRecords,
@@ -1113,7 +1121,7 @@ export class PrismaIngestStore implements IngestStore {
       severity: incomingSeverity,
       exposure: asset.exposure,
       environment: asset.environment,
-      authType: eventAuthType,
+      authType: isObserveMode ? undefined : eventAuthType,
       isShadow: endpoint.isShadow,
       inTheWild: rule.inTheWild,
       maxAffectedRecords: affectedRecords,
@@ -1142,6 +1150,8 @@ export class PrismaIngestStore implements IngestStore {
 }
 
 export interface IngestOptions {
+  businessRequests?: {index:number;id:string;packet?:boolean}[];
+  packetScope?:(host:string,path:string,port:number)=>boolean;
   liveTraffic?: boolean;
   unifiedSource?: string;
   captureScope?: CaptureScope;
@@ -1201,7 +1211,7 @@ export async function ingestEvents(
   })) as WhitelistRecord[];
   const nowMs = options.nowMs ?? Date.now();
 
-  for (const event of events) {
+  for (const [index,event] of events.entries()) {
     const occurredAt = new Date(event.occurredAt);
     const occurredAtMs = Number.isNaN(occurredAt.getTime()) ? Date.now() : occurredAt.getTime();
     const safeOccurredAt = Number.isNaN(occurredAt.getTime()) ? new Date(occurredAtMs) : occurredAt;
@@ -1236,7 +1246,11 @@ export async function ingestEvents(
     if (signedManagement) eventAuthType = "management_signature";
     else if (signedPreview) eventAuthType = "signed_link";
 
-    let findings = event.findings ?? [];
+    // Older Agents also matched Luhn-valid department and order IDs.
+    let findings = (event.findings ?? []).filter(f=> !(
+      (f.dataType==="bank_card" || f.dataType==="cn_phone") &&
+      (f.direction==="request_body" || f.direction==="response_body") && businessIdentifier(f.jsonPath)
+    ));
     const raw = event.ephemeralRaw;
     // Older agents can report digits from a trace ID. Require the original, complete header.
     if (raw?.requestHeaders && !raw.truncated && findings.some(f => f.direction === "header" && f.dataType === "cn_phone")) {
@@ -1260,7 +1274,11 @@ export async function ingestEvents(
     )) {
       findings = findings.filter((finding) => !isPasswordPolicyFinding(finding));
     }
-    const sanitizedFindings = sanitizeFindings(findings);
+    // A visible non-policy value on a monitored configuration route still warrants review.
+    const policyText = raw?.responseBody || raw?.responseSnippet || event.maskedResponseSnippet;
+    const unexpectedPolicy = policyText && /"password_policy"\s*:\s*"(?!basic"|strict"|standard"|\[REDACTED)[^"]+"/i.test(policyText);
+    const sanitizedFindings = sanitizeFindings(findings.filter(f => !isMetadataField(f) ||
+      (unexpectedPolicy && isPasswordPolicyFinding(f))));
     const sanitizedSignals = sanitizeSecuritySignals(event.securitySignals);
 
     // The asset write serializes the endpoint counter and cross-source match.
@@ -1317,7 +1335,7 @@ export async function ingestEvents(
         if (seen) return null;
       }
       const match = eligible
-        ? await findOverlap(db, agentId, existingEndpoint?.id, event, source, host, observedPort, method, normalizedPath, scope)
+        ? await findOverlap(db, agentId, existingEndpoint?.id, event, source, host, observedPort, method, normalizedPath, scope,asset.id)
         : null;
       if (match && source !== "network") {
         await db.apiVisit.update({where:{id:match.id},data:{observedBy:{push:source}}});
@@ -1511,19 +1529,11 @@ export async function ingestEvents(
       sanitizedSignals
     );
 
+    const eligibleHits: RuleHit[] = [];
     for (const hit of ruleHits) {
       const rule = ruleMap.get(hit.code);
       if (!rule || isReviewedSuccessResponse(rule.ruleConfigJson, event, hit)) {
         continue;
-      }
-
-      if (hit.code === "SHADOW_API_SENSITIVE_FLOW" && rule.severity === "high" && !rule.inTheWild &&
-          !parseLocalOverride(rule.localOverrideJson)?.severity &&
-          method === "GET" && event.statusCode >= 200 && event.statusCode < 300 &&
-          ["bearer", "basic", "api_key"].includes(eventAuthType) && sanitizedSignals.length === 0 &&
-          hit.affectedRecords < 5 && hit.matchedFindings.every(f =>
-            f.direction === "response_body" && f.level === "L3" && f.dataType === "cn_phone")) {
-        hit.severityOverride = "medium";
       }
 
       const exempted = await evaluateWhitelistExemption(
@@ -1571,6 +1581,61 @@ export async function ingestEvents(
         continue;
       }
 
+      eligibleHits.push(hit);
+    }
+
+    // Keep independent query, attack and custom rules. Group related response
+    // evidence only after applying per-rule exemptions and operator overrides.
+    const responses = eligibleHits.filter(h=>RESPONSE_RULES.includes(h.code)).sort((a,b)=>{
+      const ra=ruleMap.get(a.code)!, rb=ruleMap.get(b.code)!;
+      const rank = (code:string, severity:string, mode:string) =>
+        code===SHADOW_FLOW ? -1 : mode==="observe" ? 0 : SEVERITY_RANK[severity] ?? 0;
+      return rank(b.code,rb.severity,b.review?.confidence==="watch" ? "observe" : rb.mode)-rank(a.code,ra.severity,a.review?.confidence==="watch" ? "observe" : ra.mode) ||
+        RESPONSE_RULES.indexOf(a.code)-RESPONSE_RULES.indexOf(b.code);
+    });
+    let primary: string | undefined;
+    for (const hit of [...responses,...eligibleHits.filter(h=>!RESPONSE_RULES.includes(h.code))]) {
+      const rule = ruleMap.get(hit.code)!;
+      const override = parseLocalOverride(rule.localOverrideJson);
+      const automatic = !rule.inTheWild && !override?.severity && !override?.mode;
+      const query = automatic && hit.code===QUERY_RULE
+        ? queryAssessment(hit.matchedFindings.map(f=>f.dataType)) : undefined;
+      if (query) {
+        hit.severityOverride=query.severity;
+        hit.titleOverride=query.title+" ("+method+" "+normalizedPath+")";
+      }
+      const shadow = hit.code === SHADOW_FLOW;
+      const linked = responses.includes(hit) && automatic ? primary : undefined;
+      let review = hit.review ?? reviewHit(hit.code,hit.matchedFindings);
+      if (linked) {
+        review = {confidence:"watch",reason:"该请求已由更具体的响应风险覆盖，保留关联证据。",relatedRules:[linked]};
+      } else if (review && responses.includes(hit)) {
+        const related = responses.filter(h=>h!==hit).map(h=>h.code);
+        if (related.length) review.relatedRules = related;
+      }
+      if (shadow && automatic) {
+        hit.severityOverride = hit.matchedFindings.some(f=>f.dataType==="china_id_card") ? "medium" : "low";
+        hit.titleOverride = `待核实的影子接口数据流 (${method} ${normalizedPath})`;
+      }
+      const ambiguous = hit.code === "UNAUTH_SENSITIVE_PLAINTEXT" && hit.matchedFindings.every(f=>ambiguousNumber(f.jsonPath,f.dataType));
+      if (automatic && ambiguous) {
+        hit.severityOverride = "medium";
+        review = {confidence:"watch",reason:"未观察到常规凭据，仅匹配到无字段上下文的数字，需复核响应。"};
+      }
+      if (hit.code===AUTH_REVIEW || hit.code===PII_REVIEW) {
+        if (automatic) hit.severityOverride = hit.review?.confidence==="high" ? "high" : hit.matchedFindings.some(f=>f.level==="L4") ? "medium":"low";
+        const label=hit.review?.confidence==="high" ? "拒绝响应仍命中高敏字段" : hit.code===AUTH_REVIEW ? "敏感字段返回，鉴权待核实" : "多类个人信息返回，用途待核实";
+        hit.titleOverride = label+" ("+method+" "+normalizedPath+")";
+      } else if (automatic && hit.review?.keyEvidence) {
+        const kind = hit.review.keyEvidence;
+        hit.severityOverride = hit.review.confidence==="watch" ? "low" :
+          kind==="pem_parsed" ? rule.severity : kind==="secret_possible" ? "medium" : "high";
+        hit.titleOverride = KEY_LABEL[kind]+" ("+method+" "+normalizedPath+")";
+      } else if (automatic && hit.review) {
+        hit.severityOverride = "low";
+        hit.titleOverride = `凭证使用场景待核实 (${method} ${normalizedPath})`;
+      }
+      const observeOnly = (automatic && (query?.review.confidence==="watch" || shadow || ambiguous || hit.review?.confidence==="watch")) || !!linked;
       const persist = async (db: PrismaClientLike, scoped: boolean) => {
         const traversalImpact = scoped ? await recordTraversalObservation(db, event, {
           assetId: asset.id, agentId, service: `${asset.id}:${observedPort}`, method, path: normalizedPath,
@@ -1600,7 +1665,7 @@ export async function ingestEvents(
             name: rule.name,
             severity: rule.severity,
             inTheWild: rule.inTheWild,
-            mode: rule.mode,
+            mode: observeOnly ? "observe" : rule.mode,
           },
           method,
           eventAuthType,
@@ -1615,6 +1680,9 @@ export async function ingestEvents(
         }
 
         const fact = upserted.fact;
+        if (!primary && responses.includes(hit) && ["open","confirmed","reopened"].includes(fact.status)) {
+          primary = hit.code;
+        }
         result.factsTriggered += 1;
         if (upserted.created) {
           result.factsCreated += 1;
@@ -1637,6 +1705,13 @@ export async function ingestEvents(
           ])
         );
 
+        const artifactSha256 = hit.code==="SECRET_KEY_RESPONSE_LEAK"
+          ? hit.matchedFindings.find(f=>f.dataType==="private_key" && f.jsonPath==="$raw" && f.artifactSha256)?.artifactSha256
+          : undefined;
+        const requestPacket=event.hasPacket && options.packetScope?.(host,normalizedPath,observedPort);
+        const requestBusiness = options.businessRequests && options.businessRequests.length < 100 &&
+          (event.hasBusiness || requestPacket) && options.unifiedSource==="network" && !hit.behavior && !scoped &&
+          !observeOnly && rule.mode!=="observe" && ["open","confirmed","reopened"].includes(fact.status);
         const createdEvidence = await db.factEvidence.create({
           data: {
             factId: fact.id,
@@ -1649,13 +1724,17 @@ export async function ingestEvents(
             matchedDataTypes,
             matchedPaths,
             matchedCount: scoped ? 1 : hit.affectedRecords,
-            maskedRequestJson: hit.behavior ? { behavior: hit.behavior } : traversalImpact ? { attackOutcome: traversalImpact.reason } : hit.code === CLEARTEXT_PASSWORD_RULE.code && plaintextHttp
-              ? { ...evidencePayload.maskedRequestJson, plaintextHttp }
-              : evidencePayload.maskedRequestJson,
+            maskedRequestJson: hit.behavior ? { behavior: hit.behavior } : traversalImpact ? { attackOutcome: traversalImpact.reason } : {
+              ...evidencePayload.maskedRequestJson,
+              ...(artifactSha256 && {artifactSha256}),
+              ...(hit.code === CLEARTEXT_PASSWORD_RULE.code && plaintextHttp ? { plaintextHttp } : review && { riskReview: review }),
+              ...(requestBusiness && { businessPendingUntil: Date.now() + 60000, ...(requestPacket && {packetPending:true}) }),
+            },
             maskedResponseSnippet: scoped || hit.behavior ? null : evidencePayload.maskedResponseSnippet,
             ...(traversalImpact ? { attackImpact: traversalImpact.reason } : {}),
           },
         });
+        if (requestBusiness) options.businessRequests?.push({index,id:createdEvidence.id,...(requestPacket&&{packet:true})});
         if (traversalImpact) {
           await db.attackObservation.update({where:{id:traversalImpact.id},data:{evidenceId:createdEvidence.id}});
         } else if (["CMD_INJECTION_OR_SSRF","SQLI_ATTACK_DETECTED","XSS_ATTACK_DETECTED"].includes(hit.code)

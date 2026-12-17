@@ -64,7 +64,7 @@ export const GLOSSARY: Record<GlossaryKey, GlossaryEntry> = {
     key: "priority_score",
     title: "综合优先级分",
     summary:
-      "结合规则严重度、敏感数据级别、公网暴露面、是否无鉴权、在野利用情报及命中频次计算出的 0~100 风险分。",
+      "结合规则严重度、敏感数据级别、公网暴露面、是否观测到常规凭据、在野利用情报及命中频次计算出的 0~100 风险分。",
     why: "帮助安全与研发团队一眼识别最紧迫的 P0 隐患，避免把精力浪费在低风险噪音上。",
   },
   reopened: {
@@ -76,10 +76,10 @@ export const GLOSSARY: Record<GlossaryKey, GlossaryEntry> = {
   },
   auth_none: {
     key: "auth_none",
-    title: "无鉴权",
+    title: "未识别常规凭据",
     summary:
-      "请求中未携带 Bearer Token、API Key、Cookie 或 Basic 等身份凭证即可直接访问并返回有效数据。",
-    why: "若同时暴露在公网或返回敏感字段，任何人均可直接抓取数据，属于最高危暴露面。",
+      "采集点未识别常规认证凭据。网关可能已校验身份，也可能使用自定义请求头、签名或请求体令牌。",
+    why: "需要结合网关记录和业务授权策略，才能判断是否允许匿名访问。",
   },
   actor_hash: {
     key: "actor_hash",

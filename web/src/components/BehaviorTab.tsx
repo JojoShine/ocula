@@ -11,6 +11,7 @@ import { BEHAVIOR_RULES } from "@/lib/behavior-rules";
 type Endpoint = { id: string; host: string; method: string; normalizedPath: string; observedPort: number; requests: number; anomalies: number; total: number };
 type Rank = { name: string; count: number; location?: string };
 type Detail = {
+  nodes?:{name:string;port:number;mappedPort?:number;requests:number;bytes:number;errors:number;anomalies:number}[];
   requests: number; actorCount: number; bytes: number; sensitive: number; distinct: number; incomplete: boolean;
   mature: boolean; current: number; ref: { median: number; days: number; samples: number } | null;
   trend: { time: number; requests: number; median: number | null; abnormal: boolean }[];
@@ -96,6 +97,13 @@ export function BehaviorDetail({ endpointId, endpoint, range, onSelectFact, samp
         <div className={muted + " break-all font-mono"}>{address(endpoint)}</div>
       </header>
     )}
+    {!!d.nodes?.length && <details className="rounded-lg border border-slate-200 p-3 dark:border-slate-800" open={d.nodes.length>1}>
+      <summary className="cursor-pointer font-medium">节点对比 · 当前时间范围</summary>
+      {d.nodes.map((n,i)=><div key={i} className={"mt-3 flex flex-wrap gap-x-4 gap-y-1 "+muted}>
+        <strong>{n.name} · {n.port || (n.mappedPort ? "映射至 "+n.mappedPort : "端口未上报")}</strong>
+        <span>{n.requests} 次请求</span><span>{n.bytes.toLocaleString()} 字节</span><span>5xx {n.errors} 次</span><span>异常 {n.anomalies} 项</span>
+      </div>)}
+    </details>}
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="font-semibold">访问趋势</h3>{!range && <Range days={days} change={setLocal} />}
       <span className={muted}>{!d.mature ? "观察期 · 未满 7 天" : !d.ref ? "同期样本不足 3 天" : "已建立同期基线"}</span>

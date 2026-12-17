@@ -8,7 +8,7 @@ type Task = {
   openedAt:string; endedAt:string|null; title:string; severity:string; uncertain:boolean;
 };
 export type Brief = {
-  tasks:Task[]; total:number; unlinked:number; newApis:number; attacks:number; blocked:number; impacts:number;
+  confirmed?:number; tasks:Task[]; total:number; unlinked:number; newApis:number; attacks:number; blocked:number; impacts:number;
 };
 const levels:Record<string,string>={critical:"严重",high:"高危",medium:"中危",low:"低危"};
 const muted="text-xs text-slate-500 dark:text-slate-400";
@@ -21,7 +21,7 @@ function elapsed(task:Task) {
   return minutes<1440 ? Math.floor(minutes/60)+" 小时" : Math.floor(minutes/1440)+" 天";
 }
 
-export function WorkbenchTasks({data,open,go}:{data:Brief;open:(id:string)=>void;go:(tab:NavTabId)=>void}) {
+export function WorkbenchTasks({data,open,go}:{data:Brief;open:(id:string)=>void;go:(tab:NavTabId, priority?:boolean)=>void}) {
   const live=data.tasks.some(task=>!task.endedAt);
   return <section aria-label="优先处理" className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
     <div className="flex items-center justify-between gap-3 px-4 py-3.5 sm:px-5">
@@ -29,6 +29,10 @@ export function WorkbenchTasks({data,open,go}:{data:Brief;open:(id:string)=>void
         <h2 className="flex items-center gap-2 font-medium"><CheckCircle2 size={17} className="text-teal-600 dark:text-teal-400"/>暂无未结业务事件</h2>}
       <button className={link} onClick={()=>go("incidents")}>全部事件<ArrowRight size={14}/></button>
     </div>
+    {data.confirmed!==undefined && <div className="flex flex-wrap gap-x-6 gap-y-2 border-t border-slate-100 px-4 py-3 text-sm dark:border-slate-800 sm:px-5">
+      <button className={link} onClick={()=>go("facts",true)}>已确认漏洞 · 待修复 {data.confirmed} 条<ChevronRight size={14}/></button>
+      <button className={link} onClick={()=>go("attack-events",true)}>已证实影响的攻击 · 近 24 小时 {data.impacts} 条<ChevronRight size={14}/></button>
+    </div>}
     {data.tasks.map(task=>{
       const tone=task.endedAt ? muted : task.severity==="critical" ? "text-rose-700 dark:text-rose-300"
         : task.severity==="high" ? "text-amber-700 dark:text-amber-300" : "text-slate-600 dark:text-slate-300";

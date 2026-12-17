@@ -16,6 +16,8 @@ web/coverage
 # Local development, docs & lab fixtures
 lab
 docs/*
+!docs/Getting-Started.md
+!docs/Quick-Start.md
 !docs/User-Guide.md
 !docs/Business-Setup.md
 !docs/Migration-Deployment.md

@@ -444,6 +444,7 @@ describe("governance: rule observe mode, baseline overrides & whitelist TTL/drif
 
     // Switch rule to enforce mode -> next hit auto-promotes observing fact to open
     unauthRule!.mode = "enforce";
+    unauthRule!.localOverrideJson = {mode:"enforce"};
     await ingestEvents(
       [makeEvent({ occurredAt: "2026-12-06T10:10:00.000Z" })],
       { db, windowStore }
@@ -485,7 +486,9 @@ describe("governance: rule observe mode, baseline overrides & whitelist TTL/drif
     )!;
     const fact = store.riskFacts.find((f) => f.ruleId === unauthRule.id);
     expect(fact).toBeDefined();
-    expect(fact!.status).toBe("open");
+    // Expiry restores detection, but a passive phone match alone needs review.
+    expect(fact!.status).toBe("observing");
+    expect(fact!.occurrenceCount).toBe(1);
   });
 
   it("triggers drift circuit-breaker on L3 -> L4 sensitivity escalation (cn_phone baseline encountering china_id_card)", async () => {

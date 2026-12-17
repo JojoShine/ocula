@@ -1,0 +1,241 @@
+// Local-only EVE receiver. No packet data, query strings or client IDs cross the relay.
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"strings"
+	"sync/atomic"
+	"time"
+)
+
+type config struct {
+	Server  string
+	Address string
+	Port    int
+	Host    string
+	Paths   []string
+}
+type event struct {
+	Kind       string `json:"event_type"`
+	Timestamp  string `json:"timestamp"`
+	Flow       uint64 `json:"flow_id"`
+	Src        string `json:"src_ip"`
+	Dst        string `json:"dest_ip"`
+	SourcePort int    `json:"src_port"`
+	TargetPort int    `json:"dest_port"`
+	Alert      struct {
+		SID      int `json:"signature_id"`
+		Severity int `json:"severity"`
+	} `json:"alert"`
+	HTTP struct {
+		Host   string `json:"hostname"`
+		Method string `json:"http_method"`
+		URL    string `json:"url"`
+		Status int    `json:"status"`
+	} `json:"http"`
+	Stats struct {
+		Capture struct {
+			Packets uint64 `json:"kernel_packets"`
+			Drops   uint64 `json:"kernel_drops"`
+		} `json:"capture"`
+		Decoder struct {
+			Packets uint64 `json:"pkts"`
+		} `json:"decoder"`
+		App struct {
+			Tx struct {
+				HTTP uint64 `json:"http"`
+			} `json:"tx"`
+		} `json:"app_layer"`
+	} `json:"stats"`
+}
+type summary struct {
+	Kind      string `json:"event_type"`
+	Timestamp string `json:"timestamp"`
+	Ref       string `json:"flow_id"`
+	Port      int    `json:"dest_port"`
+	Alert     struct {
+		SID      int `json:"signature_id"`
+		Severity int `json:"severity"`
+	} `json:"alert"`
+	HTTP struct {
+		Host   string `json:"hostname"`
+		Method string `json:"http_method,omitempty"`
+		Status int    `json:"status,omitempty"`
+	} `json:"http"`
+}
+
+func project(e event, c config) (summary, bool) {
+	var out summary
+	if e.Kind != "alert" || e.Alert.SID <= 0 || e.Alert.Severity < 1 || e.Alert.Severity > 4 ||
+		!(e.Src == c.Address && e.SourcePort == c.Port || e.Dst == c.Address && e.TargetPort == c.Port) {
+		return out, false
+	}
+	host := e.HTTP.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	u, err := url.ParseRequestURI(e.HTTP.URL)
+	if err != nil || u.IsAbs() || !strings.EqualFold(host, c.Host) || strings.ContainsAny(u.Path, "\\%;") || path.Clean(u.Path) != strings.TrimSuffix(u.Path, "/") {
+		return out, false
+	}
+	matched := false
+	for _, p := range c.Paths {
+		if len(p) > 1 && p[0] == '/' && (u.Path == p || strings.HasPrefix(u.Path, p+"/")) {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return out, false
+	}
+	at, err := time.Parse("2006-01-02T15:04:05.999999-0700", e.Timestamp)
+	if err != nil {
+		return out, false
+	}
+	out.Kind = "alert"
+	out.Timestamp = at.UTC().Format(time.RFC3339Nano)
+	out.Port = c.Port
+	out.Ref = fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s/%d/%s", c.Address, e.Flow, e.Timestamp))))
+	out.Alert = e.Alert
+	out.HTTP.Host = c.Host
+	switch e.HTTP.Method {
+	case "GET", "HEAD", "POST", "PATCH", "PUT", "DELETE", "OPTIONS":
+		out.HTTP.Method = e.HTTP.Method
+	}
+	if e.HTTP.Status >= 100 && e.HTTP.Status <= 599 {
+		out.HTTP.Status = e.HTTP.Status
+	}
+	return out, true
+}
+
+func file(name string) []byte {
+	b, err := os.ReadFile(name)
+	if err != nil {
+		log.Fatal("missing ", name)
+	}
+	return b
+}
+func main() {
+	var c config
+	if json.Unmarshal(file("config.json"), &c) != nil || net.ParseIP(c.Address) == nil || net.ParseIP(c.Server) == nil || c.Port < 1 || c.Port > 65535 || c.Host == "" || len(c.Paths) == 0 {
+		log.Fatal("invalid settings")
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(file("web.crt")) {
+		log.Fatal("invalid certificate")
+	}
+	key := strings.TrimSpace(string(file("feed")))
+	if !strings.HasPrefix(key, "ocula_feed_") || len(key) != 75 {
+		log.Fatal("invalid key")
+	}
+	client := http.Client{Timeout: 6 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	endpoint := "https://" + c.Server + "/api/v1/external-alerts?provider=suricata"
+	post := func(batch []summary) bool {
+		b, err := json.Marshal(batch)
+		if err != nil {
+			return false
+		}
+		req, err := http.NewRequest("POST", endpoint, bytes.NewReader(b))
+		if err != nil {
+			return false
+		}
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			return false
+		}
+		defer resp.Body.Close()
+		if len(batch) == 0 {
+			return resp.StatusCode == 400
+		}
+		var ack struct{ Added, Duplicates int }
+		return resp.StatusCode == 200 && json.NewDecoder(resp.Body).Decode(&ack) == nil && ack.Added+ack.Duplicates == len(batch)
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--check" {
+		// An empty batch authenticates but cannot create an alert.
+		if !post([]summary{}) {
+			log.Fatal("feed check failed")
+		}
+		log.Print("TLS and feed access verified")
+		return
+	}
+	const socket = "../root/run/eve.sock"
+	if err := os.Remove(socket); err != nil && !os.IsNotExist(err) {
+		log.Fatal("stale socket")
+	}
+	conn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: socket, Net: "unixgram"})
+	if err != nil {
+		log.Fatal("socket unavailable")
+	}
+	if os.Chmod(socket, 0620) != nil {
+		log.Fatal("socket permissions")
+	}
+	var dropped, sent, failed atomic.Uint64
+	queue := make(chan summary, 512)
+	go func() {
+		for range time.Tick(3 * time.Second) {
+			n := min(len(queue), 100)
+			if n == 0 {
+				continue
+			}
+			batch := make([]summary, n)
+			for i := range batch {
+				batch[i] = <-queue
+			}
+			ok := false
+			for i := 0; i < 3; i++ {
+				if post(batch) {
+					sent.Add(uint64(n))
+					ok = true
+					break
+				}
+				failed.Add(1)
+				time.Sleep(time.Duration(i+1) * time.Second)
+			}
+			if !ok {
+				dropped.Add(uint64(n))
+			}
+		}
+	}()
+	var excluded, invalid uint64
+	buf := make([]byte, 256<<10)
+	for {
+		n, _, err := conn.ReadFromUnix(buf)
+		if err != nil {
+			log.Fatal("socket read failed")
+		}
+		var e event
+		if json.Unmarshal(buf[:n], &e) != nil {
+			invalid++
+			continue
+		}
+		switch e.Kind {
+		case "stats":
+			s := e.Stats
+			log.Printf("packets=%d kernel=%d kernelDrops=%d http=%d excluded=%d invalid=%d queued=%d sent=%d failures=%d lost=%d", s.Decoder.Packets, s.Capture.Packets, s.Capture.Drops, s.App.Tx.HTTP, excluded, invalid, len(queue), sent.Load(), failed.Load(), dropped.Load())
+		case "alert":
+			item, ok := project(e, c)
+			if !ok {
+				excluded++
+				continue
+			}
+			select {
+			case queue <- item:
+			default:
+				dropped.Add(1)
+			}
+		}
+	}
+}

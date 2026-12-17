@@ -1,3 +1,4 @@
+import { apiTotals } from "@/lib/api-routing";
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/api-auth";
@@ -55,12 +56,10 @@ export async function GET(req: Request) {
   const [
     assetsTotal,
     shadowAssets,
-    endpointsTotal,
-    shadowEndpoints,
+    {total:endpointsTotal,shadow:shadowEndpoints},
     openFactsTotal,
     criticalHighFacts,
     reopenedFacts,
-    sensitiveFieldsTotal,
     onlineAgents,
     priorityFacts,
     allSensitiveFields,
@@ -76,8 +75,7 @@ export async function GET(req: Request) {
   ] = await Promise.all([
     prisma.asset.count({ where: { inventoryExcluded: false } }),
     shadowCount(),
-    prisma.apiEndpoint.count({ where: { resourceKind: "api", asset: { inventoryExcluded: false } } }),
-    prisma.apiEndpoint.count({ where: { resourceKind: "api", asset: { inventoryExcluded: false }, isShadow: true } }),
+    apiTotals(prisma),
     factCount(),
     prisma.riskFact.count({
       where: {
@@ -91,7 +89,6 @@ export async function GET(req: Request) {
         status: "reopened",
       },
     }),
-    prisma.sensitiveField.count(),
     prisma.agentNode.count({
       where: {
         status: "active",
@@ -134,14 +131,11 @@ export async function GET(req: Request) {
         },
       },
     }),
-    prisma.sensitiveField.findMany({
-      select: {
-        dataType: true,
-        level: true,
-        endpointId: true,
-        hitCount: true,
-      },
-    }),
+    prisma.$queryRaw<{assetId:string;endpointId:string;dataType:string;level:string;hitCount:number}[]>`
+      SELECT e."assetId",coalesce(i."logicalId",e.id) AS "endpointId",s."dataType",max(s.level) AS level,
+        sum(s."hitCount")::float8 AS "hitCount"
+      FROM "SensitiveField" s JOIN "ApiEndpoint" e ON e.id=s."endpointId" LEFT JOIN "ApiIdentity" i ON i.id=e.id
+      GROUP BY 1,2,3,s.direction,s."jsonPath"`,
     prisma.riskFact.findMany({
       where: {
         ...ELIGIBLE_FACT_WHERE,
@@ -167,11 +161,11 @@ export async function GET(req: Request) {
       where: ELIGIBLE_FACT_WHERE,
       _count: { _all: true },
     }),
-    prisma.apiEndpoint.groupBy({
-      by: ["authType"],
-      where: { resourceKind: "api", asset: { inventoryExcluded: false } },
-      _count: { _all: true },
-    }),
+    prisma.$queryRaw<{assetId:string;authType:string;shadow:boolean}[]>`
+      SELECT i."assetId",CASE WHEN count(DISTINCT e."authType")>1 THEN 'mixed' ELSE min(e."authType") END AS "authType",
+        bool_or(e."isShadow") shadow
+      FROM "ApiIdentity" i JOIN "Asset" a ON a.id=i."assetId" JOIN "ApiEndpoint" e ON e.id=i.id
+      WHERE NOT a."inventoryExcluded" GROUP BY 1,i."logicalId"`,
     prisma.asset.findMany({
       where: { inventoryExcluded: false },
       select: {
@@ -180,15 +174,6 @@ export async function GET(req: Request) {
         serviceName: true,
         status: true,
         exposure: true,
-        endpoints: {
-          where: { resourceKind: "api" },
-          select: {
-            isShadow: true,
-            _count: {
-              select: { sensitiveFields: true },
-            },
-          },
-        },
         riskFacts: {
           where: ACTIONABLE_FACT_WHERE,
           select: {
@@ -357,11 +342,21 @@ export async function GET(req: Request) {
   };
 
   // Aggregate authBreakdown by ApiEndpoint.authType
-  const authBreakdown = authGroups
-    .map((row) => ({
-      authType: row.authType || "unknown",
-      count: row._count._all,
-    }))
+  const sensitiveFieldsTotal=allSensitiveFields.length;
+  const byAsset=new Map<string,{total:number;shadow:number;fields:number}>();
+  const authCounts=new Map<string,number>();
+  for(const row of authGroups) {
+    const counts=byAsset.get(row.assetId) ?? {total:0,shadow:0,fields:0};
+    counts.total++;
+    if(row.shadow) counts.shadow++;
+    byAsset.set(row.assetId,counts);
+    authCounts.set(row.authType,(authCounts.get(row.authType)??0)+1);
+  }
+  for(const row of allSensitiveFields) {
+    const counts=byAsset.get(row.assetId);
+    if(counts) counts.fields++;
+  }
+  const authBreakdown = Array.from(authCounts,([authType,count])=>({authType,count}))
     .sort((a, b) => {
       if (b.count !== a.count) return b.count - a.count;
       if (a.authType === "none") return -1;
@@ -372,14 +367,10 @@ export async function GET(req: Request) {
   // Aggregate topRiskyAssets (Top 5 sorted by critical/high facts & max priority)
   const topRiskyAssets = assetsWithStats
     .map((asset) => {
-      const endpointCount = asset.endpoints.length;
-      let shadowEndpointCount = 0;
-      let sensitiveFieldCount = 0;
-      for (const ep of asset.endpoints) {
-        if (ep.isShadow) shadowEndpointCount += 1;
-        sensitiveFieldCount += ep._count.sensitiveFields;
-      }
-
+      const counts=byAsset.get(asset.id);
+      const endpointCount=counts?.total??0;
+      const shadowEndpointCount=counts?.shadow??0;
+      const sensitiveFieldCount=counts?.fields??0;
       const openFactsCount = asset.riskFacts.length;
       let criticalHighCount = 0;
       let maxPriority = 0;

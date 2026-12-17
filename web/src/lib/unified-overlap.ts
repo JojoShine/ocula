@@ -1,3 +1,4 @@
+import { routeMap } from "./api-routing";
 import { isIP } from "node:net";
 import type { AgentNode, ApiEndpoint, Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -37,7 +38,7 @@ export type Observation = Prisma.ApiVisitGetPayload<{select:typeof select}>;
 // must remain a separate visit, even when its timestamp has second precision.
 export async function findOverlap(tx: Prisma.TransactionClient, agentId: string, endpointId: string | undefined,
   event: IngestEvent, source: string, host: string, port: number, method: string, normalizedPath: string,
-  scope?: CaptureScope): Promise<Observation | null> {
+  scope?: CaptureScope,assetId?:string): Promise<Observation | null> {
   const second = Math.floor(Date.parse(event.occurredAt)/1000)*1000;
   const network = source === "network";
   const where: Prisma.ApiVisitWhereInput = {
@@ -57,6 +58,24 @@ export async function findOverlap(tx: Prisma.TransactionClient, agentId: string,
         ...(!network && {observedBy:{has:"network"}}),
       },orderBy,select});
       if (partial) return partial;
+    }
+  }
+
+  // Only pair complementary sources on one mapped agent. Two real requests on
+  // different replicas may have identical timestamps, paths and response sizes.
+  if (assetId && event.responseBytes>0 && event.sourceIp && scope?.hosts.includes(host)) {
+    const map=await routeMap(tx,assetId);
+    if (map?.nodes.some(n=>n.agentId===agentId && n.port===scope.port)) {
+      const ports=new Set([scope.port,...map.entries.map(p=>Number(p.split(":")[1]))]);
+      if (map.includeUnknown) ports.add(0);
+      if (ports.delete(port)) {
+        const pairs=await tx.apiVisit.findMany({where:{
+          ...where,ip:event.sourceIp,
+          ...(network ? {alerts:{equals:[]}} : {observedBy:{has:"network"}}),
+          endpoint:{assetId,method,normalizedPath,resourceKind:"api",observedPort:{in:[...ports]}},
+        },take:2,select});
+        if (pairs.length===1) return pairs[0];
+      }
     }
   }
 

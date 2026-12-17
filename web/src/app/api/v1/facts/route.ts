@@ -1,3 +1,5 @@
+import { factPortGroups } from "@/lib/fact-groups";
+import { factReview } from "@/lib/risk-review";
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
@@ -24,6 +26,7 @@ export async function GET(req: Request) {
   });
 
   const where = buildFactListWhere({
+    kind: searchParams.get("kind") ?? undefined,
     status,
     severity,
     source,
@@ -33,6 +36,13 @@ export async function GET(req: Request) {
     ruleCode,
     search,
   });
+
+  const groupPorts = searchParams.get("groupBy")==="interface" && !factId && !endpointId &&
+    (!source || source==="passive_traffic");
+  const groups = groupPorts ? await factPortGroups(prisma,!!search) : undefined;
+  if (groups?.size) {
+    where.id = {notIn:[...groups].flatMap(([leader,members])=>members.filter(m=>m.id!==leader).map(m=>m.id))};
+  }
 
   const factInclude = {
     asset: {
@@ -83,6 +93,7 @@ export async function GET(req: Request) {
         matchedDataTypes: true,
         matchedPaths: true,
         matchedCount: true,
+        maskedRequestJson: true,
         maskedResponseSnippet: true,
       },
     },
@@ -92,7 +103,7 @@ export async function GET(req: Request) {
     prisma.riskFact.count({ where }),
     prisma.riskFact.findMany({
       where,
-      orderBy: [{ priorityScore: "desc" }, { lastSeenAt: "desc" }],
+      orderBy: [{ priorityScore: "desc" }, { lastSeenAt: "desc" }, {id:"asc"}],
       skip,
       take,
       include: factInclude,
@@ -104,18 +115,21 @@ export async function GET(req: Request) {
     total > 0 && page > pagination.totalPages
       ? await prisma.riskFact.findMany({
           where,
-          orderBy: [{ priorityScore: "desc" }, { lastSeenAt: "desc" }],
+          orderBy: [{ priorityScore: "desc" }, { lastSeenAt: "desc" }, {id:"asc"}],
           skip: (pagination.page - 1) * pagination.pageSize,
           take: pagination.pageSize,
           include: factInclude,
         })
       : initialFacts;
 
-  const items = facts.map(({ evidences, ...fact }) => ({
-    ...fact,
-    source: fact.source,
-    latestEvidence: evidences[0] ?? null,
-  }));
+  const items = facts.map(({ evidences, ...fact }) => {
+    const latest = evidences[0];
+    const review = factReview(fact, latest);
+    if (!latest) return { ...fact, review, latestEvidence: null };
+    const { maskedRequestJson: _request, ...latestEvidence } = latest;
+    const ports=groups?.get(fact.id);
+    return { ...fact, review, latestEvidence, ...(ports && {ports}) };
+  });
 
   return NextResponse.json({
     facts: items,

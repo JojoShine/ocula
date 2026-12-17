@@ -17,6 +17,8 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
+import { ApiRouting, MemberDetails } from "./ApiRouting";
+import type { ApiMemberInfo } from "@/lib/api-routing";
 import { MethodBadge } from "@/components/ui/MethodBadge";
 import { Checkbox, Input } from "@/components/ui/Input";
 import { Pagination } from "@/components/ui/Pagination";
@@ -115,6 +117,7 @@ export function AssetsTab({
   const [pageSize, setPageSize] = useState(20);
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
+  const [mismatch,setMismatch]=useState(false);
   const [endpointPage, setEndpointPage] = useState(1);
   const [endpointPageSize, setEndpointPageSize] = useState(10);
 
@@ -193,6 +196,7 @@ export function AssetsTab({
 
   useEffect(() => {
     setEndpointPage(1);
+    setMismatch(false);
     setResourceKind("api");
     setSensitiveOnly(false);
   }, [selectedId]);
@@ -290,7 +294,7 @@ export function AssetsTab({
     try {
       await apiFetch(`/api/v1/endpoints/${epId}`, {
         method: "PATCH",
-        body: JSON.stringify({ isShadow: !currentShadow }),
+        body: JSON.stringify({ isShadow: !currentShadow,logical:true }),
       });
       await loadAssets();
       setFeedback({
@@ -309,12 +313,13 @@ export function AssetsTab({
 
   type ResourcePage = {
     pagination: PaginationMeta;
-    rows: Pick<AssetEndpointDTO, "id" | "method" | "normalizedPath" | "observedPort" | "authType" |
-      "isShadow" | "hitCount" | "lastSeenAt" | "sensitiveFields" | "activeRiskFactsCount">[];
+    differences?:number;
+    rows: ({members?:ApiMemberInfo[];entries?:string[]} & Pick<AssetEndpointDTO, "id" | "method" | "normalizedPath" | "observedPort" | "authType" |
+      "isShadow" | "hitCount" | "lastSeenAt" | "sensitiveFields" | "activeRiskFactsCount">)[];
   };
   const [resources, setResources] = useState<{ key: string; data?: ResourcePage; error?: string }>();
   const resourceQuery = new URLSearchParams({
-    sensitive: sensitiveOnly ? "1" : "0", view: "resources", assetId: selectedAsset?.id ?? "", kind: resourceKind, shadow: endpointShadowOnly ? "1" : "0",
+    mismatch:mismatch?"1":"0",sensitive: sensitiveOnly ? "1" : "0", view: "resources", assetId: selectedAsset?.id ?? "", kind: resourceKind, shadow: endpointShadowOnly ? "1" : "0",
     page: String(endpointPage), pageSize: String(endpointPageSize),
   }).toString();
   useEffect(() => {
@@ -782,6 +787,8 @@ export function AssetsTab({
               </div>
             </div>
 
+            <ApiRouting key={selectedAsset.id} id={selectedAsset.id} host={selectedAsset.host}
+              onSave={()=>{setEndpointPage(1);setMismatch(false);setFeedback({type:"success",text:"已更新 API 映射"});void loadAssets();}}/>
             {/* Endpoints List under Asset */}
             <div className="shrink-0 rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
@@ -800,6 +807,10 @@ export function AssetsTab({
                     const count = selectedAsset.resourceCounts?.[value] ?? 0;
                     return { value, label: resourceLabels[value] + " (" + count + ")" };
                   })}/>
+                {resourceKind==="api" && (resourcePage?.data?.differences!==undefined || mismatch) && <label className="flex items-center gap-2 text-xs">
+                  <Checkbox checked={mismatch} onChange={e=>{setMismatch(e.target.checked);setEndpointPage(1);}}/>
+                  鉴权识别差异 ({resourcePage?.data?.differences??"…"})
+                </label>}
                 {resourceKind === "api" && <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
                   <Checkbox checked={sensitiveOnly} onChange={e => { setSensitiveOnly(e.target.checked); setEndpointPage(1); }} />
                   仅看敏感数据流转
@@ -850,7 +861,7 @@ export function AssetsTab({
                                 {ep.normalizedPath}
                               </span>
                               <span className="text-xs text-slate-500 dark:text-slate-400">
-                                {ep.observedPort ? `观测端口 ${ep.observedPort}` : "端口未上报"}
+                                {ep.entries?.length ? ep.entries.join(" / ") : ep.observedPort ? `观测端口 ${ep.observedPort}` : "端口未上报"}
                               </span>
                               {resourceKind === "api" && ep.isShadow && (
                                 <span className="inline-flex items-center">
@@ -897,6 +908,7 @@ export function AssetsTab({
                               </span>
                             </div>
 
+                            {ep.members && <MemberDetails members={ep.members} entries={ep.entries??[]}/>}
                             {/* Sensitive Fields Tags */}
                             {ep.sensitiveFields.length > 0 && (
                               <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
