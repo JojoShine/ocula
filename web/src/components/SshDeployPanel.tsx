@@ -36,15 +36,16 @@ interface SshUninstallResponse {
   error?: string;
 }
 
-type SshDeployMode = "sniff" | "proxy" | "mirror" | "logs";
+type SshDeployMode = "unified" | "sniff" | "proxy" | "mirror" | "logs";
 type DeploySelection = SshDeployMode | "sniff_proxy";
 type AuthType = "password" | "privateKey";
 
 const SSH_MODE_OPTIONS: SelectOption<SshDeployMode>[] = [
+  {value:"unified",label:"统一 Agent（Linux · 推荐）", description:"主机监控、服务发现、多日志源与可选旁路采集"},
   {value:"logs",label:"logs（只读访问日志）"},
   {
     value: "sniff",
-    label: "sniff（零侵入旁路抓包 · 推荐）",
+    label: "sniff（零侵入旁路抓包）",
     description: "不修改任何 Nginx / 业务配置，自动监听本机端口",
   },
   {
@@ -88,9 +89,9 @@ export function SshDeployPanel({
   const [panelMode, setPanelMode] = useState<"deploy" | "uninstall" | "upgrade">("deploy");
 
   const [name, setName] = useState("prod-agent");
-  const [mode, setMode] = useState<DeploySelection>("sniff");
+  const [mode, setMode] = useState<DeploySelection>("unified");
   const [uninstallMode, setUninstallMode] = useState<SshDeployMode>("sniff");
-  const usesSniff = mode === "sniff" || mode === "sniff_proxy";
+  const usesSniff = mode === "unified" || mode === "sniff" || mode === "sniff_proxy";
   const usesProxy = mode === "proxy" || mode === "sniff_proxy";
   const [host, setHost] = useState("");
   const [port, setPort] = useState("22");
@@ -126,7 +127,7 @@ export function SshDeployPanel({
       setResultOk(null);setResultError(null);setSteps([]);
     } else if (selectedUninstallAgentId) {
       setUninstallAgentId(selectedUninstallAgentId);
-      setUninstallMode(selectedUninstallMode === "logs" || selectedUninstallMode === "proxy" || selectedUninstallMode === "mirror" ? selectedUninstallMode : "sniff");
+      setUninstallMode(selectedUninstallMode === "unified" || selectedUninstallMode === "logs" || selectedUninstallMode === "proxy" || selectedUninstallMode === "mirror" ? selectedUninstallMode : "sniff");
       setPanelMode("uninstall");
       setSteps([]);
       setResultOk(null);
@@ -168,8 +169,8 @@ export function SshDeployPanel({
               ? { password }
               : { privateKey, passphrase: passphrase || undefined }),
             mode: deployMode,
-            iface: deployMode === "sniff" || deployMode === "mirror" ? iface.trim() || "lo" : undefined,
-            ports: deployMode === "sniff" ? ports.trim() || "auto" : undefined,
+            iface: deployMode === "unified" || deployMode === "sniff" || deployMode === "mirror" ? iface.trim() || "lo" : undefined,
+            ports: deployMode === "unified" || deployMode === "sniff" ? ports.trim() || "auto" : undefined,
             listen: deployMode === "proxy" || deployMode === "mirror" ? listen.trim() || "127.0.0.1:18080" : undefined,
             target: deployMode === "proxy" ? target.trim() : undefined,
             serverUrl: serverUrl.trim() || defaultServerUrl,
@@ -241,13 +242,13 @@ export function SshDeployPanel({
             <Terminal className="h-4 w-4 shrink-0 text-cyan-600 dark:text-cyan-400" />
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               {panelMode === "deploy"
-                ? "SSH 在线部署 · 旁路抓包 / 反向代理"
+                ? "SSH 在线部署 Agent"
                 : upgrading?"SSH 升级 Agent":"SSH 远程卸载 Agent"}
             </h3>
           </div>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             {panelMode === "deploy"
-              ? "Linux 可同时安装旁路抓包和反向代理，两套服务独立运行。旁路无需改动 Nginx，启用反向代理后需将选定流量接入其监听地址。macOS 支持安装反向代理文件并在目标机手动启动。"
+              ? "统一 Agent 默认采集主机指标并发现服务。日志需逐个确认，网络采集需在节点中开启。旧服务会保留，请避免重复采集。"
               : upgrading?"核验节点身份和安装包后保留配置、替换程序。Linux 自动重启服务，macOS 需手动重启。":"按采集模式单独卸载服务、配置和二进制，可同步吊销关联 Agent 的 Token。"}
           </p>
         </div>

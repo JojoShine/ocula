@@ -1,7 +1,7 @@
 import { runtimeRules, matchThresholds } from "./runtime-rules";
 import type { BehaviorRuleCode } from "./behavior-rules";
 import { classify, responseKind } from "./endpoint-kind";
-import { recordVisit } from "./behavior";
+import { findOverlap, recordVisit } from "./behavior";
 import { parseAssetAuthority } from "./asset-host";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { z } from "zod";
@@ -274,7 +274,7 @@ function dedupeStrings(existing: unknown, incoming: string[], limit = 500): stri
   return Array.from(set).slice(0, limit);
 }
 
-function mergeStatusCodes(existing: unknown, statusCode: number): Record<string, number> {
+function mergeStatusCodes(existing: unknown, statusCode: number, increment = true): Record<string, number> {
   const result: Record<string, number> = {};
   if (existing && typeof existing === "object" && !Array.isArray(existing)) {
     for (const [k, v] of Object.entries(existing as Record<string, unknown>)) {
@@ -284,7 +284,7 @@ function mergeStatusCodes(existing: unknown, statusCode: number): Record<string,
     }
   }
   const key = String(statusCode);
-  result[key] = (result[key] ?? 0) + 1;
+  if (increment) result[key] = (result[key] ?? 0) + 1;
   return result;
 }
 
@@ -1142,6 +1142,7 @@ export class PrismaIngestStore implements IngestStore {
 
 export interface IngestOptions {
   liveTraffic?: boolean;
+  unifiedSource?: string;
   agentId?: string | null;
   sniffTraffic?: boolean;
   metadataOnly?: boolean;
@@ -1257,88 +1258,119 @@ export async function ingestEvents(
     const sanitizedFindings = sanitizeFindings(findings);
     const sanitizedSignals = sanitizeSecuritySignals(event.securitySignals);
 
-    // 1. Upsert Asset
-    const existingAsset = await db.asset.findUnique({ where: { host } });
-    const asset = existingAsset
-      ? await db.asset.update({
-          where: { id: existingAsset.id },
-          data: { lastSeenAt: maxDate(existingAsset.lastSeenAt, safeOccurredAt) },
-        })
-      : await db.asset.create({
-          data: {
-            host,
-            status: "shadow",
-            environment: "unknown",
-            exposure: "unknown",
-            firstSeenAt: safeOccurredAt,
-            lastSeenAt: safeOccurredAt,
-          },
-        });
-    result.assetsUpserted += 1;
+    // The asset write serializes the endpoint counter and cross-source match.
+    // Log receipts already provide a transaction. Live events need their own.
+    const observe = async (db: PrismaClientLike) => {
+      // 1. Upsert Asset
+      let existingAsset = await db.asset.findUnique({ where: { host } });
+      if (!existingAsset && options.unifiedSource) {
+        // Several workers can see the first request for a new host at once.
+        await db.asset.createMany({data:[{host,firstSeenAt:safeOccurredAt,lastSeenAt:safeOccurredAt}],skipDuplicates:true});
+        existingAsset = await db.asset.findUniqueOrThrow({where:{host}});
+      }
+      const asset = existingAsset
+        ? await db.asset.update({
+            where: { id: existingAsset.id },
+            data: { lastSeenAt: maxDate(existingAsset.lastSeenAt, safeOccurredAt) },
+          })
+        : await db.asset.create({
+            data: {
+              host,
+              status: "shadow",
+              environment: "unknown",
+              exposure: "unknown",
+              firstSeenAt: safeOccurredAt,
+              lastSeenAt: safeOccurredAt,
+            },
+          });
+      result.assetsUpserted += 1;
 
-    // 2. Upsert ApiEndpoint
-    const existingEndpoint = await db.apiEndpoint.findUnique({
-      where: {
-        assetId_method_normalizedPath_observedPort: {
-          assetId: asset.id,
-          method,
-          normalizedPath,
-          observedPort,
-        },
-      },
-    });
-
-    const responseBytes = Math.max(0, Math.round(event.responseBytes ?? 0));
-    const statusCodesJson = mergeStatusCodes(existingEndpoint?.statusCodesJson, event.statusCode);
-    const signal = responseKind(event);
-    const known = existingEndpoint?.responseKind;
-    const response = known === "api" ? known : signal ?? known;
-    const resourceKind = classify({
-      method, normalizedPath, statusCodesJson, responseKind: response, businessId: existingEndpoint?.businessId,
-      responseKeysJson: existingEndpoint?.responseKeysJson ?? event.responseKeys,
-    });
-    const endpoint = existingEndpoint
-      ? await db.apiEndpoint.update({
-          where: { id: existingEndpoint.id },
-          data: {
-            hitCount: existingEndpoint.hitCount + 1,
-            avgResponseBytes: Math.round(
-              (existingEndpoint.avgResponseBytes * existingEndpoint.hitCount + responseBytes) /
-                (existingEndpoint.hitCount + 1)
-            ),
-            statusCodesJson, resourceKind, responseKind: response,
-            requestKeysJson: dedupeStrings(
-              existingEndpoint.requestKeysJson,
-              event.requestKeys ?? []
-            ) as Prisma.InputJsonValue,
-            responseKeysJson: dedupeStrings(
-              existingEndpoint.responseKeysJson,
-              event.responseKeys ?? []
-            ) as Prisma.InputJsonValue,
-            authType:
-              eventAuthType && eventAuthType !== "none"
-                ? eventAuthType
-                : existingEndpoint.authType,
-            lastSeenAt: maxDate(existingEndpoint.lastSeenAt, safeOccurredAt),
-          },
-        })
-      : await db.apiEndpoint.create({
-          data: {
+      // 2. Upsert ApiEndpoint
+      const existingEndpoint = await db.apiEndpoint.findUnique({
+        where: {
+          assetId_method_normalizedPath_observedPort: {
             assetId: asset.id,
             method,
             normalizedPath,
             observedPort,
-            authType: eventAuthType,
-            isShadow: !reviewedManagementRoute && !REVIEWED_SERVICE_ROUTES.has(reviewedRoute),
-            hitCount: 1,
-            avgResponseBytes: responseBytes,
-            statusCodesJson, resourceKind, responseKind: response,
-            requestKeysJson: dedupeStrings([], event.requestKeys ?? []) as Prisma.InputJsonValue,
-            responseKeysJson: dedupeStrings([], event.responseKeys ?? []) as Prisma.InputJsonValue,
-            firstSeenAt: safeOccurredAt,
-            lastSeenAt: safeOccurredAt,
           },
-        });
+        },
+      });
+
+      const responseBytes = Math.max(0, Math.round(event.responseBytes ?? 0));
+      const source = options.unifiedSource;
+      const eligible = source && agentId && !asset.inventoryExcluded && asset.exposure !== "internal";
+      if (eligible && existingEndpoint && source==="network" && event.trafficFingerprint) {
+        const seen = await db.apiVisit.findFirst({where:{
+          agentId, endpointId:existingEndpoint.id, fingerprint:event.trafficFingerprint,
+          occurredAt:safeOccurredAt, observedBy:{has:"network"},
+        },select:{id:true}});
+        if (seen) return null;
+      }
+      const match = eligible && existingEndpoint
+        ? await findOverlap(db, agentId, existingEndpoint.id, event, source) : null;
+      const statusCodesJson = mergeStatusCodes(existingEndpoint?.statusCodesJson, event.statusCode, !match);
+      const signal = responseKind(event);
+      const known = existingEndpoint?.responseKind;
+      const response = known === "api" ? known : signal ?? known;
+      const resourceKind = classify({
+        method, normalizedPath, statusCodesJson, responseKind: response, businessId: existingEndpoint?.businessId,
+        responseKeysJson: existingEndpoint?.responseKeysJson ?? event.responseKeys,
+      });
+      const endpoint = existingEndpoint
+        ? await db.apiEndpoint.update({
+            where: { id: existingEndpoint.id },
+            data: {
+              hitCount: existingEndpoint.hitCount + (match ? 0 : 1),
+              avgResponseBytes: match ? existingEndpoint.avgResponseBytes : Math.round(
+                (existingEndpoint.avgResponseBytes * existingEndpoint.hitCount + responseBytes) /
+                  (existingEndpoint.hitCount + 1)
+              ),
+              statusCodesJson, resourceKind, responseKind: response,
+              requestKeysJson: dedupeStrings(
+                existingEndpoint.requestKeysJson,
+                event.requestKeys ?? []
+              ) as Prisma.InputJsonValue,
+              responseKeysJson: dedupeStrings(
+                existingEndpoint.responseKeysJson,
+                event.responseKeys ?? []
+              ) as Prisma.InputJsonValue,
+              authType:
+                eventAuthType && eventAuthType !== "none"
+                  ? eventAuthType
+                  : existingEndpoint.authType,
+              lastSeenAt: maxDate(existingEndpoint.lastSeenAt, safeOccurredAt),
+            },
+          })
+        : await db.apiEndpoint.create({
+            data: {
+              assetId: asset.id,
+              method,
+              normalizedPath,
+              observedPort,
+              authType: eventAuthType,
+              isShadow: !reviewedManagementRoute && !REVIEWED_SERVICE_ROUTES.has(reviewedRoute),
+              hitCount: 1,
+              avgResponseBytes: responseBytes,
+              statusCodesJson, resourceKind, responseKind: response,
+              requestKeysJson: dedupeStrings([], event.requestKeys ?? []) as Prisma.InputJsonValue,
+              responseKeysJson: dedupeStrings([], event.responseKeys ?? []) as Prisma.InputJsonValue,
+              firstSeenAt: safeOccurredAt,
+              lastSeenAt: safeOccurredAt,
+            },
+          });
+      const visits = eligible ? await recordVisit({
+        endpointId:endpoint.id, agentId, event, findings:sanitizedFindings, path:normalizedPath,
+        host:observedPort ? host+":"+observedPort : host, anonymous:eventAuthType==="none", now:nowMs,
+        enabled:code=>resourceKind==="api" && !!snapshot?.rules.has(code),
+        unified:{tx:db,source,match},
+      }) : [];
+      return {asset, endpoint, resourceKind, visits};
+    };
+    const observed = options.unifiedSource && !options.db
+      ? await prisma.$transaction(observe) : await observe(db);
+    if (!observed) continue;
+    const {asset,endpoint,resourceKind,visits} = observed;
     result.endpointsUpserted += 1;
 
     // Edge: asset -> EXPOSES -> endpoint
@@ -1445,7 +1477,8 @@ export async function ingestEvents(
       ruleMap
     );
     ruleHits.push(...matchThresholds(thresholds, sanitizedFindings));
-    if (options.liveTraffic && agentId && !asset.inventoryExcluded && asset.exposure !== "internal") {
+    ruleHits.push(...visits);
+    if (!options.unifiedSource && options.liveTraffic && agentId && !asset.inventoryExcluded && asset.exposure !== "internal") {
       ruleHits.push(...await recordVisit({
         endpointId: endpoint.id, agentId, event, findings: sanitizedFindings, path: normalizedPath,
         host: observedPort ? host + ":" + observedPort : host, anonymous: eventAuthType === "none", now: nowMs,

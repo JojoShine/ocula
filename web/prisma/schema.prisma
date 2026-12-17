@@ -77,6 +77,7 @@ model ApiVisit {
   occurredAt   DateTime
   agentId      String
   fingerprint  String
+  observedBy   String[] @default([])
   actor        String?
   ip           String?
   httpStatus   Int?
@@ -292,7 +293,7 @@ model AgentNode {
   name            String
   tokenHash       String         @unique
   tokenPrefix     String
-  mode            String         @default("proxy") // proxy|mirror|replay
+  mode            String         @default("proxy") // proxy|mirror|replay|sniff|logs|unified
   version         String?
   status          String         @default("active") // active|revoked
   lastHeartbeatAt DateTime?
@@ -303,6 +304,7 @@ model AgentNode {
   logSourceProbe  AgentLogSourceProbe?
   logCollection   Json?
   logDiscovery    Json?
+  collectionPolicy Json?
   logStreams      AgentLogStream[]
 
   @@index([status])

@@ -393,10 +393,10 @@ export function buildAgentConfigObject(params: ParsedInstallScriptParams): Recor
     mode: params.mode,
     server: params.serverUrl,
     token: params.token,
-    includeEphemeralRaw: params.mode !== "logs",
+    includeEphemeralRaw: params.mode !== "logs" && params.mode !== "unified",
   };
 
-  if (params.mode === "sniff") {
+  if (params.mode === "sniff" || params.mode === "unified") {
     cfg.iface = params.iface || "lo";
     cfg.ports = params.ports || "auto";
   } else if (params.mode === "mirror") {
@@ -411,7 +411,7 @@ export function buildAgentConfigObject(params: ParsedInstallScriptParams): Recor
 }
 
 export function getSshAgentService(mode: AgentMode) {
-  const suffix = mode === "proxy" || mode === "mirror" || mode === "logs" ? `-${mode}` : "";
+  const suffix = mode === "proxy" || mode === "mirror" || mode === "logs" || mode === "unified" ? `-${mode}` : "";
   const name = `ocula-agent${suffix}`;
   return { name, binary: `/usr/local/bin/${name}`, config: `/etc/ocula/agent${suffix}.json` };
 }
@@ -437,12 +437,12 @@ export function renderSystemdUnit(mode: AgentMode, service = getSshAgentService(
     "Restart=always",
     "RestartSec=3",
     ...capLines,
-    ...(mode === "logs" ? [
+    ...(mode === "logs" || mode === "unified" ? [
       "ProtectSystem=strict",
       "ProtectHome=read-only",
       "PrivateDevices=true",
-      "CapabilityBoundingSet=CAP_DAC_READ_SEARCH",
-      "StateDirectory=ocula-agent-logs",
+      `CapabilityBoundingSet=CAP_DAC_READ_SEARCH${mode==="unified"?" CAP_NET_RAW":""}`,
+      `StateDirectory=${service.name}`,
       "StateDirectoryMode=0700",
     ] : []),
     "NoNewPrivileges=true",
@@ -496,8 +496,8 @@ case "$RAW_OS" in
     ;;
 esac
 
-if [ "$OS" = "darwin" ] && [ '${parsed.mode}' = 'sniff' ]; then
-  echo "[Ocula] 旁路抓包仅支持 Linux。macOS 请使用反向代理。" >&2
+if [ "$OS" = "darwin" ] && { [ '${parsed.mode}' = 'sniff' ] || [ '${parsed.mode}' = 'unified' ]; }; then
+  echo "[Ocula] 统一 Agent 和旁路抓包仅支持 Linux。macOS 请使用反向代理。" >&2
   exit 1
 fi
 
@@ -510,6 +510,10 @@ case "$RAW_ARCH" in
     ;;
 esac
 
+${parsed.mode==="unified" ? `if [ -e ${service.config} ] || [ -L ${service.config} ]; then
+  echo "[Ocula] 已安装统一 Agent，请在节点管理中升级或调整设置。" >&2
+  exit 1
+fi` : ""}
 DOWNLOAD_URL='${parsed.serverUrl}/api/v1/agents/download/'"$OS"'/'"$ARCH"
 TMP_BIN="$(mktemp /tmp/ocula-agent.XXXXXX)"
 trap 'rm -f "$TMP_BIN"' EXIT
@@ -887,10 +891,14 @@ export async function sshDeployAgent(
       }
       const [unameS = "", unameM = "", uidStr = ""] = probe.stdout.split("|");
       platform = normalizeRemotePlatform(unameS, unameM);
-      if (platform.os === "darwin" && parsed.mode === "sniff") {
-        throw new Error("旁路抓包仅支持 Linux。macOS 可部署反向代理或流量镜像。");
+      if (platform.os === "darwin" && (parsed.mode === "sniff" || parsed.mode === "unified")) {
+        throw new Error("统一 Agent 和旁路抓包仅支持 Linux。macOS 可部署反向代理或流量镜像。");
       }
       privilegePrefix = uidStr.trim() === "0" ? "" : "sudo -n ";
+      if (parsed.mode==="unified") {
+        const free=await execRemote(conn,`${privilegePrefix}test ! -e ${service.config} && ${privilegePrefix}test ! -L ${service.config}`);
+        if (free.code!==0) throw new Error("目标机已有统一 Agent 或无权检查配置，请使用节点管理中的升级操作。");
+      }
       steps.push({
         step: "SSH 连接与环境探测",
         ok: true,

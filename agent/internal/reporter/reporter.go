@@ -30,6 +30,8 @@ const (
 )
 
 type Config struct {
+	OnPolicy           func(protocol.CollectionPolicy)
+	Modules            func() protocol.ModuleStatus
 	HostSample         func() *hostmetrics.Snapshot
 	ServerURL          string
 	Token              string
@@ -144,6 +146,10 @@ func (r *Reporter) Stats() protocol.HeartbeatStats {
 		FailedBatches: r.failedBatches.Load(),
 		UptimeSec:     int64(time.Since(r.startTime).Seconds()),
 		LogSources:    true, SmartLogs: true,
+	}
+	if r.cfg.Modules != nil {
+		state := r.cfg.Modules()
+		stats.Modules = &state
 	}
 	if r.cfg.LogStats != nil {
 		stats.LogCollections = r.cfg.LogStats()
@@ -402,15 +408,41 @@ func (r *Reporter) postHeartbeat(ctx context.Context, payload protocol.Heartbeat
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if r.cfg.Mode == protocol.ModeUnified && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+			if r.cfg.OnPolicy != nil {
+				r.cfg.OnPolicy(protocol.CollectionPolicy{})
+			}
+			if r.cfg.OnLogCollections != nil {
+				r.cfg.OnLogCollections(nil)
+			}
+		}
 		return nil, fmt.Errorf("heartbeat returned HTTP %d", resp.StatusCode)
 	}
 	var reply struct {
-		Probe       *protocol.LogSourceProbe `json:"logSourceProbe"`
-		Collections []protocol.LogCollection `json:"logCollections"`
-		Collection  json.RawMessage          `json:"logCollection"`
+		Policy      *protocol.CollectionPolicy `json:"policy"`
+		Probe       *protocol.LogSourceProbe   `json:"logSourceProbe"`
+		Collections []protocol.LogCollection   `json:"logCollections"`
+		Collection  json.RawMessage            `json:"logCollection"`
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, 256<<10)).Decode(&reply) != nil {
 		return nil, nil
+	}
+	if r.cfg.Mode == protocol.ModeUnified {
+		if reply.Policy == nil {
+			if reply.Probe != nil || reply.Collections != nil {
+				return nil, errors.New("unified heartbeat missing policy")
+			}
+			return nil, nil
+		}
+		if !reply.Policy.Logs {
+			reply.Collections = []protocol.LogCollection{}
+		}
+		if !reply.Policy.Discovery && reply.Probe != nil && reply.Probe.Action == "discover" {
+			reply.Probe = nil
+		}
+		if r.cfg.OnPolicy != nil {
+			r.cfg.OnPolicy(*reply.Policy)
+		}
 	}
 	if r.cfg.OnLogCollections != nil && reply.Collections != nil {
 		if len(reply.Collections) > 8 {

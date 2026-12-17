@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { moduleStatus } from "./agent-policy";
 import type { AgentNodeDTO } from "./ui-types";
 
 export function versionState(installed?:string|null,release?:string|null) {
@@ -34,6 +35,22 @@ export function collectionHealth(agent:Pick<AgentNodeDTO,"status"|"online"|"stat
   if (!agent.online) return result("离线","未收到近期心跳或上报");
   const at=raw?.statsReceivedAt;
   if (!stats || typeof at!=="number" || at>now || now-at>120000) return result("数据不足","等待有效采集计数");
+  if (agent.mode==="unified") {
+    const status=moduleStatus.safeParse(raw?.modules).data;
+    if (!status) return result("数据不足","等待采集模块状态");
+    const {applied,networkState}=status;
+    if (applied.network && networkState==="error") return result("需关注","旁路采集失败，正在重试");
+    if (raw?.recentLoss) return result("需关注","发现丢弃或批次失败");
+    const logs=z.object({state:z.string(),confirmedLines:count}).safeParse(raw?.logCollection).data;
+    if (applied.logs && !logs) return result("数据不足","等待日志模块状态");
+    if (applied.logs && logs && !["collecting","waiting_source"].includes(logs.state))
+      return result("需关注", logStates[logs.state]??"部分日志源异常");
+    if (applied.host && !raw?.host) return result("需关注","未收到主机指标");
+    if (!Object.values(applied).some(Boolean)) return result("已暂停","所有模块均已关闭");
+    if (applied.network && networkState!=="running") return result("启动中","旁路采集正在启动");
+    if (applied.logs && logs?.state==="waiting_source") return result("待确认","尚未选择日志源");
+    return result("正常",applied.logs && logs ? "已确认 "+logs.confirmedLines+" 行" : "采集模块已运行");
+  }
   if (agent.mode==="logs") {
     const log=z.object({state:z.string(),confirmedLines:count.optional()}).safeParse(raw?.logCollection);
     if (!log.success) return result("数据不足","等待日志源状态");
@@ -48,13 +65,20 @@ export function collectionHealth(agent:Pick<AgentNodeDTO,"status"|"online"|"stat
 
 export const agentFilters=["全部节点","在线","离线","需关注","可升级","已吊销"];
 
-export function nodeStatus(agent: Pick<AgentNodeDTO, "mode"|"version"|"online"|"status"|"statsJson">, release: string|null, now: number) {
+export function nodeStatus(agent: Pick<AgentNodeDTO, "mode"|"version"|"online"|"status"|"statsJson"|"collectionPolicy">, release: string|null, now: number) {
   const health=collectionHealth(agent,now);
+  const applied=moduleStatus.safeParse(agent.statsJson?.modules).data?.applied;
+  const policy=agent.collectionPolicy;
+  if (agent.mode==="unified" && agent.online && agent.status==="active" && policy && applied &&
+      (policy.host!==applied.host || policy.logs!==applied.logs || policy.discovery!==applied.discovery || policy.network!==applied.network)) {
+    health.state="等待同步";
+    health.reason="等待下一次心跳确认";
+  }
   const active=agent.status==="active";
   const version=versionState(agent.version,release);
   const managed=active && agent.mode!=="replay";
   const tags=[agentFilters[0],active?agent.online?"在线":"离线":"已吊销"];
-  if (["需关注","数据不足"].includes(health.state)) tags.push("需关注");
+  if (["需关注","数据不足","待确认"].includes(health.state)) tags.push("需关注");
   if (managed && version==="可升级") tags.push("可升级");
   return {health,version,managed,tags};
 }

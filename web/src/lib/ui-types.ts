@@ -459,6 +459,9 @@ export interface AgentNodeDTO {
   logCollection?: { path: string } | null;
   logCollections?: import("./agent-log-sources").LogCollection[];
   logChanges?: number;
+  pendingLogs?: number;
+  serviceCount?: number;
+  collectionPolicy?: import("./agent-policy").CollectionPolicy;
   createdAt: string;
   online: boolean;
 }

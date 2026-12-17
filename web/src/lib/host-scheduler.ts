@@ -11,6 +11,7 @@ async function checkHosts() {
     // Lock only overdue sources. Recheck the timestamp before opening an alert.
     const agents = await tx.$queryRaw<{id:string}[]>`
       SELECT id FROM "AgentNode" a WHERE status='active' AND "statsJson" ? 'host'
+      AND (mode <> 'unified' OR "collectionPolicy"->>'host' IS DISTINCT FROM 'false')
       AND ("statsJson"->>'hostReceivedAt')::bigint < ${+cutoff}
       AND NOT EXISTS (SELECT FROM "HostAlert" WHERE "agentId"=a.id AND metric='stale' AND "resolvedAt" IS NULL)
       FOR UPDATE SKIP LOCKED`;

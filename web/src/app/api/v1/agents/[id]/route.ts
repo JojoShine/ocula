@@ -1,6 +1,7 @@
+import { collectionPolicy } from "@/lib/agent-policy";
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { jsonError, requireAdminSession, writeAuditLog } from "@/lib/api-auth";
+import { jsonError, parseJsonBody, requireAdminSession, writeAuditLog } from "@/lib/api-auth";
 
 export async function DELETE(
   req: Request,
@@ -45,4 +46,25 @@ export async function DELETE(
   });
 
   return NextResponse.json({ ok: true, agent: revoked });
+}
+
+export async function PATCH(req: Request, context: { params: Promise<{ id: string }> }) {
+  const auth = requireAdminSession(req);
+  if (!auth.ok) return auth.response;
+  if (req.headers.get("sec-fetch-site")==="cross-site" || !req.headers.get("content-type")?.startsWith("application/json")) {
+    return jsonError("请从管理控制台操作。",403);
+  }
+  const body = await parseJsonBody(req);
+  if (!body.ok) return body.response;
+  const policy = collectionPolicy.safeParse(body.data);
+  if (!policy.success) return jsonError("采集设置无效",400);
+  const { id } = await context.params;
+  const saved = await prisma.agentNode.updateMany({
+    where: { id, mode:"unified", status:"active" },
+    data: { collectionPolicy:policy.data },
+  });
+  if (!saved.count) return jsonError("请选择有效的统一 Agent",409);
+  await writeAuditLog({ actor:auth.username, action:"agent.collection_policy", targetType:"agent",
+    targetId:id, detailJson:policy.data });
+  return NextResponse.json({ ok:true, collectionPolicy:policy.data });
 }

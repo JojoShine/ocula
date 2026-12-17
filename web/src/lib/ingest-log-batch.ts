@@ -8,6 +8,7 @@ export async function ingestLogBatch(
   agentId: string,
   logBatch: NonNullable<IngestBatchRequest["logBatch"]>,
   events: IngestEvent[],
+  unified = false,
 ) {
   if (events.length > 100 || events.some((event) => !parseAssetAuthority(event.host) ||
     !event.normalizedPath.startsWith("/") || event.normalizedPath !== event.rawPath || /[?#\x00-\x1f\x7f]/u.test(event.normalizedPath))) {
@@ -41,7 +42,8 @@ export async function ingestLogBatch(
         : { status: "out_of_order" } as const;
     }
 
-    const summary = await ingestEvents(metadata, { agentId, db: tx, metadataOnly: true });
+    const summary = await ingestEvents(metadata, { agentId, db: tx, metadataOnly: true,
+      ...(unified ? { unifiedSource: "log:"+streamId } : {}) });
     return { status: "saved", summary } as const;
-  }, { isolationLevel: "Serializable", timeout: 15_000 });
+  }, { isolationLevel: unified ? "ReadCommitted" : "Serializable", timeout: 15_000 });
 }

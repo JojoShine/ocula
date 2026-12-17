@@ -34,10 +34,11 @@ const SUMMARY_LABELS: Record<string, string> = {
 };
 const CARD_CLS = "min-w-0 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900";
 
-type ManualAgentMode = "sniff" | "proxy" | "mirror" | "replay" | "logs";
+type ManualAgentMode = "unified" | "sniff" | "proxy" | "mirror" | "replay" | "logs";
 
 const AGENT_MODE_OPTIONS: SelectOption<ManualAgentMode>[] = [
-  { value: "sniff", label: "sniff（零侵入旁路抓包 · 推荐）" },
+  { value: "unified", label: "统一 Agent（Linux · 推荐）" },
+  { value: "sniff", label: "sniff（零侵入旁路抓包）" },
   { value: "proxy", label: "proxy（代理）" },
   { value: "mirror", label: "mirror（镜像）" },
   { value: "replay", label: "replay（回放）" },
@@ -55,12 +56,13 @@ export function CollectorsTab({ onDataImported, management=false }: CollectorsTa
   const [agents, setAgents] = useState<AgentNodeDTO[]>([]);
   const [release,setRelease]=useState<string|null>(null);
   const [upgrade,setUpgrade]=useState<{id:string;release:string}>();
+  const [logTarget,setLogTarget]=useState("");
   const [agentName, setAgentName] = useState("");
-  const [agentMode, setAgentMode] = useState<ManualAgentMode>("sniff");
+  const [agentMode, setAgentMode] = useState<ManualAgentMode>("unified");
   const [manualIface, setManualIface] = useState("lo");
   const [manualPorts, setManualPorts] = useState("auto");
   const [createdToken, setCreatedToken] = useState<string | null>(null);
-  const [createdMode, setCreatedMode] = useState<ManualAgentMode>("sniff");
+  const [createdMode, setCreatedMode] = useState<ManualAgentMode>("unified");
   const [copied, setCopied] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [uninstallTargetId, setUninstallTargetId] = useState<string | null>(null);
@@ -164,7 +166,7 @@ export function CollectorsTab({ onDataImported, management=false }: CollectorsTa
     <div className="w-full min-w-0 space-y-4">
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
         {tabs.map(([id, label]) => (
-          <button key={id} type="button" onClick={() => { if (id!==subTab) clearTarget(); setSubTab(id); setError(null); }}
+          <button key={id} type="button" onClick={() => { if (id!==subTab) {clearTarget(); setLogTarget("");} setSubTab(id); setError(null); }}
             className={`rounded-lg px-3.5 py-1.5 text-sm font-medium transition ${subTab === id ? "bg-cyan-600 text-white shadow-sm hover:bg-cyan-500 active:bg-cyan-700 dark:bg-cyan-600 dark:text-white dark:hover:bg-cyan-500" : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"}`}>
             {label}{id==="log-sources" && changes>0 && <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-900">{changes} 项变化</span>}
           </button>
@@ -178,13 +180,13 @@ export function CollectorsTab({ onDataImported, management=false }: CollectorsTa
       )}
 
       {subTab==="agents" && <AgentNodes params={params} change={setParams} summary={summary} agents={summary?agents:[]} loading={loading} release={release} refresh={loadAgents}
-        revoke={handleRevokeAgent} download={()=>setSubTab("packages")} manage={(id,update)=>{
+        logs={id=>{setLogTarget(id);setSubTab("log-sources");}} revoke={handleRevokeAgent} download={()=>setSubTab("packages")} manage={(id,update)=>{
           clearTarget();
           if (id && update && release) setUpgrade({id,release});
           else if (id) setUninstallTargetId(id);
           setSubTab("deploy");
         }}/>}
-      {subTab==="packages" && <AgentPackagesCard serverUrl={serverUrl} token={createdToken??undefined}/>}
+      {subTab==="packages" && <AgentPackagesCard serverUrl={serverUrl} unified={createdMode==="unified"} token={createdToken??undefined}/>}
       {subTab === "deploy" && (
         <div className="min-w-0 space-y-4">
           <div className="grid min-w-0 gap-4 xl:grid-cols-2">
@@ -231,7 +233,7 @@ export function CollectorsTab({ onDataImported, management=false }: CollectorsTa
                   </div>
                 </div>
 
-                {agentMode === "sniff" && (
+                {(agentMode === "sniff" || agentMode === "unified") && (
                   <div className="grid min-w-0 gap-3 sm:grid-cols-2">
                     <div className="min-w-0">
                       <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">监听网卡（默认 lo）</label>
@@ -254,7 +256,7 @@ export function CollectorsTab({ onDataImported, management=false }: CollectorsTa
                   server: serverUrl,
                   template: "1",
                   mode: createdMode,
-                  ...(createdMode === "sniff"
+                  ...(createdMode === "sniff" || createdMode === "unified"
                     ? { iface: manualIface.trim() || "lo", ports: manualPorts.trim() || "auto" }
                     : {}),
                 }).toString();
@@ -302,7 +304,7 @@ export function CollectorsTab({ onDataImported, management=false }: CollectorsTa
                         查看手动前台运行命令
                       </summary>
                       <pre className="mt-1.5 overflow-x-auto rounded-lg bg-slate-900 p-2.5 text-xs text-slate-100">
-{createdMode === "logs" ? `ocula-agent --mode logs --server ${serverUrl} --token ${createdToken}` : `ocula-agent --mode sniff --server ${serverUrl} --token ${createdToken} --iface ${manualIface.trim() || "lo"} --ports ${manualPorts.trim() || "auto"}
+{createdMode === "unified" ? `ocula-agent --mode unified --server ${serverUrl} --token ${createdToken} --iface ${manualIface.trim() || "lo"} --ports ${manualPorts.trim() || "auto"}` : createdMode === "logs" ? `ocula-agent --mode logs --server ${serverUrl} --token ${createdToken}` : `ocula-agent --mode sniff --server ${serverUrl} --token ${createdToken} --iface ${manualIface.trim() || "lo"} --ports ${manualPorts.trim() || "auto"}
 ocula-agent --mode proxy --server ${serverUrl} --token ${createdToken} --listen :18080 --target http://127.0.0.1:8080`}
                       </pre>
                     </details>
@@ -315,7 +317,7 @@ ocula-agent --mode proxy --server ${serverUrl} --token ${createdToken} --listen 
         </div>
       )}
 
-      {subTab === "log-sources" && <LogSourcesPanel agents={agents} loading={loading} onRefresh={loadAgents} />}
+      {subTab === "log-sources" && <LogSourcesPanel initialAgent={logTarget} agents={agents} loading={loading} onRefresh={loadAgents} />}
 
       {subTab === "har" && (
         <div className="space-y-4">

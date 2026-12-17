@@ -1,3 +1,4 @@
+import { desiredPolicy } from "@/lib/agent-policy";
 import { agentFilters, nodeStatus } from "@/lib/agent-management";
 import { buildPaginationMeta, parsePaginationParams } from "@/lib/pagination";
 import { collections } from "@/lib/agent-log-sources";
@@ -40,22 +41,32 @@ export async function GET(req: Request) {
       statsJson: true,
       logCollection: true,
       logDiscovery: true,
+      collectionPolicy: true,
       createdAt: true,
     },
   });
 
   const nowMs = Date.now();
-  const items = agents.map(({logDiscovery,...agent}) => ({
-    ...agent,
-    logCollection: collections(agent.logCollection)[0]??null,
-    logCollections: collections(agent.logCollection),
-    logChanges: discovery.safeParse(logDiscovery).data?.changes.length??0,
-    hostFresh: freshHost((agent.statsJson as Record<string, unknown> | null)?.hostReceivedAt, nowMs),
-    online:
-      agent.status === "active" &&
-      agent.lastHeartbeatAt !== null &&
-      nowMs - agent.lastHeartbeatAt.getTime() <= ONLINE_WINDOW_MS,
-  }));
+  const items = agents.map(({logDiscovery,collectionPolicy,...agent}) => {
+    const inventory = discovery.safeParse(logDiscovery).data;
+    const sources = collections(agent.logCollection);
+    return {
+      ...agent,
+      logCollection: sources[0]??null,
+      logCollections: sources,
+      ...(agent.mode==="unified" ? {
+        collectionPolicy:desiredPolicy(collectionPolicy),
+        pendingLogs:inventory?.candidates.filter(file=>!sources.some(s=>s.path===file.path)).length,
+        serviceCount:inventory?.services.length,
+      } : {}),
+      logChanges: inventory?.changes.length??0,
+      hostFresh: freshHost((agent.statsJson as Record<string, unknown> | null)?.hostReceivedAt, nowMs),
+      online:
+        agent.status === "active" &&
+        agent.lastHeartbeatAt !== null &&
+        nowMs - agent.lastHeartbeatAt.getTime() <= ONLINE_WINDOW_MS,
+    };
+  });
 
   const release = await releaseVersion();
   const params = new URL(req.url).searchParams;

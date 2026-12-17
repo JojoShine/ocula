@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import type { Prisma } from "@prisma/client";
 import prisma from "./prisma";
@@ -20,17 +20,34 @@ export async function windowReference(db: Prisma.TransactionClient, endpointId: 
 }
 
 type Stats = { requests: number; actor: number; ip: number; anonymous: number; dormant: boolean };
+type Observation = { id:string; resumed:boolean };
+type Unified = { tx:Prisma.TransactionClient; source:string; match:Observation|null };
+
+// Access logs often have only second precision. Consume one counterpart from another
+// channel, preserving repeated identical requests observed by the same source.
+export function findOverlap(tx: Prisma.TransactionClient, agentId:string, endpointId:string,
+  event:IngestEvent, source:string) {
+  const second = Math.floor(Date.parse(event.occurredAt)/1000)*1000;
+  return tx.apiVisit.findFirst({
+    where: { agentId, endpointId, httpStatus:event.statusCode, bytes:event.responseBytes,
+      occurredAt:{gte:new Date(second),lt:new Date(second+1000)},
+      observedBy:{isEmpty:false}, NOT:{observedBy:{has:source}} },
+    orderBy:[{occurredAt:"asc"},{id:"asc"}],select:{id:true,resumed:true},
+  });
+}
+
 type Context = {
+  unified?: Unified;
   endpointId: string; agentId: string; event: IngestEvent; findings: IngestFinding[];
   path: string; host: string; anonymous: boolean; now: number; enabled: (code: BehaviorRuleCode) => boolean;
 };
 
-export async function recordVisit({ endpointId, agentId, event, findings, path, host, anonymous, now, enabled }: Context) {
+export async function recordVisit({ endpointId, agentId, event, findings, path, host, anonymous, now, enabled, unified }: Context) {
   const end = new Date(event.occurredAt);
-  const fingerprint = event.trafficFingerprint;
+  const fingerprint = event.trafficFingerprint ?? (unified ? randomUUID().replaceAll("-","") : undefined);
   if (!fingerprint || +end < now - 31 * DAY || +end > now + 60000) return [];
   if (now >= nextCleanup) {
-    await prisma.apiVisit.deleteMany({ where: { occurredAt: { lt: new Date(now - 31 * DAY) } } });
+    await (unified?.tx ?? prisma).apiVisit.deleteMany({ where: { occurredAt: { lt: new Date(now - 31 * DAY) } } });
     nextCleanup = now + 3600000;
   }
   const start = new Date(+end - WINDOW);
@@ -45,26 +62,36 @@ export async function recordVisit({ endpointId, agentId, event, findings, path, 
       responseDataTypes: findings.filter(f => f.direction === "response_body").map(f => f.dataType) });
   const sensitive = eligible ? high.reduce((sum, f) => sum + f.matchedCount, 0) : 0;
   const hashes = sensitive ? [...new Set(event.responseValueHashes)] : [];
-  const id = createHash("sha256").update([agentId, endpointId, event.occurredAt, fingerprint].join(":")).digest("hex");
+  const id = unified?.match?.id ?? createHash("sha256").update([agentId, endpointId, event.occurredAt, fingerprint].join(":")).digest("hex");
 
-  return prisma.$transaction(async tx => {
+  const save = async (tx:Prisma.TransactionClient) => {
+    if (unified?.match && unified.source!=="network") {
+      await tx.apiVisit.update({where:{id},data:{observedBy:{push:unified.source}}});
+      return [];
+    }
     // Serialize the duplicate check and alert cooldown for each endpoint across workers.
     const [ep] = await tx.$queryRaw<{ firstVisitAt: Date | null; lastVisitAt: Date | null }[]>`
       SELECT "firstVisitAt", "lastVisitAt" FROM "ApiEndpoint" WHERE id = ${endpointId} FOR UPDATE`;
-    const duplicate = await tx.apiVisit.findFirst({ where: { endpointId, fingerprint,
+    const duplicate = !unified && await tx.apiVisit.findFirst({ where: { endpointId, fingerprint,
       occurredAt: { gte: new Date(+end - 3), lte: new Date(+end + 3) } }, select: { id: true } });
     if (duplicate) return [];
     const mature = !!ep.firstVisitAt && +end - +ep.firstVisitAt >= 7 * DAY;
-    const resumed = !!ep.lastVisitAt && +end - +ep.lastVisitAt >= 14 * DAY;
+    const resumed = unified?.match?.resumed ?? (!!ep.lastVisitAt && +end - +ep.lastVisitAt >= 14 * DAY);
     await tx.apiEndpoint.update({ where: { id: endpointId }, data: {
       firstVisitAt: ep.firstVisitAt && ep.firstVisitAt < end ? undefined : end,
       lastVisitAt: ep.lastVisitAt && ep.lastVisitAt > end ? undefined : end,
     } });
-    await tx.apiVisit.create({ data: {
-      id, endpointId, agentId, occurredAt: end, fingerprint, actor, ip, httpStatus: event.statusCode, bytes: event.responseBytes,
+    const values = {
+      occurredAt: end, fingerprint, actor, ip, httpStatus: event.statusCode, bytes: event.responseBytes,
       sensitive, hashes, incomplete: !!event.responseValuesIncomplete || (sensitive > 0 && !hashes.length),
-      anonymous: anonymous && sensitive > 0, resumed, alerts: [],
-    } });
+      anonymous: anonymous && sensitive > 0, resumed,
+    };
+    if (unified?.match) {
+      await tx.apiVisit.update({where:{id},data:{...values,observedBy:{push:unified.source}}});
+    } else {
+      await tx.apiVisit.create({data:{id, endpointId, agentId, ...values, alerts:[],
+        ...(unified ? {observedBy:[unified.source]} : {})}});
+    }
     const checkVolume = mature && (enabled("BEHAVIOR_SURGE") || enabled("BEHAVIOR_ANON"));
     const checkDistinct = enabled("BEHAVIOR_DISTINCT") && actor && hashes.length;
     if (!checkVolume && !checkDistinct && !(mature && (enabled("BEHAVIOR_RATE") || enabled("BEHAVIOR_DORMANT")))) return [];
@@ -91,5 +118,6 @@ export async function recordVisit({ endpointId, agentId, event, findings, path, 
     if (alerts.length) await tx.apiVisit.update({ where: { id }, data: { alerts } });
     return alerts.map(alert => ({ code: alert.code, affectedRecords: alert.observed, behavior: alert,
       matchedFindings: ["BEHAVIOR_DISTINCT", "BEHAVIOR_ANON"].includes(alert.code) ? high : [] }));
-  });
+  };
+  return unified ? save(unified.tx) : prisma.$transaction(save);
 }

@@ -2,11 +2,13 @@
 
 import { useEffect, useState } from "react";
 import { ArrowDownLeft, ArrowUpRight, Radio, RefreshCw } from "lucide-react";
+import { Select } from "./ui/Select";
 import { apiFetch, formatTraffic as format } from "@/lib/ui-types";
 
 type Point = { time:number; rxBps:number|null; txBps:number|null; requests:number; bytes:number; known:number; client:number; server:number };
 export type Report = { configured:true; name:string; device:string|null; end:number; step:number; lastSeen:number|null; heartbeat:string|null;
-  seconds:number; rx:number; tx:number; drops:number; errors:number; latest:{rxBps:number;txBps:number;at:number}|null;
+  agentId?:string; nodes?:{id:string;name:string;mode:string}[];
+  seconds:number; rx:number; tx:number; drops:number|null; errors:number|null; latest:{rxBps:number;txBps:number;at:number}|null;
   points:Point[]; top:{host:string;bytes:number;requests:number}[] };
 const muted = "text-xs text-slate-500 dark:text-slate-400";
 const panel = "rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900";
@@ -52,6 +54,7 @@ function Timeline({ data }: { data: Report }) {
 }
 
 export function NetworkTab({sample}: {sample?: (hours:number)=>Report}) {
+  const [agent,setAgent]=useState("");
   const [hours,setHours]=useState(1);
   const [update,refresh]=useState(0);
   const [data,setData]=useState<Report|null>(null);
@@ -60,10 +63,10 @@ export function NetworkTab({sample}: {sample?: (hours:number)=>Report}) {
     const controller=new AbortController();
     async function load(){
       try {
-        const r=sample ? sample(hours) : await apiFetch<Report|{configured:false}>(`/api/v1/network?hours=${hours}`,{signal:controller.signal});
+        const r=sample ? sample(hours) : await apiFetch<Report|{configured:false}>(`/api/v1/network?hours=${hours}&agentId=${encodeURIComponent(agent)}`,{signal:controller.signal});
         if (controller.signal.aborted) return;
         setData(r.configured?r:null);
-        setMessage(r.configured?"":"此控制台尚未绑定本机网卡采集器。");
+        setMessage(r.configured?"":"请部署统一 Agent 或绑定本机网卡采集器。");
       } catch {
         if(!controller.signal.aborted){setData(null);setMessage("读取网络指标失败，请稍后刷新。");}
       }
@@ -71,7 +74,7 @@ export function NetworkTab({sample}: {sample?: (hours:number)=>Report}) {
     void load();
     const timer=setInterval(load,60000);
     return ()=>{controller.abort();clearInterval(timer);};
-  },[hours,update,sample]);
+  },[hours,update,sample,agent]);
   const online=!!data?.heartbeat && data.end-Date.parse(data.heartbeat)<120000;
   const sum=(key:"known"|"requests"|"client"|"server"|"bytes")=>data?.points.reduce((n,p)=>n+p[key],0)??0;
   const known=sum("known");
@@ -79,7 +82,12 @@ export function NetworkTab({sample}: {sample?: (hours:number)=>Report}) {
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <Radio className="h-4 w-4 text-cyan-600 dark:text-cyan-300"/>
-        <b>{data?.name} {data?.device && " / "+data.device}</b>
+        {data?.nodes && data.nodes.length>1 ? <div className="w-60">
+          <Select ariaLabel="网络采集节点" value={data.agentId??""} options={data.nodes.map(n=>({value:n.id,label:n.name}))}
+            onChange={id=>{setData(null);setAgent(id);}}/>
+        </div> : <b>{data?.name}</b>}
+        {data?.device && <b>{data.device}</b>}
+        {agent && !data && message && <button onClick={()=>setAgent("")}>返回默认节点</button>}
         {data && <span className={muted}>{data.latest?"网卡采样正常":"等待连续采样"} · {online?"探针在线":"探针心跳超时"} · {data.lastSeen?"采样于 "+stamp(data.lastSeen):"暂无样本"}</span>}
       </div>
       <div className="flex gap-1 text-xs">{[1,24,168].map(n=><button key={n} aria-pressed={n===hours} onClick={()=>{if(n!==hours){setData(null);setMessage("");setHours(n);}}}
@@ -118,7 +126,7 @@ export function NetworkTab({sample}: {sample?: (hours:number)=>Report}) {
           )}
         </section>
         <section className={panel+" space-y-4 p-4 sm:p-5"}><h3 className="font-semibold">采集覆盖</h3>
-          <p>网卡有效时长 {(100*data.seconds/(hours*3600)).toFixed(1)}% · 丢弃 {data.seconds?data.drops:"—"} · 错误 {data.seconds?data.errors:"—"}</p>
+          <p>网卡有效时长 {(100*data.seconds/(hours*3600)).toFixed(1)}% · 丢弃 {data.seconds?data.drops??"—":"—"} · 错误 {data.seconds?data.errors??"—":"—"}</p>
           <p className={muted+" leading-5"}>网卡包含整机经过该接口的全部流量。API 仅统计已纳入行为分析的请求，响应字节合计 {format(sum("bytes"))}。两者无法直接相减推算数据外发量。</p>
           <p className={muted+" leading-5"}>按分钟更新，超过 150 秒的间隔留空。5xx 占比只使用已记录状态码的请求，未采集期间无法判定业务是否空闲。</p>
         </section>

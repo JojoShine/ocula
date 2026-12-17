@@ -88,3 +88,12 @@ export type LogSourceResult = z.infer<typeof logSourceResult>;
 export function supportsLogSources(stats: unknown): boolean {
   return typeof stats === "object" && stats !== null && "logSources" in stats && stats.logSources === true;
 }
+
+export const sourceStats=z.object({
+  path:z.string(),state:z.string(),confirmedLines:z.number().optional(),skippedLines:z.number().optional(),retries:z.number().optional(),
+});
+export const COLLECTION_STATUS: Record<string, string> = {
+  waiting_file: "等待日志文件", starting: "正在启动", collecting: "采集中",
+  retrying: "上报失败，正在重试", gap: "无法找到续读位置，采集已暂停",
+  error: "采集暂停，请查看 Agent 服务日志",
+};

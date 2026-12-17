@@ -1,3 +1,4 @@
+import { acceptsLogs, desiredPolicy, matchesMode } from "@/lib/agent-policy";
 import { heartbeatStats } from "@/lib/agent-management";
 import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
@@ -47,11 +48,13 @@ export async function POST(req: Request) {
     return jsonError("Invalid heartbeat payload", 400, parsed.error.flatten());
   }
 
-  if (parsed.data.mode && (parsed.data.mode === "logs") !== (auth.agent.mode === "logs")) {
-    return jsonError("Agent token does not match logs mode", 403);
+  if (!matchesMode(auth.agent.mode,parsed.data.mode)) {
+    return jsonError("Agent token does not match registered mode", 403);
   }
   const at = new Date();
+  const policy = auth.agent.mode==="unified" ? desiredPolicy(auth.agent.collectionPolicy) : undefined;
   const stats=parsed.data.statsJson ?? parsed.data.stats;
+  if (stats && policy && !policy.host) delete stats.host;
   const nextStats = stampHost(stats ? heartbeatStats(stats,auth.agent.statsJson,+at) : undefined, +at);
 
   const update = {
@@ -63,7 +66,7 @@ export async function POST(req: Request) {
       ...(nextStats !== undefined ? { statsJson: nextStats as Prisma.InputJsonValue } : {}),
     },
   };
-  if (nextStats?.host) {
+  if (nextStats?.host && !parsed.data.logSourceResult) {
     await prisma.$transaction(async tx => {
       await tx.agentNode.update(update);
       await recordHost(tx, {agentId:auth.agent.id}, at, nextStats.host);
@@ -73,10 +76,10 @@ export async function POST(req: Request) {
   }
 
   const result = parsed.data.logSourceResult;
-  const config = collections(auth.agent.logCollection);
+  const config = policy?.logs===false ? [] : collections(auth.agent.logCollection);
   const smart=supportsSmartLogs(nextStats);
-  const desired = auth.agent.mode === "logs"
-    ? { logCollection:config[0]??null, ...(smart?{logCollections:config}:{}) }
+  const desired = acceptsLogs(auth.agent.mode)
+    ? { ...(policy ? {policy} : {}), logCollection:config[0]??null, ...(smart || policy ?{logCollections:config}:{}) }
     : {};
   if (result) {
     const match = {
@@ -102,7 +105,7 @@ export async function POST(req: Request) {
     }
   } else if (supportsLogSources(nextStats)) {
     const probe = await prisma.agentLogSourceProbe.findUnique({ where: { agentId: auth.agent.id } });
-    if (probe && probe.result === null && probe.expiresAt.getTime() > Date.now()) {
+    if (probe && (probe.action!=="discover" || policy?.discovery!==false) && probe.result === null && probe.expiresAt.getTime() > Date.now()) {
       const source = logCollection.safeParse(probe.source);
       return NextResponse.json({
         ok: true,
@@ -114,7 +117,7 @@ export async function POST(req: Request) {
         },
       });
     }
-    if (smart && auth.agent.mode==="logs" && (!probe || probe.expiresAt<=at)) {
+    if (smart && acceptsLogs(auth.agent.mode) && policy?.discovery!==false && (!probe || probe.expiresAt<=at)) {
       const prior=discovery.safeParse(auth.agent.logDiscovery).data;
       if (!prior || +at-prior.at>=600000) {
         const task={requestId:randomUUID(),action:"discover",expiresAt:new Date(+at+120000)};

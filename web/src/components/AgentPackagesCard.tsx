@@ -18,11 +18,12 @@ import { apiFetch } from "@/lib/ui-types";
 import { appPath } from "@/lib/app-path";
 
 export interface AgentPackagesCardProps {
+  unified?: boolean;
   serverUrl?: string;
   token?: string;
 }
 
-type GuideMode = "sniff" | "proxy" | "mac_proxy";
+type GuideMode = "unified" | "sniff" | "proxy" | "mac_proxy";
 
 const PLACEHOLDER_TOKEN = "<你的采集器_TOKEN>";
 
@@ -128,13 +129,13 @@ function formatBytes(bytes: number | null): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function AgentPackagesCard({ serverUrl, token }: AgentPackagesCardProps = {}) {
+export function AgentPackagesCard({ serverUrl, token, unified=true }: AgentPackagesCardProps = {}) {
   const [data, setData] = useState<AgentPackagesResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [guideOpen, setGuideOpen] = useState(true);
-  const [guideMode, setGuideMode] = useState<GuideMode>("sniff");
+  const [guideMode, setGuideMode] = useState<GuideMode>(unified?"unified":"sniff");
   const [clientOrigin, setClientOrigin] = useState("http://localhost:3000");
 
   useEffect(() => {
@@ -171,7 +172,7 @@ export function AgentPackagesCard({ serverUrl, token }: AgentPackagesCardProps =
 
   const installScriptPath = data?.installScriptPath ?? appPath("/api/v1/agents/install.sh");
   const effectiveServerUrl = (serverUrl?.trim() || `${clientOrigin}${appPath()}`).replace(/\/+$/, "");
-  const hasRealToken = Boolean(token && !isPlaceholderToken(token));
+  const hasRealToken = Boolean(token && !isPlaceholderToken(token)) && (unified === (guideMode==="unified"));
   const effectiveToken = hasRealToken ? token!.trim() : PLACEHOLDER_TOKEN;
 
   const safeServer = escapeSingleQuote(effectiveServerUrl);
@@ -249,9 +250,9 @@ export function AgentPackagesCard({ serverUrl, token }: AgentPackagesCardProps =
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>刷新</span>
           </button>
-          <a href={installScriptPath+"?template=1&server="+encodeURIComponent(effectiveServerUrl)} download="ocula-agent-install.sh" className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-cyan-300 bg-cyan-50 px-3 text-xs font-medium text-cyan-800 hover:bg-cyan-100 dark:border-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-200 dark:hover:bg-cyan-900/60">
+          <a href={installScriptPath+"?template=1&mode="+(guideMode==="unified"?"unified":"sniff")+"&server="+encodeURIComponent(effectiveServerUrl)} download="ocula-agent-install.sh" className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-cyan-300 bg-cyan-50 px-3 text-xs font-medium text-cyan-800 hover:bg-cyan-100 dark:border-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-200 dark:hover:bg-cyan-900/60">
             <FileCode2 className="h-3.5 w-3.5" />
-            <span>下载 install.sh（运行时输入 Token）</span>
+            <span>下载 {guideMode==="unified"?"统一 Agent":"旁路"} 安装脚本</span>
           </a>
         </div>
       </div>
@@ -352,8 +353,21 @@ export function AgentPackagesCard({ serverUrl, token }: AgentPackagesCardProps =
               <div
                 role="tablist"
                 aria-label="部署运行模式切换"
-                className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-900"
+                className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-900"
               >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={guideMode === "unified"}
+                  onClick={() => setGuideMode("unified")}
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                    guideMode === "unified"
+                      ? "bg-cyan-600 text-white shadow-sm hover:bg-cyan-500 dark:bg-cyan-600 dark:text-white dark:hover:bg-cyan-500"
+                      : "text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  Linux 统一 Agent（推荐）
+                </button>
                 <button
                   type="button"
                   role="tab"
@@ -365,7 +379,7 @@ export function AgentPackagesCard({ serverUrl, token }: AgentPackagesCardProps =
                       : "text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
                   }`}
                 >
-                  Linux 零改 Nginx 旁路抓包 (推荐)
+                  Linux 旁路抓包
                 </button>
                 <button
                   type="button"
@@ -392,11 +406,18 @@ export function AgentPackagesCard({ serverUrl, token }: AgentPackagesCardProps =
               </div>
               <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
                 <Terminal className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
-                <span>{guideMode === "sniff" ? "无需改动业务或 Nginx 配置" : guideMode === "proxy" ? "可和 Linux 旁路服务同机运行" : "前台启动，无需 root 权限"}</span>
+                <span>{guideMode==="unified" ? "单服务 · 单凭据 · 统一心跳" : guideMode === "sniff" ? "无需改动业务或 Nginx 配置" : guideMode === "proxy" ? "可和 Linux 旁路服务同机运行" : "前台启动，无需 root 权限"}</span>
               </span>
             </div>
 
-            <div className="space-y-3.5">
+            {guideMode==="unified" ? <div className="space-y-3 text-xs leading-6">
+              <p>1. 在「部署与维护」创建统一 Agent 凭据，校验并上传与 Linux 架构匹配的 0.4.0 或更新版本。</p>
+              <CommandBlock label="2. 前台验证（以 amd64 为例）" copyKey="unified" copiedKey={copiedKey}
+                onCopy={(k,t)=>void handleCopy(k,t)}
+                command={`chmod +x ocula-agent-linux-amd64
+sudo ./ocula-agent-linux-amd64 --mode unified --server '${safeServer}' --token '${unified?safeToken:PLACEHOLDER_TOKEN}' --iface lo --ports auto`}/>
+              <p>3. 在「节点与健康 → 采集设置」调整模块，在「日志源」验证并确认文件。常驻服务请使用统一 Agent 安装脚本或 SSH 部署。</p>
+            </div> : <div className="space-y-3.5">
               {/* Step 1 */}
               <div className="rounded-lg border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900/90">
                 <div className="mb-2.5 flex items-center gap-2">
@@ -514,13 +535,13 @@ export function AgentPackagesCard({ serverUrl, token }: AgentPackagesCardProps =
                   />
                 )}
               </div>
-            </div>
+            </div>}
 
             {!hasRealToken && (
               <div className="flex items-start gap-2 rounded-lg border border-amber-300/90 bg-amber-50/90 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/50 dark:text-amber-200">
                 <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
                 <span>
-                  先在本页上方点击「创建采集器」（生成 Token 与安装命令）生成专属 Token，上方命令会自动替换。
+                  请在「部署与维护」生成与当前模式匹配的专属 Token。
                 </span>
               </div>
             )}

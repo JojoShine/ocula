@@ -146,9 +146,9 @@ export const GLOSSARY: Record<GlossaryKey, GlossaryEntry> = {
   },
   agent_modes: {
     key: "agent_modes",
-    title: "采集模式 sniff / proxy / mirror / HAR",
+    title: "统一 Agent 与独立采集模式",
     summary:
-      "Linux 支持旁路抓包（sniff），无需改动 Nginx。反向代理（proxy）需要接入所选流量，支持 Linux 与 macOS。也可使用流量镜像（mirror）或离线 HAR 导入。",
+      "统一 Agent 在 Linux 上由一个节点管理主机监控、服务与日志发现、多文件采集和可选的 HTTP 旁路采集。也可单独部署访问日志（logs）或旁路抓包（sniff）。反向代理（proxy）需要接入所选流量，支持 Linux 与 macOS。也可使用流量镜像（mirror）或离线 HAR 导入。",
     why: "Linux 可以让旁路抓包和反向代理独立同机运行。2 分钟内上报心跳的探针计为在线。",
   },
   closure_rate: {

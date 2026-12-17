@@ -1,0 +1,2 @@
+ALTER TABLE "AgentNode" ADD COLUMN "collectionPolicy" JSONB;
+ALTER TABLE "ApiVisit" ADD COLUMN "observedBy" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];

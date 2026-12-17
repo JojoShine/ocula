@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -24,7 +25,7 @@ import (
 	"ocula/agent/internal/reporter"
 )
 
-const agentVersion = "0.3.1"
+const agentVersion = "0.4.0"
 
 type AgentConfig struct {
 	HostMetrics *hostmetrics.Config `json:"hostMetrics,omitempty"`
@@ -130,7 +131,7 @@ func main() {
 		flagShowVer            bool
 	)
 
-	flag.StringVar(&flagMode, "mode", "", "Capture mode: proxy | mirror | replay | sniff | logs")
+	flag.StringVar(&flagMode, "mode", "", "Capture mode: proxy | mirror | replay | sniff | logs | unified")
 	flag.StringVar(&flagListen, "listen", "", "Listen address for proxy/mirror mode (e.g. :18080)")
 	flag.StringVar(&flagTarget, "target", "", "Upstream target URL for proxy mode (e.g. http://127.0.0.1:18090)")
 	flag.StringVar(&flagServer, "server", "", "Ocula console base URL (e.g. http://127.0.0.1:3000)")
@@ -208,12 +209,22 @@ func main() {
 		logger.Fatal("rawEvidenceHost is supported only in sniff mode")
 	}
 	switch cfg.Mode {
-	case protocol.ModeProxy, protocol.ModeMirror, protocol.ModeReplay, protocol.ModeSniff, protocol.ModeLogs:
+	case protocol.ModeProxy, protocol.ModeMirror, protocol.ModeReplay, protocol.ModeSniff, protocol.ModeLogs, protocol.ModeUnified:
 	default:
-		logger.Fatalf("unsupported --mode %q (expected proxy|mirror|replay|sniff|logs)", cfg.Mode)
+		logger.Fatalf("unsupported --mode %q (expected proxy|mirror|replay|sniff|logs|unified)", cfg.Mode)
 	}
 
-	if cfg.Mode == protocol.ModeLogs {
+	if cfg.Mode == protocol.ModeUnified {
+		if runtime.GOOS != "linux" {
+			logger.Fatal("unified mode requires Linux")
+		}
+		if cfg.LogStateDir == "/var/lib/ocula-agent-logs" {
+			cfg.LogStateDir = "/var/lib/ocula-agent-unified"
+		}
+		cfg.IncludeEphemeralRaw = false
+		detector.ConfigureBehaviorKey(cfg.Token)
+	}
+	if cfg.Mode == protocol.ModeLogs || cfg.Mode == protocol.ModeUnified {
 		if err := runLogs(cfg, logger); err != nil {
 			logger.Fatalf("log Agent: %v", err)
 		}

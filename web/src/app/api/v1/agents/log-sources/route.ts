@@ -1,3 +1,4 @@
+import { acceptsLogs, desiredPolicy } from "@/lib/agent-policy";
 import { posix } from "node:path";
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
@@ -24,9 +25,11 @@ export async function POST(req: Request) {
   const input = parsed.data;
   const agent = await prisma.agentNode.findUnique({
     where: { id: input.agentId },
-    select: { status: true, lastHeartbeatAt: true, statsJson: true },
+    select: { mode:true, collectionPolicy:true, status: true, lastHeartbeatAt: true, statsJson: true },
   });
   if (!agent || agent.status !== "active") return jsonError("采集 Agent 不可用", 404);
+  if (input.action==="discover" && agent.mode==="unified" && !desiredPolicy(agent.collectionPolicy).discovery)
+    return jsonError("请在节点采集设置中开启自动发现",409);
   if (!supportsLogSources(agent.statsJson)) return jsonError("此 Agent 版本尚不支持日志源检查", 409);
 
   const now = Date.now();
@@ -115,13 +118,15 @@ export async function PATCH(req: Request) {
     });
     if (!changed.count) return jsonError("发现结果已更新，请刷新",409);
   } else {
-    if (agent.mode!=="logs") return jsonError("请选择日志采集模式的 Agent",409);
+    if (!acceptsLogs(agent.mode)) return jsonError("请选择日志采集模式的 Agent",409);
     const current=collections(agent.logCollection);
     const multi=action==="add" || action==="remove";
     if (multi && !supportsSmartLogs(agent.statsJson)) return jsonError("请升级 Agent 后再管理多个日志源",409);
     if (!multi && current.length>1) return jsonError("请指定需要操作的日志源",409);
     let next:typeof current=[];
     if (action==="start" || action==="add") {
+      if (agent.mode==="unified" && !desiredPolicy(agent.collectionPolicy).logs)
+        return jsonError("请在节点采集设置中开启日志采集",409);
       const probe=await prisma.agentLogSourceProbe.findUnique({where:{agentId}});
       const verified=logSourceResult.safeParse(probe?.result);
       const settings=logCollection.safeParse(probe?.source);
@@ -144,7 +149,7 @@ export async function PATCH(req: Request) {
     const data={logCollection:next.length>1?next:next[0]??Prisma.DbNull};
     if (multi) {
       const updated=await prisma.agentNode.updateMany({
-        where:{id:agentId,status:"active",mode:"logs",logCollection:{equals:agent.logCollection??Prisma.DbNull}},data,
+        where:{id:agentId,status:"active",mode:agent.mode,logCollection:{equals:agent.logCollection??Prisma.DbNull}},data,
       });
       if (!updated.count) return jsonError("日志源已更新，请刷新后重试",409);
     } else await prisma.agentNode.update({where:{id:agentId},data});

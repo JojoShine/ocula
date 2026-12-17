@@ -90,3 +90,32 @@ func TestHeartbeatMultipleCollectionsAndLegacyFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestUnifiedHeartbeatSync(t *testing.T) {
+	replies := []string{
+		`{"ok":true,"policy":{"host":true,"logs":true,"network":false,"discovery":true},"logCollections":[{"path":"/a"},{"path":"/b"}]}`,
+		`{"ok":true,"policy":{"host":false,"logs":false,"network":true,"discovery":false},"logCollections":[{"path":"/a"}],"logSourceProbe":{"action":"discover","id":"x"}}`,
+	}
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var message protocol.HeartbeatRequest
+		if err := json.NewDecoder(r.Body).Decode(&message); err != nil || message.Mode != "unified" || message.Stats.Modules == nil || !message.Stats.SmartLogs || len(replies) == 0 {
+			t.Error("unexpected heartbeat")
+			w.WriteHeader(400)
+			return
+		}
+		_, _ = io.WriteString(w, replies[0])
+		replies = replies[1:]
+	}))
+	defer hub.Close()
+	var policy protocol.CollectionPolicy
+	var files []protocol.LogCollection
+	rep := New(Config{ServerURL: hub.URL, Mode: "unified", Modules: func() protocol.ModuleStatus { return protocol.ModuleStatus{Applied: policy} },
+		OnPolicy:         func(p protocol.CollectionPolicy) { policy = p },
+		OnLogCollections: func(s []protocol.LogCollection) { files = s }})
+	if err := rep.SendHeartbeat(context.Background()); err != nil || !policy.Host || len(files) != 2 {
+		t.Fatalf("start %v", err)
+	}
+	if err := rep.SendHeartbeat(context.Background()); err != nil || !policy.Network || len(files) != 0 {
+		t.Fatalf("pause %v", err)
+	}
+}

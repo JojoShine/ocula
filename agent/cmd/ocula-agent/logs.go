@@ -35,9 +35,9 @@ func runLogs(cfg AgentConfig, logger *log.Logger) error {
 	}
 	workers := map[string]*worker{}
 	var mu sync.Mutex
-	rep := reporter.New(reporter.Config{
+	config := reporter.Config{
 		HostSample: hostmetrics.New(cfg.HostMetrics),
-		ServerURL:  cfg.Server, Token: cfg.Token, Mode: protocol.ModeLogs, AgentVersion: agentVersion,
+		ServerURL:  cfg.Server, Token: cfg.Token, Mode: cfg.Mode, AgentVersion: agentVersion,
 		HeartbeatInterval: time.Duration(cfg.HeartbeatSec) * time.Second, Logger: logger,
 		LogStats: func() []protocol.LogCollectionStats {
 			mu.Lock()
@@ -55,12 +55,28 @@ func runLogs(cfg AgentConfig, logger *log.Logger) error {
 			}
 			updates <- source
 		},
-	})
+	}
+	var modules *moduleManager
+	if cfg.Mode == protocol.ModeUnified {
+		modules = newModuleManager(ctx, cfg, logger)
+		config.HostSample = modules.sample
+		config.Modules = modules.status
+		config.OnPolicy = modules.apply
+		config.BatchSize = cfg.BatchSize
+		config.QueueCapacity = cfg.QueueCapacity
+		config.FlushInterval = time.Duration(cfg.FlushIntervalMs) * time.Millisecond
+	}
+	rep := reporter.New(config)
+	if modules != nil {
+		modules.sink = rep
+	}
 	rep.Start()
 	defer func() {
 		shutdown, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
-		_ = rep.Close(shutdown)
+		if err := rep.Close(shutdown); err != nil {
+			logger.Printf("flush: %v", err)
+		}
 	}()
 
 	reconcile := func(sources []protocol.LogCollection) {
@@ -105,6 +121,9 @@ func runLogs(cfg AgentConfig, logger *log.Logger) error {
 		}
 	}
 	defer reconcile(nil)
+	if modules != nil {
+		defer modules.shutdown()
+	}
 	for {
 		select {
 		case <-ctx.Done():

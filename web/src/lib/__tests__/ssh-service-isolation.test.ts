@@ -68,6 +68,26 @@ it("deploys both modes on the same Linux target and removes only the proxy on re
   }
 });
 
+it("uses isolated Linux paths for unified SSH install and uninstall",async()=>{
+  const distDir=await fs.mkdtemp(path.join(os.tmpdir(),"ocula-unified-"));
+  const ssh={host:"linux.example.test",password:"fixture-only",mode:"unified" as const};
+  try {
+    await fs.writeFile(path.join(distDir,"ocula-agent-linux-amd64"),"fixture-agent-binary");
+    transport.commands.length=0;
+    const result=await sshDeployAgent({...ssh,distDir,serverUrl:"https://console.example.test",token:"fixture_token"});
+    expect(result.ok).toBe(true);
+    expect(transport.commands.join("\n")).toContain("test ! -e /etc/ocula/agent-unified.json");
+    expect(transport.commands.join("\n")).toContain("systemctl enable --now ocula-agent-unified");
+    expect((await sshUninstallAgent(ssh)).ok).toBe(true);
+    const cmds=transport.commands.join("\n");
+    expect(cmds).toContain("systemctl disable --now ocula-agent-unified;");
+    expect(cmds).not.toContain("ocula-agent-logs");
+    expect(cmds).not.toContain("/etc/ocula/agent.json");
+  } finally {
+    await fs.rm(distDir,{recursive:true,force:true});
+  }
+});
+
 it("checks release and checksum before upgrading only the selected service with rollback",async()=>{
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),"ocula-upgrade-"));
   vi.stubEnv("OCULA_AGENT_DIST_DIR",dir);

@@ -5,7 +5,7 @@ import { CheckCircle2, FileSearch, FolderSearch, RefreshCw } from "lucide-react"
 import { Checkbox, Input, Textarea } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import {
-  logCollection,
+  logCollection, sourceStats, COLLECTION_STATUS,
   logSourcePath,
   supportsLogSources, supportsSmartLogs, serviceNames, sourceNames,
   type LogSourceCandidate,
@@ -16,9 +16,6 @@ import type { LogDiscoveryView } from "@/lib/log-discovery";
 import { z } from "zod";
 import { apiFetch, type AgentNodeDTO } from "@/lib/ui-types";
 
-const sourceStats=z.object({
-  path:z.string(),state:z.string(),confirmedLines:z.number().optional(),skippedLines:z.number().optional(),retries:z.number().optional(),
-});
 type ListedCandidate=LogSourceCandidate & Partial<LogDiscoveryView["candidates"][number]>;
 type Action = "discover" | "verify";
 type ProbeStatus = { status: "pending" | "expired" } | { status: "completed"; result: LogSourceResult };
@@ -36,20 +33,15 @@ const STATUS_LABEL: Record<LogSourceVerification["status"], string> = {
   invalid_path: "请输入目标机上的有效绝对路径",
 };
 const FORMAT_LABEL = { combined: "Nginx / Apache 访问日志", json: "JSON 访问日志", nginx: "Nginx 自定义日志", haian_dedicated: "六列访问日志" };
-const COLLECTION_STATUS: Record<string, string> = {
-  waiting_file: "等待日志文件", starting: "正在启动", collecting: "采集中",
-  retrying: "上报失败，正在重试", gap: "无法找到续读位置，采集已暂停",
-  error: "采集暂停，请查看 Agent 服务日志",
-};
-
 export function LogSourcesPanel({
-  agents, loading, onRefresh,
+  agents, loading, onRefresh, initialAgent="",
 }: {
+  initialAgent?: string;
   agents: AgentNodeDTO[];
   loading: boolean;
   onRefresh: () => void;
 }) {
-  const [agentId, setAgentId] = useState("");
+  const [agentId, setAgentId] = useState(initialAgent);
   const [path, setPath] = useState("");
   const [candidates, setCandidates] = useState<LogSourceCandidate[] | null>(null);
   const [verification, setVerification] = useState<LogSourceVerification | null>(null);
@@ -67,7 +59,9 @@ export function LogSourcesPanel({
 
   const agent = agents.find((item) => item.id === agentId);
   const canVerify = !!agent?.online && supportsLogSources(agent.statsJson);
-  const collectingAgent = agent?.mode === "logs";
+  const collectingAgent = agent?.mode === "logs" || agent?.mode === "unified";
+  const paused = agent?.collectionPolicy?.logs===false;
+  const discoveryOff = agent?.collectionPolicy?.discovery===false;
   const smart=supportsSmartLogs(agent?.statsJson);
   const [view,setView]=useState<LogDiscoveryView|null>(null);
   const [revision,setRevision]=useState(0);
@@ -272,7 +266,7 @@ export function LogSourcesPanel({
         <div key={activeSource.path} className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-slate-50 p-3 text-sm dark:bg-slate-800/50">
           <div className="min-w-0 space-y-1">
             <p className="font-medium text-slate-900 dark:text-slate-100">
-              {agent.online ? COLLECTION_STATUS[stats?.state ?? ""] ?? "等待 Agent 接收配置" : "Agent 离线"}
+              {paused ? "采集已暂停，保留文件进度" : agent.online ? COLLECTION_STATUS[stats?.state ?? ""] ?? "等待 Agent 接收配置" : "Agent 离线"}
             </p>
             <p className="break-all font-mono text-slate-700 dark:text-slate-200">{activeSource.path}</p>
             {typeof stats?.confirmedLines === "number" && <p className="text-slate-500 dark:text-slate-400">
@@ -289,9 +283,9 @@ export function LogSourcesPanel({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h4 className="text-sm font-medium text-slate-900 dark:text-slate-100">自动发现</h4>
-              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{smart ? (collectingAgent?"约每 10 分钟检查一次，确认后才采集，最多同时采集 8 个文件。":"根据运行中的服务、配置与写入情况推荐访问日志。"):"检查 Nginx 配置与常见路径。升级到 0.3.0 可启用智能发现。"}</p>
+              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{discoveryOff ? "自动发现已关闭，可在节点采集设置中开启。" : smart ? (collectingAgent?"约每 10 分钟检查一次，确认后才采集，最多同时采集 8 个文件。":"根据运行中的服务、配置与写入情况推荐访问日志。"):"检查 Nginx 配置与常见路径。升级到 0.3.0 可启用智能发现。"}</p>
             </div>
-            <button type="button" className={SECONDARY_BUTTON} disabled={!canVerify || !!pending || saving}
+            <button type="button" className={SECONDARY_BUTTON} disabled={!canVerify || discoveryOff || !!pending || saving}
               onClick={() => void runProbe("discover")}>发现日志</button>
           </div>
           {smart && view && <div className="space-y-1 text-xs text-slate-500 dark:text-slate-400">
@@ -397,7 +391,7 @@ export function LogSourcesPanel({
             {verification.modifiedAt && <span>最近修改 {new Date(verification.modifiedAt).toLocaleString("zh-CN")}</span>}
           </div>
           {collectingAgent && verifiedRequest && (
-            <button type="button" disabled={!canVerify || saving || !!pending}
+            <button type="button" disabled={!canVerify || paused || saving || !!pending}
               className="rounded-lg bg-cyan-600 px-3 py-2 text-sm font-medium text-white hover:bg-cyan-500 disabled:opacity-50"
               onClick={() => void changeCollection(smart?"add":"start")}>{active.some(s=>s.path===path)?"更新日志源":active.length?(smart?"添加并采集":"应用日志源"):"开始采集"}</button>
           )}

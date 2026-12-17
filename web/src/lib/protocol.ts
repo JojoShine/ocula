@@ -20,7 +20,7 @@ export type AuthType = z.infer<typeof AuthTypeSchema>;
 export const SensitivityLevelSchema = z.enum(["L1", "L2", "L3", "L4"]);
 export type SensitivityLevel = z.infer<typeof SensitivityLevelSchema>;
 
-export const AgentModeSchema = z.enum(["sniff", "proxy", "mirror", "replay", "logs"]);
+export const AgentModeSchema = z.enum(["sniff", "proxy", "mirror", "replay", "logs", "unified"]);
 export type AgentMode = z.infer<typeof AgentModeSchema>;
 
 export const IngestFindingSchema = z.object({

@@ -25,11 +25,12 @@ const (
 )
 
 const (
-	ModeProxy  = "proxy"
-	ModeMirror = "mirror"
-	ModeReplay = "replay"
-	ModeSniff  = "sniff"
-	ModeLogs   = "logs"
+	ModeProxy   = "proxy"
+	ModeMirror  = "mirror"
+	ModeReplay  = "replay"
+	ModeSniff   = "sniff"
+	ModeLogs    = "logs"
+	ModeUnified = "unified"
 )
 
 const (
@@ -170,9 +171,25 @@ type IngestBatchRequest struct {
 	Events       []IngestEvent `json:"events"`
 }
 
+type CollectionPolicy struct {
+	Host      bool `json:"host"`
+	Network   bool `json:"network"`
+	Discovery bool `json:"discovery"`
+	Logs      bool `json:"logs"`
+}
+
+type ModuleStatus struct {
+	Applied      CollectionPolicy `json:"applied"`
+	NetworkState string           `json:"networkState"`
+	Interface    string           `json:"iface"`
+	Ports        string           `json:"ports"`
+	Captured     int64            `json:"captured"`
+}
+
 // HeartbeatStats reports runtime health metrics of the capture agent.
 type HeartbeatStats struct {
-	Host *hostmetrics.Snapshot `json:"host,omitempty"`
+	Modules *ModuleStatus         `json:"modules,omitempty"`
+	Host    *hostmetrics.Snapshot `json:"host,omitempty"`
 
 	Queued         int                  `json:"queued"`
 	SentEvents     int64                `json:"sentEvents"`
