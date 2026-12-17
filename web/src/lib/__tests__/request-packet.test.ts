@@ -9,7 +9,7 @@ import {
 } from "../request-packet";
 
 describe("request packet preview", () => {
-  it("shows password and authorization field names without credential values in legacy fallback mode", () => {
+  it("shows password and authorization field names without credential values when only a masked preview is available", () => {
     const bodyPreview = sanitizeRequestBodyPreview({
       kind: "json",
       shape:
@@ -18,8 +18,11 @@ describe("request packet preview", () => {
     const html = renderToStaticMarkup(
       React.createElement(RequestPacketView, {
         method: "POST",
-        path: "/surveys/api/auth/login",
+        path: "/surveys/api/auth/login?name=fixture-query-value",
+        httpStatus: 200,
+        maskedResponseSnippet: '{"ok":true}',
         request: {
+          queryKeys: ["name"],
           bodyPreview,
           headerKeys: ["content-type", "cookie", "authorization"],
           contentType: "application/json; private=fixture-query-secret",
@@ -27,8 +30,11 @@ describe("request packet preview", () => {
         },
       })
     );
-    expect(html).toContain("查看报文");
-    expect(html).toContain("该条为改造前的历史旧证据");
+    expect(html).not.toContain("历史旧证据");
+    expect(html).toContain("查询参数名");
+    expect(html).toContain("响应片段（脱敏）");
+    expect(html).toContain("HTTP 200");
+    expect(html).toContain("true");
     expect(html).toContain("POST /surveys/api/auth/login");
     expect(html).toContain("content-type: application/json");
     expect(html).toContain("cookie: [已遮蔽]");
@@ -48,6 +54,7 @@ describe("request packet preview", () => {
     );
     expect(html).toContain("这条证据未记录请求头");
     expect(html).toContain("这条证据未记录请求体");
+    expect(html).toContain("这条证据未记录响应片段");
   });
 
   it("formats raw HTTP request verbatim with Authorization, Cookie, and pretty JSON option", () => {

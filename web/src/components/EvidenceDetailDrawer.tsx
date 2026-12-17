@@ -175,7 +175,7 @@ export function EvidenceDetailDrawer({
               </span>
               {hasSnapshot && (
                 <span className="rounded border border-cyan-300 bg-cyan-50 px-1.5 py-0.5 text-[11px] font-semibold text-cyan-800 dark:border-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300">
-                  完整报文
+                  {activeRawPacket?.truncated ? "截断报文" : "完整报文"}
                 </span>
               )}
             </div>
@@ -282,7 +282,9 @@ export function EvidenceDetailDrawer({
               <span>
                 {isLocallyShredded
                   ? "该证据的加密原始快照已销毁，下方仅展示历史脱敏摘要。"
-                  : "该条证据未保存加密原始快照，下方展示当时记录的脱敏摘要。"}
+                  : evidence.agent?.mode === "unified"
+                    ? "统一 Agent 不上传原始报文。下方显示该次风险命中时保留的脱敏信息，未记录的内容无法还原。"
+                    : "该条证据未保存加密原始快照，下方展示当时记录的脱敏摘要。"}
               </span>
             </div>
           )}

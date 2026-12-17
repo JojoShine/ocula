@@ -87,4 +87,56 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("merges observations in either or
   expect((await patch(policy)).status).toBe(200);
   expect((await (await pulse()).json()).logCollections[0].path).toBe(file);
   expect((await prisma.agentNode.findUniqueOrThrow({where:{id:agentId}})).mode).toBe(mode);
+
+  // A dedicated log can have a fixed authority but no byte field, while a
+  // general log on the same machine falls back to its IP when Host is absent.
+  const ip="192.0.2.77";
+  expect((await patch({...policy,network:true})).status).toBe(200);
+  await prisma.agentNode.update({where:{id:agentId},data:{
+    logCollection:[{path:file,host:host+":81"},{path:"/var/log/general.log",host:ip}],
+    statsJson:{modules:{ports:"81",iface:"eth0",networkState:"running",captured:0,applied:{...policy,network:true}}},
+  }});
+  const log=(p:string)=>({...event(p),host:host+":81",responseBytes:0});
+  const general=(p:string)=>({...event(p),host:ip});
+  const wire=(p:string,ms=42)=>({...event(p,ms),trafficFingerprint:randomUUID().replaceAll("-","")});
+  const logFirst="/api/log-first",later="/api/later",fallback="/api/fallback",alias="/api/alias";
+  expect((await batch([log(logFirst),log(logFirst)],"e")).status).toBe(200);
+  expect((await batch([general(fallback)],"f")).status).toBe(200);
+  const packet=wire(logFirst);
+  expect((await batch([packet,wire(logFirst,43),wire(later),wire(fallback),wire(alias)])).status).toBe(200);
+  expect((await batch([packet])).status).toBe(200);
+  expect((await batch([log(later)],"1")).status).toBe(200);
+  expect((await batch([general(alias)],"2")).status).toBe(200);
+  const paired=await prisma.apiVisit.findMany({where:{agentId,endpoint:{normalizedPath:{in:[logFirst,later,fallback,alias]}}},include:{endpoint:{include:{asset:true}}}});
+  expect(paired).toHaveLength(5);
+  for(const row of paired){
+    expect(row.observedBy).toHaveLength(2);
+    expect(row.observedBy).toContain("network");
+    expect(row.bytes).toBe(321);
+    const hits=row.endpoint.normalizedPath===logFirst?2:1;
+    expect(row.endpoint).toMatchObject({asset:{host},observedPort:81,hitCount:hits,avgResponseBytes:321,statusCodesJson:{"200":hits}});
+  }
+  const distinct="/api/separate";
+  expect((await batch([wire(distinct)])).status).toBe(200);
+  expect((await batch([{...log(distinct),responseBytes:50}, {...log(distinct),host:host+":82"},
+    {...log(distinct),host:"other.example.test:81"},{...log(distinct),statusCode:404},
+    {...log(distinct),occurredAt:new Date(second+1000).toISOString()}],"3")).status).toBe(200);
+  expect(await prisma.apiVisit.count({where:{agentId,endpoint:{normalizedPath:distinct}}})).toBe(6);
+
+  const race="/api/alias-race";
+  const both=await Promise.all([batch([general(race)],"4"),batch([wire(race)])]);
+  expect(both.map(r=>r.status)).toEqual([200,200]);
+  expect(await prisma.apiVisit.count({where:{agentId,endpoint:{normalizedPath:race}}})).toBe(1);
+  const ambiguous="/api/ambiguous";
+  await batch([wire(ambiguous),{...wire(ambiguous,77),host:"192.0.2.88"}]);
+  await batch([general(ambiguous)],"5");
+  expect(await prisma.apiVisit.count({where:{agentId,endpoint:{normalizedPath:ambiguous}}})).toBe(3);
+
+  await prisma.agentNode.update({where:{id:agentId},data:{
+    statsJson:{modules:{ports:"81,82",iface:"eth0",networkState:"running",captured:0,applied:{...policy,network:true}}},
+  }});
+  const multi="/api/multi";
+  await batch([wire(multi)]);
+  await batch([log(multi)],"6");
+  expect(await prisma.apiVisit.count({where:{agentId,endpoint:{normalizedPath:multi}}})).toBe(2);
 },20000);

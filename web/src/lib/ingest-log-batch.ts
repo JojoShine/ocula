@@ -1,3 +1,4 @@
+import type { CaptureScope } from "./unified-overlap";
 import { createHash } from "node:crypto";
 import prisma from "@/lib/prisma";
 import { parseAssetAuthority } from "@/lib/asset-host";
@@ -9,6 +10,7 @@ export async function ingestLogBatch(
   logBatch: NonNullable<IngestBatchRequest["logBatch"]>,
   events: IngestEvent[],
   unified = false,
+  captureScope?: CaptureScope,
 ) {
   if (events.length > 100 || events.some((event) => !parseAssetAuthority(event.host) ||
     !event.normalizedPath.startsWith("/") || event.normalizedPath !== event.rawPath || /[?#\x00-\x1f\x7f]/u.test(event.normalizedPath))) {
@@ -43,7 +45,7 @@ export async function ingestLogBatch(
     }
 
     const summary = await ingestEvents(metadata, { agentId, db: tx, metadataOnly: true,
-      ...(unified ? { unifiedSource: "log:"+streamId } : {}) });
+      ...(unified ? { unifiedSource: "log:"+streamId, captureScope } : {}) });
     return { status: "saved", summary } as const;
   }, { isolationLevel: unified ? "ReadCommitted" : "Serializable", timeout: 15_000 });
 }

@@ -17,6 +17,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { hasRawHttpPacket } from "@/lib/request-packet";
 import { BehaviorDetail } from "@/components/BehaviorTab";
 import { EvidenceDetailDrawer } from "@/components/EvidenceDetailDrawer";
 import { Input } from "@/components/ui/Input";
@@ -839,7 +840,7 @@ export function FactsTab({
                     <TermTooltip termKey="masked_evidence" />
                   </span>
                   <span className="inline-flex items-center text-slate-500 dark:text-slate-400">
-                    点击任一证据直接查看完整 HTTP 请求与响应报文（加密持久化，重启不丢失）
+                    点击证据查看请求与响应，原始快照仅在已保存且可用时显示
                     <TermTooltip termKey="ephemeral_plaintext" />
                   </span>
                 </div>
@@ -912,12 +913,14 @@ export function FactsTab({
                                 {reason || `命中 ${ev.matchedCount} 条`}
                               </span>
                             </div>
-                            {(Boolean(ev.rawPacket) ||
-                              ev.hasEphemeralPlaintext ||
-                              ev.ephemeralAvailable) && (
+                            {hasRawHttpPacket(ev.rawPacket) ? (
                               <span className="inline-flex shrink-0 items-center gap-1 rounded border border-cyan-300 bg-cyan-50 px-1.5 py-0.5 text-[11px] font-medium text-cyan-800 dark:border-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300">
                                 <Eye className="h-3 w-3" />
-                                完整报文
+                                {ev.rawPacket.truncated ? "截断报文" : "完整报文"}
+                              </span>
+                            ) : (
+                              <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                {ev.maskedResponseSnippet || ev.agent?.mode==="unified" && !reason ? "脱敏报文" : "脱敏摘要"}
                               </span>
                             )}
                           </div>

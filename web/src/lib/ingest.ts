@@ -1,7 +1,8 @@
 import { runtimeRules, matchThresholds } from "./runtime-rules";
 import type { BehaviorRuleCode } from "./behavior-rules";
 import { classify, responseKind } from "./endpoint-kind";
-import { findOverlap, recordVisit } from "./behavior";
+import { recordVisit } from "./behavior";
+import { type CaptureScope, findOverlap, matchedAverage, removeFallbackHit } from "./unified-overlap";
 import { parseAssetAuthority } from "./asset-host";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { z } from "zod";
@@ -1143,6 +1144,7 @@ export class PrismaIngestStore implements IngestStore {
 export interface IngestOptions {
   liveTraffic?: boolean;
   unifiedSource?: string;
+  captureScope?: CaptureScope;
   agentId?: string | null;
   sniffTraffic?: boolean;
   metadataOnly?: boolean;
@@ -1207,7 +1209,10 @@ export async function ingestEvents(
     result.processedEvents += 1;
     const authority = parseAssetAuthority(event.host);
     if (!authority) continue;
-    const { host, port: observedPort } = authority;
+    const { host } = authority;
+    const { unifiedSource: source, captureScope: scope } = options;
+    const observedPort = source === "network" && !authority.port && scope?.hosts.includes(host)
+      ? scope.port : authority.port;
     const method = event.method.trim().toUpperCase();
     const normalizedPath = event.normalizedPath?.trim()
       ? event.normalizedPath.trim()
@@ -1261,6 +1266,11 @@ export async function ingestEvents(
     // The asset write serializes the endpoint counter and cross-source match.
     // Log receipts already provide a transaction. Live events need their own.
     const observe = async (db: PrismaClientLike) => {
+      // IP fallback and Host can lock different assets. Serialize their
+      // matching within one node, including concurrent log and network batches.
+      if (scope?.fallbackIp && agentId) {
+        await db.$queryRaw`SELECT 1::int FROM pg_advisory_xact_lock(hashtextextended(${agentId},0))`;
+      }
       // 1. Upsert Asset
       let existingAsset = await db.asset.findUnique({ where: { host } });
       if (!existingAsset && options.unifiedSource) {
@@ -1298,7 +1308,6 @@ export async function ingestEvents(
       });
 
       const responseBytes = Math.max(0, Math.round(event.responseBytes ?? 0));
-      const source = options.unifiedSource;
       const eligible = source && agentId && !asset.inventoryExcluded && asset.exposure !== "internal";
       if (eligible && existingEndpoint && source==="network" && event.trafficFingerprint) {
         const seen = await db.apiVisit.findFirst({where:{
@@ -1307,9 +1316,16 @@ export async function ingestEvents(
         },select:{id:true}});
         if (seen) return null;
       }
-      const match = eligible && existingEndpoint
-        ? await findOverlap(db, agentId, existingEndpoint.id, event, source) : null;
-      const statusCodesJson = mergeStatusCodes(existingEndpoint?.statusCodesJson, event.statusCode, !match);
+      const match = eligible
+        ? await findOverlap(db, agentId, existingEndpoint?.id, event, source, host, observedPort, method, normalizedPath, scope)
+        : null;
+      if (match && source !== "network") {
+        await db.apiVisit.update({where:{id:match.id},data:{observedBy:{push:source}}});
+        return null;
+      }
+      const counted = match && match.endpointId === existingEndpoint?.id;
+      if (match && !counted) await removeFallbackHit(db, match, event.statusCode);
+      const statusCodesJson = mergeStatusCodes(existingEndpoint?.statusCodesJson, event.statusCode, !counted);
       const signal = responseKind(event);
       const known = existingEndpoint?.responseKind;
       const response = known === "api" ? known : signal ?? known;
@@ -1321,8 +1337,8 @@ export async function ingestEvents(
         ? await db.apiEndpoint.update({
             where: { id: existingEndpoint.id },
             data: {
-              hitCount: existingEndpoint.hitCount + (match ? 0 : 1),
-              avgResponseBytes: match ? existingEndpoint.avgResponseBytes : Math.round(
+              hitCount: existingEndpoint.hitCount + (counted ? 0 : 1),
+              avgResponseBytes: counted ? await matchedAverage(db, existingEndpoint, match.bytes, responseBytes) : Math.round(
                 (existingEndpoint.avgResponseBytes * existingEndpoint.hitCount + responseBytes) /
                   (existingEndpoint.hitCount + 1)
               ),
@@ -1365,6 +1381,12 @@ export async function ingestEvents(
         enabled:code=>resourceKind==="api" && !!snapshot?.rules.has(code),
         unified:{tx:db,source,match},
       }) : [];
+      if (!counted) {
+        await upsertGraphEdge(db, "asset", asset.id, "EXPOSES", "endpoint", endpoint.id, safeOccurredAt, {
+          method, normalizedPath,
+        });
+        result.edgesUpserted += 1;
+      }
       return {asset, endpoint, resourceKind, visits};
     };
     const observed = options.unifiedSource && !options.db
@@ -1372,13 +1394,6 @@ export async function ingestEvents(
     if (!observed) continue;
     const {asset,endpoint,resourceKind,visits} = observed;
     result.endpointsUpserted += 1;
-
-    // Edge: asset -> EXPOSES -> endpoint
-    await upsertGraphEdge(db, "asset", asset.id, "EXPOSES", "endpoint", endpoint.id, safeOccurredAt, {
-      method,
-      normalizedPath,
-    });
-    result.edgesUpserted += 1;
 
     if (!snapshot) continue;
     const { rules: ruleMap, thresholds } = snapshot;

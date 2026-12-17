@@ -309,34 +309,23 @@ export function RequestPacketView({
   const { headers, body } = requestPacketSections(request);
   const formattedMaskedResponse = formatFallbackSnippet(maskedResponseSnippet);
 
+  const status = httpStatus ? "HTTP " + httpStatus : "未记录状态码";
+  const queryKeys = request && typeof request === "object" && "queryKeys" in request && Array.isArray(request.queryKeys)
+    ? request.queryKeys.filter((k): k is string => typeof k === "string" && /^[a-zA-Z0-9_.[\]-]{1,80}$/.test(k))
+    : [];
+
   return (
-    <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5 dark:border-slate-800">
-        <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-          查看报文（历史脱敏摘要）
-        </span>
-        <span className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-          历史旧证据
-        </span>
-      </div>
-
-      <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-300">
-        该条为改造前的历史旧证据，仅保留当时脱敏摘要；新捕获证据均默认直出完整 HTTP 原样报文。
-      </p>
-
-      <div className="space-y-3">
-        <FallbackPacketBlock
-          label="请求行（登记信息）"
-          content={`${method} ${path.split(/[?#]/, 1)[0]}`}
-        />
+    <div className="grid min-w-0 gap-4 md:grid-cols-2">
+      <div className="min-w-0 space-y-3">
+        <FallbackPacketBlock label="请求方法与路径" content={`${method} ${path.split(/[?#]/, 1)[0]}`} />
+        {queryKeys.length > 0 && <FallbackPacketBlock label="查询参数名" content={queryKeys.join(", ")} />}
         <FallbackPacketBlock label="请求头（脱敏）" content={headers} />
         <FallbackPacketBlock label="请求体（脱敏字段结构）" content={body} />
-        {formattedMaskedResponse && (
-          <FallbackPacketBlock
-            label="响应片段（脱敏）"
-            content={formattedMaskedResponse}
-          />
-        )}
+      </div>
+      <div className="min-w-0 space-y-3">
+        <FallbackPacketBlock label="响应状态" content={status} />
+        <FallbackPacketBlock label="响应片段（脱敏）"
+          content={formattedMaskedResponse || "这条证据未记录响应片段"} />
       </div>
     </div>
   );

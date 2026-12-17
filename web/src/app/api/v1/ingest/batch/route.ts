@@ -1,3 +1,4 @@
+import { captureScope } from "@/lib/unified-overlap";
 import { collections } from "@/lib/agent-log-sources";
 import { acceptsLogs, desiredPolicy, matchesMode } from "@/lib/agent-policy";
 import { gunzipSync } from "node:zlib";
@@ -77,6 +78,7 @@ export async function POST(req: Request) {
   const { logBatch, events, mode } = parsed.data;
   if (!matchesMode(auth.agent.mode, mode)) return jsonError("Agent mode mismatch", 400);
   const unified = auth.agent.mode === "unified";
+  const scope = unified ? captureScope(auth.agent) : undefined;
   if (unified) {
     const policy = desiredPolicy(auth.agent.collectionPolicy);
     if (logBatch ? !policy.logs : !policy.network) return jsonError("Collection paused", 409);
@@ -87,7 +89,7 @@ export async function POST(req: Request) {
     if (!logBatch || mode !== auth.agent.mode || !acceptsLogs(auth.agent.mode)) {
       return jsonError("Access-log batches require a logs Agent and a batch receipt", 400);
     }
-    const delivery = await ingestLogBatch(auth.agent.id, logBatch, events, unified);
+    const delivery = await ingestLogBatch(auth.agent.id, logBatch, events, unified, scope);
     if (delivery.status === "invalid") return jsonError("Invalid access-log metadata", 400);
     if (delivery.status === "out_of_order") return jsonError("Access-log batch is out of order", 409);
     return NextResponse.json({
@@ -100,7 +102,7 @@ export async function POST(req: Request) {
     .some((id) => id.trim() === auth.agent.id);
   const summary = await ingestEvents(parsed.data.events, {
     agentId: auth.agent.id,
-    ...(unified ? { unifiedSource:"network", sniffTraffic:true } : {}),
+    ...(unified ? { unifiedSource:"network", captureScope:scope, sniffTraffic:true } : {}),
     ...(["sniff", "proxy", "mirror"].includes(auth.agent.mode) && mode === auth.agent.mode &&
       !parsed.data.agentVersion?.startsWith("nginx-log") && events.some(e => e.trafficFingerprint)
       ? { liveTraffic: true } : {}),
