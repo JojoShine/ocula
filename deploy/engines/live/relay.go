@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -21,6 +22,7 @@ import (
 
 type config struct {
 	Server  string
+	Base    string
 	Address string
 	Port    int
 	Host    string
@@ -126,21 +128,31 @@ func file(name string) []byte {
 	}
 	return b
 }
+func endpointFor(c config) string {
+	if !regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.-]*$`).MatchString(c.Server) ||
+		!regexp.MustCompile(`^(/[a-zA-Z0-9_-]+)*$`).MatchString(c.Base) {
+		return ""
+	}
+	return "https://" + c.Server + c.Base + "/api/v1/external-alerts?provider=suricata"
+}
 func main() {
 	var c config
-	if json.Unmarshal(file("config.json"), &c) != nil || net.ParseIP(c.Address) == nil || net.ParseIP(c.Server) == nil || c.Port < 1 || c.Port > 65535 || c.Host == "" || len(c.Paths) == 0 {
+	if json.Unmarshal(file("config.json"), &c) != nil || net.ParseIP(c.Address) == nil || endpointFor(c) == "" || c.Port < 1 || c.Port > 65535 || c.Host == "" || len(c.Paths) == 0 {
 		log.Fatal("invalid settings")
 	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(file("web.crt")) {
-		log.Fatal("invalid certificate")
+	var roots *x509.CertPool
+	if cert := file("web.crt"); len(cert) > 0 {
+		roots = x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(cert) {
+			log.Fatal("invalid certificate")
+		}
 	}
 	key := strings.TrimSpace(string(file("feed")))
 	if !strings.HasPrefix(key, "ocula_feed_") || len(key) != 75 {
 		log.Fatal("invalid key")
 	}
 	client := http.Client{Timeout: 6 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	endpoint := "https://" + c.Server + "/api/v1/external-alerts?provider=suricata"
+	endpoint := endpointFor(c)
 	post := func(batch []summary) bool {
 		b, err := json.Marshal(batch)
 		if err != nil {

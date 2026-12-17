@@ -741,3 +741,17 @@ model ExternalAlert {
   @@index([provider,receivedAt(sort: Desc)])
   @@index([factId])
 }
+
+model EngineInstallation {
+  id          String   @id @default(cuid())
+  host        String
+  port        Int
+  fingerprint String
+  engine      String
+  provider    String
+  tokenHash   String?  @unique
+  lastPushAt  DateTime?
+  snapshot    Json
+  checkedAt   DateTime @default(now())
+  @@unique([host, port, engine])
+}

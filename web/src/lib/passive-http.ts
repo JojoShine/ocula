@@ -8,7 +8,7 @@ import { normalizePath } from "./detector";
 import type { IngestEvent } from "./protocol";
 
 const directory = "/dev/shm/ocula-passive";
-const scope = z.object({host:z.string(),path:z.string().regex(/^\/[a-zA-Z0-9_/-]+$/)});
+const scope = z.object({host:z.string(),port:z.number().optional(),path:z.string().regex(/^\/[a-zA-Z0-9_/-]+$/)});
 function validBody(value:unknown, depth=0):boolean {
   if(depth>8)return false;
   if(value===null)return true;
@@ -31,7 +31,7 @@ export function passiveRecord(event:IngestEvent, payload:unknown, rules:unknown[
     !/^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(event.method))return;
   if(!rules.some(r=>{
     const parsed=scope.safeParse(r);
-    return parsed.success && parsed.data.host===host &&
+    return parsed.success && parsed.data.host===host && (!parsed.data.port || parsed.data.port===event.attackTrace?.targetPort) &&
       (path===parsed.data.path||path.startsWith(parsed.data.path+"/"));
   }))return;
   const checked=pair.safeParse(payload);
@@ -40,15 +40,14 @@ export function passiveRecord(event:IngestEvent, payload:unknown, rules:unknown[
 }
 
 // Keep optional detector data out of the database, risk evidence and application logs.
-export async function enqueuePassive(db:PrismaClient, agentId:string, events:IngestEvent[], input:unknown) {
-  if(!process.env.OCULA_PASSIVE_AGENT_IDS?.split(",").includes(agentId) ||
+export async function enqueuePassive(db:PrismaClient, agentId:string, events:IngestEvent[], input:unknown,managed?:unknown[]) {
+  if((managed ? !managed.length : !process.env.OCULA_PASSIVE_AGENT_IDS?.split(",").includes(agentId)) ||
      !input || typeof input!=="object" || !("events" in input) || !Array.isArray(input.events))return;
   const raw:unknown[]=input.events;
   const candidates=raw.flatMap((item,i)=>item && typeof item==="object" && "passiveHttp" in item && events[i]
     ? [{event:events[i],pair:item.passiveHttp}]:[]);
   if(!candidates.length)return;
-  const systems=await db.businessSystem.findMany({select:{rules:true}});
-  const rules=systems.flatMap(s=>Array.isArray(s.rules)?s.rules:[]);
+  const rules=managed??(await db.businessSystem.findMany({select:{rules:true}})).flatMap(s=>Array.isArray(s.rules)?s.rules:[]);
   const records=candidates.map(c=>passiveRecord(c.event,c.pair,rules)).filter(Boolean);
   if(!records.length)return;
   await mkdir(directory,{recursive:true,mode:0o700});
@@ -57,4 +56,5 @@ export async function enqueuePassive(db:PrismaClient, agentId:string, events:Ing
   const file=directory+"/"+randomUUID();
   await writeFile(file+".tmp",JSON.stringify(records),{mode:0o600,flag:"wx"});
   await rename(file+".tmp",file+".json");
+  return records.length;
 }

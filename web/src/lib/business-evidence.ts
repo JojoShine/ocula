@@ -35,14 +35,14 @@ const attachment=z.union([z.object({
 }).strict(),z.object({id,packet:riskPacket}).strict()]);
 export const businessDelivery=z.object({businessEvidence:z.array(attachment).min(1).max(100)}).strict();
 
-export async function attachBusinessEvidence(db:PrismaClient,agentId:string,items:z.infer<typeof attachment>[]) {
+export async function attachBusinessEvidence(db:PrismaClient,agentId:string,items:z.infer<typeof attachment>[],managed?:BusinessRule[]) {
   let stored=0;
   const ttl=Math.min(getVaultTtlDays() || 1,1);
   for(const item of items){
     const {id}=item;
     const packet="packet" in item?item.packet:undefined;
     const snapshot="snapshot" in item?item.snapshot:undefined;
-    if(packet&&!packetAgent(agentId))continue;
+    if(managed ? !packet || !managed.length : packet&&!packetAgent(agentId))continue;
     const ok=await db.$transaction(async tx=>{
       const evidence=await tx.factEvidence.findFirst({
         where:{id,agentId,...RISK_EVIDENCE_WHERE,fact:PENDING_FACT_WHERE,vault:null},
@@ -56,8 +56,8 @@ export async function attachBusinessEvidence(db:PrismaClient,agentId:string,item
       if(typeof until!=="number"||until<Date.now())return false;
       if(packet){
         const {asset,endpoint}=evidence.fact;
-        const systems=await tx.businessSystem.findMany({select:{rules:true}});
-        if(!packetScope(systems.flatMap(s=>s.rules as BusinessRule[]),asset.host,endpoint.normalizedPath,endpoint.observedPort))return false;
+        const rules=managed??(await tx.businessSystem.findMany({select:{rules:true}})).flatMap(s=>s.rules as BusinessRule[]);
+        if(!packetScope(rules,asset.host,endpoint.normalizedPath,endpoint.observedPort))return false;
       }
       const claimed=await tx.factEvidence.updateMany({
         where:{id,agentId,excludedAt:null,maskedRequestJson:{path:["businessPendingUntil"],equals:until}},

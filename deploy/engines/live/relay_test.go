@@ -34,3 +34,15 @@ func TestProjection(t *testing.T) {
 		t.Fatal("wrong port")
 	}
 }
+
+func TestEndpoint(t *testing.T) {
+	for _, test := range []struct{ server, base, want string }{
+		{"192.0.2.1", "", "https://192.0.2.1/api/v1/external-alerts?provider=suricata"},
+		{"console.example.test", "/ocula", "https://console.example.test/ocula/api/v1/external-alerts?provider=suricata"},
+		{"a@evil.test", "", ""}, {"host", "/../redirect", ""},
+	} {
+		if endpointFor(config{Server: test.server, Base: test.base}) != test.want {
+			t.Fatal("endpoint mismatch")
+		}
+	}
+}

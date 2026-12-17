@@ -700,7 +700,7 @@ export interface SshDeployResult {
   error?: string;
 }
 
-function connectSsh(config: ConnectConfig): Promise<Client> {
+export function connectSsh(config: ConnectConfig): Promise<Client> {
   return new Promise((resolve, reject) => {
     const conn = new Client();
     let settled = false;
@@ -832,7 +832,7 @@ function sftpWriteBuffer(
   });
 }
 
-function buildSshConnectConfig(parsed: {
+export function buildSshConnectConfig(parsed: {
   host: string;
   port: number;
   username: string;

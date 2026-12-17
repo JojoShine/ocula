@@ -65,7 +65,23 @@ COPY --from=web-builder /app/web/prisma ./prisma
 COPY --from=web-builder /app/web/src/lib ./src/lib
 
 COPY deploy/docker-entrypoint.sh /app/docker-entrypoint.sh
+COPY --chmod=u=rwX,go=rX deploy/engines/ /app/deploy/engines/
 RUN chmod +x /app/docker-entrypoint.sh
+RUN node <<'JS'
+const fs = require('node:fs');
+const catalog = require('./src/lib/engine-catalog.json');
+const dir = '/app/deploy/engines/packages';
+async function verify() {
+  if (!fs.existsSync(dir)) return;
+  for (const [key, meta] of Object.entries(catalog)) {
+    const file = dir + '/' + key + '.tgz';
+    const hash = require('node:crypto').createHash('sha256');
+    for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+    if (fs.statSync(file).size !== meta.size || hash.digest('hex') !== meta.sha256) throw Error('Invalid engine package ' + key);
+  }
+}
+verify().catch(error => { console.error(error.message); process.exitCode = 1; });
+JS
 
 EXPOSE 3200
 

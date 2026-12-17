@@ -1,0 +1,270 @@
+"use client";
+import {useEffect,useState,useRef} from "react";
+import {Server,ShieldCheck,RefreshCw} from "lucide-react";
+import {apiFetch,formatDateTime,formatTraffic} from "@/lib/ui-types";
+import {appPath} from "@/lib/app-path";
+import {bundle,engines,engineNames,operations,phases,modes,needsPackage,type Bundle,type Engine,type EngineEvent,
+  type EngineInventory,type EngineRequest,type Inspection,type Operation} from "@/lib/engines";
+import {Input,Textarea,Checkbox} from "./ui/Input";
+import {Select} from "./ui/Select";
+import {ConfirmDialog} from "./ui/ConfirmDialog";
+
+const api="/api/v1/engines";
+const panel="space-y-4 rounded-xl border border-slate-200 bg-white p-4 text-sm dark:border-slate-800 dark:bg-slate-900";
+const muted="text-xs leading-5 text-slate-500 dark:text-slate-400";
+const btn="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium hover:border-cyan-500 disabled:opacity-50 dark:border-slate-700";
+const primary="inline-flex items-center justify-center gap-2 rounded-lg bg-cyan-700 px-4 py-2 text-sm font-medium text-white hover:bg-cyan-800 disabled:opacity-50";
+const field="grid min-w-0 gap-1.5 text-xs";
+const manual={host:"",port:22,username:"root",fingerprint:""};
+const describe:Record<Engine,string>={crowdsec:"来源探测和认证失败",sigma:"访问行为与网关异常",crs:"过滤报文与 HAR",zap:"被动响应分析",suricata:"离线 PCAP",live:"业务机指定端口的流量副本"};
+const errorText=(e:unknown)=>e instanceof Error?e.message:"操作未完成";
+const options=(obj:Record<string,string>)=>Object.entries(obj).map(([value,label])=>({value,label}));
+
+async function stream(input:EngineRequest,onEvent:(e:EngineEvent)=>void){
+  const res=await fetch(appPath(api),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(input)});
+  if(!res.ok||!res.body)throw Error((await res.json()).error||"连接失败");
+  const reader=res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending="",completed=false;
+  for(;;){
+    const part=await reader.read().catch(()=>{throw Error("连接中断，请重新点击「连接并检查环境」核实安装状态再重试");});
+    if(part.done)break;
+    pending+=part.value;
+    const lines=pending.split("\n");
+    pending=lines.pop()!;
+    for(const line of lines){
+      const row:EngineEvent=JSON.parse(line);
+      if(row.error)throw Error(row.error);
+      if(row.report)completed=true;
+      onEvent(row);
+    }
+  }
+  if(!completed)throw Error("连接中断，请先检查目标机状态再重试");
+}
+
+export function EnginesPanel({onAlerts,onAgents}:{onAlerts:()=>void;onAgents?:()=>void}){
+  const [data,setData]=useState<EngineInventory>();
+  const [target,setTarget]=useState(manual);
+  const [login,auth]=useState<"password"|"privateKey">("password");
+  const [busy,wait]=useState(false),[error,fail]=useState("");
+  const [logs,log]=useState<string[]>([]);
+  const [result,show]=useState<Inspection>(),[proof,prove]=useState("");
+  const [keys,select]=useState<Engine[]>([]);
+  const [mode,setMode]=useState<EngineRequest["mode"]>("auto");
+  const [dialog,confirm]=useState<Operation>();
+  const [hub,configure]=useState({web:"ocula-web",db:"ocula-postgres",port:3200});
+  const [sensor,edit]=useState({iface:"",Server:"",Address:"",Port:80,Host:"",paths:""});
+  const [files,upload]=useState<Partial<Record<Bundle,File>>>({});
+  const secret=useRef<HTMLInputElement>(null),key=useRef<HTMLTextAreaElement>(null),phrase=useRef<HTMLInputElement>(null);
+  const [trusted,trust]=useState(false);
+  const events=useRef<HTMLDivElement>(null);
+  const load=()=>apiFetch<EngineInventory>(api).then(setData);
+  useEffect(()=>{
+    const controller=new AbortController();
+    apiFetch<EngineInventory>(api,{signal:controller.signal}).then(d=>{
+      setData(d);
+      const first=d.nodes[0];
+      if(first)setTarget(prev=>prev.host?prev:{host:first.host,port:first.port,username:"root",fingerprint:first.fingerprint});
+    }).catch(e=>{if(!controller.signal.aborted)fail(errorText(e));});
+    return ()=>controller.abort();
+  },[]);
+  useEffect(()=>{if(events.current)events.current.scrollTop=events.current.scrollHeight;},[logs]);
+  const same=(v:typeof manual|{host:string;port:number})=>v.host===target.host&&v.port===target.port;
+  const known=data?.nodes.filter(same)??[];
+  const devices=[...data?.devices??[]];
+  for(const n of data?.nodes??[]){
+    if(!devices.some(d=>d.host===n.host&&d.port===n.port))devices.push({name:"已纳管",host:n.host,port:n.port,username:"root",fingerprint:n.fingerprint});
+  }
+  const rows=result?.rows??known.map(n=>n.row);
+  const edge=keys.includes("live");
+  const packs=[...new Set(keys.map(bundle))];
+  const size=packs.reduce((n,k)=>n+(data?.catalog[k]?.size??0),0);
+  const current=keys.map(k=>rows.find(r=>r.key===k));
+  const managed=keys.every(k=>known.some(n=>n.row.key===k));
+  const existing=current.every(r=>r?.installed);
+  const canInstall=current.every(r=>r&&!r.installed)&&!keys.some(k=>known.some(n=>n.row.key===k));
+  const needed=size*7+512*1024**2;
+  const blocking=()=>{
+    if(!result)return "请先连接并检查环境";
+    if(!result.systemd)return "目标机需要 systemd";
+    if(!edge&&!result.docker)return "批处理需要控制台宿主机上的 Docker";
+    if(edge&&canInstall&&!data?.relayHost)return "实时告警回传需要管理员配置控制台 HTTPS 地址";
+    if(edge&&canInstall&&result.conflicts.includes("suricata.service"))return "已有 Suricata 服务，无法重复安装";
+    for(const k of keys){
+      const b=bundle(k),p=data?.catalog[b];
+      if(!p?.versions[k])return engineNames[k]+" 不在当前版本清单中";
+      if(p.arch!==result.arch)return "当前包适用于 "+p.arch+"，目标机是 "+result.arch;
+      if(mode==="offline"){
+        if(!files[b])return "请选择 "+b+".tgz";
+        if(files[b]?.size!==p.size)return b+".tgz 文件大小与版本清单不符";
+      }else if(!p.local&&!p.online)return "此版本未附带 "+b+".tgz，请选择「上传离线包」";
+      else if(mode==="online"&&!p.online)return "未配置直连地址，请选择自动中转";
+    }
+    if(result.free<=needed)return "目标机 /opt 可用空间不足，请预留 "+formatTraffic(needed);
+    return "";
+  };
+  const reason=blocking(),canTransfer=!reason;
+  function clear(){
+    for(const f of [secret,key,phrase])if(f.current)f.current.value="";
+  }
+  function change(d:typeof manual){
+    clear(); setTarget(d);show(undefined);prove("");trust(false);select([]);log([]);fail("");upload({});
+  }
+  async function fingerprint(){
+    wait(true);fail("");
+    try{
+      const {fingerprint}=await apiFetch<{fingerprint:string}>("/api/v1/devices",{method:"POST",body:JSON.stringify({
+        action:"fingerprint",host:target.host,port:target.port})});
+      change({...target,fingerprint});
+    }catch(e){fail(errorText(e));}finally{wait(false);}
+  }
+  async function execute(action:Operation){
+    confirm(undefined);fail("");log([]);wait(true);
+    try{
+      const credentials=login==="password"?{password:secret.current?.value}:{privateKey:key.current?.value,passphrase:phrase.current?.value||undefined};
+      if(!credentials.password&&!credentials.privateKey)throw Error("请填写 SSH 凭据");
+      if(needsPackage(action)&&mode==="offline")for(const k of packs){
+        log(v=>[...v,"上传并校验 "+k+".tgz"]);
+        const file=files[k];
+        if(!file)throw Error("缺少离线包");
+        const chunk=1024*1024;
+        for(let start=0;start<file.size;start+=chunk){
+          await apiFetch(api+"/packages/"+k,{method:"PUT",headers:{"content-type":"application/octet-stream",
+            "x-ocula-offset":String(start)},body:file.slice(start,start+chunk)});
+        }
+      }
+      const {iface,paths,...cfg}=sensor;
+      const sensorInput=edge&&action==="install"?{iface,config:{...cfg,Paths:paths.split(/[\s,，]+/).filter(Boolean)}}:undefined;
+      await stream({...target,authType:login,...credentials,mode,action,proof,confirmed:true,
+        keys:action==="inspect"?[]:keys,hub,sensor:sensorInput},e=>{
+        if(e.step)log(v=>[...v,e.message||phases[e.step!]||e.step!]);
+        if(e.report&&e.proof){
+          show(e.report);prove(e.proof);
+          const {web,db,port}=e.report;
+          configure({web,db,port});
+          if(action==="inspect")edit({Server:data?.relayHost||window.location.hostname,Address:target.host,Port:80,iface:"",Host:"",paths:""});
+          if(action==="logs")for(const r of e.report.rows.filter(r=>keys.includes(r.key)))
+            log(v=>[...v,engineNames[r.key],...r.logs.length?r.logs:["暂无可展示的运行记录"]]);
+        }
+      });
+      await load();
+    }catch(e){fail(errorText(e));}finally{wait(false);}
+  }
+  return <div className="space-y-4">
+    <section className={panel}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h3 className="flex items-center gap-2 font-semibold"><Server size={16}/>检测引擎管理</h3>
+        <div className="flex flex-wrap gap-2">
+          {onAgents&&<button className={btn} onClick={onAgents}>配置过滤报文上报</button>}
+          <button className={btn} onClick={onAlerts}>查看第三方告警</button>
+        </div>
+      </div>
+      <p className={muted}>批处理引擎安装在控制台宿主机。实时 Suricata 单独安装在获授权的流量节点。检查环境和纳管不会重启服务。CRS 和 ZAP 的在线输入请在对应节点的「采集设置 → 报文上报」中授权。</p>
+      <fieldset disabled={busy} className="space-y-4">
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className={field}>目标主机<Select ariaLabel="目标主机" value={devices.some(same)?String(devices.findIndex(same)):""}
+            options={[{value:"",label:"手动填写"},...devices.map((d,i)=>({value:String(i),label:d.name+" · "+d.host+":"+d.port}))]}
+            onChange={v=>{const d=devices[Number(v)];change(v&&d?{host:d.host,port:d.port,username:d.username,fingerprint:d.fingerprint}:manual);}}/></div>
+          <label className={field}>主机地址<Input value={target.host} onChange={e=>{change({...target,host:e.target.value.trim(),fingerprint:""});}}/></label>
+          <label className={field}>SSH 端口<Input type="number" min={1} max={65535} value={target.port||""} onChange={e=>{change({...target,port:Number(e.target.value),fingerprint:""});}}/></label>
+          <label className={field}>用户名<Input value={target.username} autoComplete="off" onChange={e=>change({...target,username:e.target.value})}/></label>
+        </div>
+        {!target.fingerprint?<button className={primary} disabled={!target.host||!target.port} onClick={fingerprint}>获取主机指纹</button>:<>
+          <label className="flex items-start gap-2 break-all text-xs"><Checkbox checked={trusted} onChange={e=>trust(e.target.checked)}/>
+            已核对 SSH 主机指纹　<code>{target.fingerprint}</code></label>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div className={field}>认证方式<Select ariaLabel="认证方式" value={login} options={[{value:"password",label:"SSH 密码"},{value:"privateKey",label:"SSH 私钥"}]}
+              onChange={v=>{clear();auth(v);show(undefined);prove("");select([]);}}/></div>
+            {login==="password"?<label className={field}>SSH 密码<Input type="password" ref={secret} autoComplete="new-password"/></label>:<>
+              <label className={field}>SSH 私钥<Textarea rows={3} ref={key} autoComplete="off"/></label>
+              <label className={field}>私钥口令（可选）<Input type="password" ref={phrase} autoComplete="new-password"/></label></>}
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <button className={primary} disabled={!trusted} onClick={()=>execute("inspect")}><RefreshCw size={14}/>连接并检查环境</button>
+            <button className={btn} onClick={()=>{change(manual);}}>清除连接信息</button>
+            <span className={muted}>凭据仅供当前页面操作，服务器不保存。需 root 或免交互 sudo。</span>
+          </div>
+        </>}
+      </fieldset>
+      {result&&<div className="space-y-2 rounded-lg bg-slate-50 p-3 text-xs leading-6 dark:bg-slate-950">
+        <p>{result.os} · {result.arch} · {result.cores} 核 · 可用内存 {formatTraffic(result.ram)} · 磁盘可用 {formatTraffic(result.free)}</p>
+        <p>systemd {result.systemd?"可用":"不可用"} · Docker {result.docker?"可用":"不可用"} · 控制台容器 {result.ready?"已识别":"未匹配"} · 网卡 {result.ifaces.join("、")}</p>
+        {result.conflicts.length>0&&<p className="text-amber-600">已有同类服务　{result.conflicts.join("、")}，请核实重复采集。</p>}
+        {result.errors.length>0&&<p className="text-amber-600">最近任务错误　{result.errors.join("、")}</p>}
+      </div>}
+    </section>
+    <section className={panel}>
+      <h3 className="flex items-center gap-2 font-semibold"><ShieldCheck size={16}/>{result?"选择要管理的引擎":known.length?"上次检查 · "+formatDateTime(known[0].checkedAt):"可用引擎"}</h3>
+      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+        {engines.map(k=>{
+          const row=rows.find(r=>r.key===k),node=known.find(n=>n.row.key===k),pkg=data?.catalog[bundle(k)];
+          return <label key={k} className={"min-w-0 space-y-2 rounded-lg border p-4 "+(keys.includes(k)?"border-cyan-500 bg-cyan-50 dark:bg-cyan-950/30":"border-slate-200 dark:border-slate-800")}>
+            <div className="flex flex-wrap items-center gap-2">
+              <Checkbox aria-label={engineNames[k]} disabled={busy||!result||!trusted} checked={keys.includes(k)}
+                onChange={e=>select(e.target.checked?k==="live"||edge?[k]:[...keys,k]:keys.filter(x=>x!==k))}/>
+              <strong>{engineNames[k]}</strong>
+              <span className={(row?.running?"text-emerald-600 dark:text-emerald-400":"text-slate-500")+" ml-auto text-xs"}>
+                {!row?"未检查":!row.installed?"未安装":(row.running?"运行中":"已停止")+(node?" · 已纳管":" · 待纳管")}</span>
+            </div>
+            <p className={muted}>{describe[k]} · 可用版本 {pkg?.versions[k]??"当前清单不支持"}</p>
+            <p className={muted}>运行版本 {row?.version??"—"}　规则 {row?.rules??"—"}　来源累计告警 {data?.alerts[k==="live"?"suricata":k]??0}</p>
+            {row?.installed&&<>
+              <p className={muted}>最近检测 {row.at?formatDateTime(new Date(row.at*1000).toISOString()):"等待样本"} · 本批检查 {row.checked??"—"} / 命中 {row.alerts??"—"}</p>
+              <p className={muted}>{k==="live"?"传感器":"共享任务"}内存 {row.memory===null?"—":formatTraffic(row.memory)} · CPU 累计 {row.cpu===null?"—":(row.cpu/1e9).toFixed(1)+" 秒"}</p>
+            </>}
+          </label>;
+        })}
+      </div>
+      <p className={muted}>告警按来源统计，两个 Suricata 共用来源。版本和规则数无法核实的项目显示「—」。实时和批处理请分别操作。</p>
+      {result&&trusted&&keys.length>0&&<fieldset disabled={busy} className="space-y-4">
+        {canInstall&&!edge&&<div className="grid gap-3 sm:grid-cols-3">
+          <label className={field}>Web 容器<Input value={hub.web} onChange={e=>configure({...hub,web:e.target.value})}/></label>
+          <label className={field}>数据库容器（单容器填同名）<Input value={hub.db} onChange={e=>configure({...hub,db:e.target.value})}/></label>
+          <label className={field}>本机 Web 回环端口<Input type="number" value={hub.port} onChange={e=>configure({...hub,port:Number(e.target.value)})}/></label>
+        </div>}
+        {canInstall&&edge&&<div className="grid gap-3 sm:grid-cols-3">
+          <div className={field}>采集网卡<Select ariaLabel="采集网卡" value={sensor.iface} options={result.ifaces.map(value=>({value,label:value}))}
+            onChange={iface=>edit({...sensor,iface})}/></div>
+          {(["Server","Address","Port","Host","paths"] as const).map((k,i)=><label key={k} className={field}>
+            {["控制台 HTTPS 主机","节点业务 IPv4","业务 TCP 端口","授权域名","路径前缀（逗号分隔）"][i]}
+            <Input readOnly={k==="Server"} value={sensor[k]} onChange={e=>edit({...sensor,[k]:k==="Port"?Number(e.target.value):e.target.value})}/></label>)}
+        </div>}
+        {(canInstall||managed&&existing)&&<>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div className={field}>安装包获取方式<Select ariaLabel="安装包获取方式" value={mode} options={options(modes)} onChange={v=>setMode(v as EngineRequest["mode"])}/></div>
+            <p className={muted+" sm:col-span-2 self-end"}>
+              {mode==="auto"&&(packs.every(k=>data?.catalog[k]?.online)?
+                (canInstall&&!edge?"优先读取本站镜像中的包，缺少时再下载或中转。":"优先通过 HTTPS 下载，连接不可用时自动中转。")
+                :"优先使用控制台已有的包，通过 SSH 中转。")}
+              {size>0&&<>传输约 {formatTraffic(size)} · 磁盘需预留 {formatTraffic(needed)}。</>}
+              {edge?"传感器及转发进程上限合计为单核 45%、1914 MiB。会读取所选端口全部流量副本，仅发送授权告警摘要。":"批处理按顺序执行，每个检测容器上限 1 核、1536 MiB。更新规则会重新校验并应用当前可信包内的规则。"}
+            </p>
+          </div>
+          {packs.map(k=><div key={k} className={muted+" flex flex-wrap items-center gap-3"}>
+            {data?.catalog[k]?.local?<a className="text-cyan-700 underline dark:text-cyan-300" href={appPath(api+"/packages/"+k)} download>{k}.tgz</a>:k+".tgz"}
+            <span className="break-all">SHA-256　{data?.catalog[k]?.sha256??"无对应版本"}</span>
+            {mode==="offline"&&<input aria-label={"上传 "+k} type="file" accept=".tgz" onChange={e=>upload({...files,[k]:e.target.files?.[0]})}/>}
+          </div>)}
+          {!canTransfer&&<p className="text-xs text-amber-600">{reason}</p>}
+        </>}
+        <div className="flex flex-wrap gap-2">
+          {canInstall?<button className={primary} disabled={!canTransfer} onClick={()=>confirm("install")}>安装所选引擎</button>
+          :existing&&!managed?<button className={primary} onClick={()=>confirm("adopt")}>纳管已发现的引擎</button>
+          :existing&&managed?(["verify","start","stop","rules","upgrade","logs","remove"] as const).map(a=>
+            <button className={a==="verify"?primary:btn} key={a} disabled={needsPackage(a)&&!canTransfer}
+              onClick={()=>a==="logs"||a==="verify"?execute(a):confirm(a)}>{operations[a]}</button>)
+          :<p className={muted}>请分别选择已安装与未安装的引擎，或先核实主机上的安装目录。</p>}
+        </div>
+      </fieldset>}
+    </section>
+    {(logs.length>0||error||busy)&&<section aria-live="polite" className={panel}>
+      <h3 className="font-semibold">{busy?"正在执行…":"操作记录"}</h3>
+      <div ref={events} className={muted+" max-h-48 space-y-1 overflow-y-auto break-words font-mono"}>
+        {logs.map((line,i)=><p key={i}>{line}</p>)}
+      </div>
+      {error&&<p role="alert" className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
+    </section>}
+    {dialog&&<ConfirmDialog title={operations[dialog]+"所选引擎？"} target={target.host+" · "+keys.map(k=>engineNames[k]).join("、")}
+      description={dialog==="adopt"?"仅登记当前安装和状态，保留原服务、规则与凭据。":dialog==="remove"?"移除所选 Ocula 检测组件及其本机凭据，保留历史告警和共享镜像。":"仅在已获授权的主机执行。变更可能暂时中断所选检测，实时采集会读取指定端口上的流量副本。"}
+      confirmLabel={operations[dialog]} onConfirm={()=>execute(dialog)} onDismiss={()=>confirm(undefined)}/>}
+  </div>;
+}

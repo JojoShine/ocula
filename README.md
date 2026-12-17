@@ -9,7 +9,7 @@ Ocula 是一款面向企业与研发团队的 **API 资产倒推、敏感数据�
 ## 核心架构
 
 - **Go 采集端 (`agent/`)**　Linux 推荐统一 Agent（`unified`），按需启用主机监控、日志发现、访问日志和 HTTP 旁路。也支持独立日志（`logs`）、旁路（`sniff`）、反向代理（`proxy`）、镜像接收（`mirror`）和离线回放（`replay`）。按[采集位置与覆盖范围](docs/Getting-Started.md#系统覆盖范围与工作原理)选择接入方式。
-- **风险证据**　统一 Agent 默认关闭报文补传。0.4.7 起可在授权范围内为待处置风险补传过滤凭据后的 HTTP 请求和响应。报文加密保留最长 24 小时，Web 展示脱敏。配置见[按场景选择操作流程](docs/Getting-Started.md#按场景选择操作流程)。
+- **风险证据**　统一 Agent 默认关闭报文补传。0.4.8 起管理员在「Agent 管理 → 节点与健康 → 采集设置」按业务授权。过滤报文上报供 CRS / ZAP 检查，可包含正常流量。风险原文补传只针对待处置风险，两项均过滤凭据。报文加密保留最长 24 小时，Web 展示脱敏。配置见[按场景选择操作流程](docs/Getting-Started.md#按场景选择操作流程)。
 - **Web 控制台与检测引擎 (`web/`)**：Next.js 15 App Router + TypeScript + Tailwind CSS + Prisma + PostgreSQL 16。
 - **风险事实知识图谱 (`PostgreSQL`)**：通过 `Asset`、`ApiEndpoint`、`SensitiveField`、`RiskRule`、`RiskFact`、`FactEvidence`、`GraphEdge` 构建可追溯的实体与关系网络。
 

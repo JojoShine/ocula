@@ -1,0 +1,6 @@
+{
+  "runtime": {"versions":{"sigma":"2.5.0","crs":"3.3.5","crowdsec":"1.4.6"},"counts":{"sigma":2,"crowdsec":2,"crs":633}},
+  "zap": {"versions":{"zap":"2.17.1"}},
+  "suricata": {"versions":{"suricata":"8.0.8"}},
+  "live": {"relayBase":true,"versions":{"live":"8.0.8"}}
+}

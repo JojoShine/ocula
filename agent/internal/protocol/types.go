@@ -159,6 +159,7 @@ type PassiveHTTP struct {
 
 // IngestEvent aligns 1:1 with web/src/lib/protocol.ts IngestEventSchema.
 type IngestEvent struct {
+	ReportingRevision     string             `json:"-"`
 	Packet                *RiskPacket        `json:"-"`
 	HasPacket             bool               `json:"hasPacket,omitempty"`
 	PassiveHTTP           *PassiveHTTP       `json:"passiveHttp,omitempty"`
@@ -219,8 +220,9 @@ type ModuleStatus struct {
 
 // HeartbeatStats reports runtime health metrics of the capture agent.
 type HeartbeatStats struct {
-	Modules *ModuleStatus         `json:"modules,omitempty"`
-	Host    *hostmetrics.Snapshot `json:"host,omitempty"`
+	Reporting *ReportingStats       `json:"reporting,omitempty"`
+	Modules   *ModuleStatus         `json:"modules,omitempty"`
+	Host      *hostmetrics.Snapshot `json:"host,omitempty"`
 
 	Queued         int                  `json:"queued"`
 	SentEvents     int64                `json:"sentEvents"`

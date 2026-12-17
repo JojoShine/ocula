@@ -81,12 +81,16 @@ export async function POST(req:Request){
   if(!provider.success)return jsonError("请选择告警来源");
   const token=extractBearerToken(req.headers.get("authorization"));
   const key=provider.data;
-  let actor:string,hash:string|undefined;
+  let actor:string,hash:string|undefined,installation:string|undefined;
   if(req.headers.has("authorization")){
     if(!token||!/^ocula_feed_[0-9a-f]{64}$/.test(token))return jsonError("无效推送凭据",401);
     hash=digest(token);
-    if(!await prisma.alertFeed.findFirst({where:{provider:key,tokenHash:hash},select:{provider:true}}))return jsonError("无效推送凭据",401);
-    actor="feed."+key;
+    if(!await prisma.alertFeed.findFirst({where:{provider:key,tokenHash:hash},select:{provider:true}})){
+      installation=(await prisma.engineInstallation.findFirst({where:{provider:key,tokenHash:hash},select:{id:true}}))?.id;
+      if(!installation)return jsonError("无效推送凭据",401);
+    }
+    if(new URL(req.url).searchParams.get("check")==="1")return respond({authorized:true});
+    actor=installation?"engine."+installation:"feed."+key;
   }else{
     const auth=requireAdminSession(req);
     if(!auth.ok)return auth.response;
@@ -96,7 +100,9 @@ export async function POST(req:Request){
     const {rows,skipped}=parseAlerts(key,await body(req,2*1024*1024));
     return respond(await prisma.$transaction(async tx=>{
       if(hash){
-        const current=await tx.alertFeed.updateMany({where:{provider:key,tokenHash:hash},data:{lastPushAt:new Date()}});
+        const current=installation
+          ?await tx.engineInstallation.updateMany({where:{id:installation,provider:key,tokenHash:hash},data:{lastPushAt:new Date()}})
+          :await tx.alertFeed.updateMany({where:{provider:key,tokenHash:hash},data:{lastPushAt:new Date()}});
         if(!current.count)throw new AlertError("凭据已撤销",401);
       }
       await keepKnownPaths(tx,rows);

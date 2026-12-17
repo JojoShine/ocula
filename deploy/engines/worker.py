@@ -17,6 +17,11 @@ WEB = 'ocula-web'
 DB = 'ocula-postgres'
 SPOOL = '/dev/shm/ocula-passive'
 MODES = ('sigma','crowdsec','zap','crs','suricata')
+SETTINGS = ROOT/'managed.json'
+config = json.loads(SETTINGS.read_text()) if SETTINGS.exists() else {}
+WEB = config.get('web',WEB)
+DB = config.get('db',DB)
+enabled = set(config.get('enabled',MODES))
 
 
 def execute(command, data=b'', timeout=20):
@@ -44,7 +49,8 @@ def detect(provider, data):
     if provider=='sigma':
         args = ['/venv/bin/python','/src/evaluate.py']
     try:
-        raw = execute(command+['ocula-local:'+image]+args,data,210)
+        ref = config.get('packages',{}).get(provider,{}).get('image') or 'ocula-local:'+image
+        raw = execute(command+[ref]+args,data,210)
     except subprocess.TimeoutExpired:
         subprocess.run(['docker','rm','-f',name], stdout=subprocess.DEVNULL, check=False)
         raise
@@ -56,22 +62,28 @@ def detect(provider, data):
     return results
 
 
-def push(key, rows):
-    if not rows:
+def push(key, rows, check=False):
+    if not rows and not check:
         return 0
     token = (ROOT/'keys'/key).read_text().strip()
     if not re.fullmatch(r'ocula_feed_[a-f0-9]{64}',token):
         raise ValueError('invalid feed key')
     added = 0
-    for i in range(0,len(rows),100):
-        client = http.client.HTTPConnection('127.0.0.1',3200,timeout=12)
+    for i in range(0,max(1,len(rows)),100):
+        client = http.client.HTTPConnection('127.0.0.1',config.get('port',3200),timeout=12)
         try:
-            client.request('POST','/api/v1/external-alerts?provider='+key,json.dumps(rows[i:i+100]),
+            url = config.get('base','')+'/api/v1/external-alerts?provider='+key
+            client.request('POST',url+('&check=1' if check else ''),json.dumps(rows[i:i+100]),
                            {'Authorization':'Bearer '+token,'Content-Type':'application/json'})
             res = client.getresponse()
             if res.status!=200:
                 raise RuntimeError('Feed not accepted')
-            added += json.loads(res.read(4096))['added']
+            result = json.loads(res.read(4096))
+            if check:
+                if result.get('authorized') is not True:
+                    raise RuntimeError('Endpoint mismatch')
+            else:
+                added += result['added']
         finally:
             client.close()
     return added
@@ -89,8 +101,9 @@ WHERE NOT a."inventoryExcluded" AND a.status<>'ignored' AND v."httpStatus" IS NO
 AND v."occurredAt">=to_timestamp(%d) AND v."occurredAt"<to_timestamp(%d)
 ORDER BY v."occurredAt",v.id LIMIT 5001;
 COMMIT;''' % (stop-300,stop)
-    raw = execute(['docker','exec','-i',DB,'sh','-ec',
-                   'psql -XqAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'],sql.encode())
+    cmd = (['-u','postgres',DB,'psql','-h','/run/postgresql','-XqAt','-v','ON_ERROR_STOP=1','-d','ocula']
+           if WEB==DB else [DB,'sh','-ec','psql -XqAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'])
+    raw = execute(['docker','exec','-i']+cmd,sql.encode())
     rows = [json.loads(line) for line in raw.splitlines()]
     sources = {}
     for r in rows:
@@ -169,8 +182,9 @@ def drain(state):
     for line in raw.splitlines():
         rows.extend(json.loads(line))
     data = archive(rows)
-    for key in ('crs','zap'):
+    for key in sorted(enabled.intersection(('crs','zap'))):
         record(state,key,data,len(rows))
+        state.setdefault('httpBatches',{})[key] = dict(checked=len(rows),at=state[key]['at'])
     web('rm','--',*names)
     state['queuedFiles']-=len(names)
 
@@ -179,6 +193,23 @@ def record(state,key,data,count):
     alerts = detect(key,data) if count else []
     added = push(key,alerts)
     state[key] = dict(checked=count,alerts=len(alerts),added=added,at=int(time.time()))
+
+
+def publish_http_status(state):
+    # Only bounded counters enter the Web container. Never expose the worker directory.
+    keys = sorted(enabled.intersection(('crs','zap')))
+    if not keys:
+        return
+    summary = dict(at=int(time.time()),enabled=keys,queued=state.get('queuedFiles',0),
+                   expired=state.get('expiredFiles',0),failed=any(e.startswith('http.') for e in state['errors']))
+    for key in keys:
+        batch = state.get('httpBatches',{}).get(key)
+        if batch:
+            summary[key] = dict(checked=int(batch['checked']),at=int(batch['at']))
+    web('node','-e',"""const fs=require('fs'),file='/dev/shm/ocula-http-status.json';
+    const tmp=file+'.'+require('crypto').randomUUID();
+    fs.writeFileSync(tmp,process.argv[1],{mode:0o600,flag:'wx'});
+    fs.renameSync(tmp,file);""",json.dumps(summary))
 
 
 def save(state):
@@ -199,13 +230,13 @@ def main():
     for key in MODES:
         state.setdefault(key,{'waiting':True})
     end = (int(time.time())-60)//300*300
-    if state.get('through',0)<end:
+    if enabled.intersection(('sigma','crowdsec')) and state.get('through',0)<end:
         try:
             stop = max(end-3600,state.get('through',end-300)+300)
             batch = visits(stop)
             state['limited'] = len(batch)>5000
             batch = batch[:5000]
-            for key in ('sigma','crowdsec'):
+            for key in sorted(enabled.intersection(('sigma','crowdsec'))):
                 subset = [x for x in batch if key=='sigma' or 'ip' in x]
                 record(state,key,json.dumps(subset).encode(),len(subset))
             state['through'] = stop
@@ -213,10 +244,14 @@ def main():
             errors.append('visits.'+type(exc).__name__)
     save(state)
     try:
-        drain(state)
+        if enabled.intersection(('crs','zap')):
+            drain(state)
     except Exception as exc:
         errors.append('http.'+type(exc).__name__)
     for ext,keys in [('pcap',['suricata']),('har',['crs','zap'])]:
+        keys = sorted(enabled.intersection(keys))
+        if not keys:
+            continue
         for f in sorted((ROOT/'inbox').glob('*.'+ext))[:1]:
             try:
                 if f.is_symlink() or not f.is_file() or f.stat().st_size>32*1024*1024:
@@ -227,9 +262,29 @@ def main():
                 f.rename(ROOT/'processed'/f.name)
             except Exception as exc:
                 errors.append(ext+'.'+type(exc).__name__)
+    try:
+        publish_http_status(state)
+    except Exception as exc:
+        errors.append('status.'+type(exc).__name__)
     save(state)
     return int(bool(errors))
 
 
+def verify(key):
+    fmt = {'suricata':'pcap','crs':'har','zap':'har'}.get(key,'visits')
+    sample = execute([sys.executable,str(ROOT/'src/sample.py'),fmt])
+    detect(key,sample)
+    push(key,[],check=True)
+    if fmt=='visits':
+        visits(int(time.time())-60)
+    if fmt=='har':
+        web('node','-e','process.exit(0)')
+
+
 if __name__=='__main__':
-    sys.exit(main())
+    if len(sys.argv) in (3,5) and sys.argv[1]=='--check' and sys.argv[2] in MODES:
+        if len(sys.argv)==5:
+            WEB,DB = sys.argv[3:]
+        verify(sys.argv[2])
+    else:
+        sys.exit(main())

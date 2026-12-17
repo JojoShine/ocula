@@ -61,6 +61,9 @@ func runLogs(cfg AgentConfig, logger *log.Logger) error {
 		modules = newModuleManager(ctx, cfg, logger)
 		config.HostSample = modules.sample
 		config.Modules = modules.status
+		if !cfg.DryRun {
+			config.Reporting = &modules.reporting
+		}
 		config.OnPolicy = modules.apply
 		config.BatchSize = cfg.BatchSize
 		config.QueueCapacity = cfg.QueueCapacity

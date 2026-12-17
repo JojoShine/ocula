@@ -32,6 +32,11 @@ agent/dist
 # Environment & runtime data
 deploy/.env
 deploy/pgdata
+deploy/engines/packages/*
+!deploy/engines/packages/runtime.tgz
+!deploy/engines/packages/zap.tgz
+!deploy/engines/packages/suricata.tgz
+!deploy/engines/packages/live.tgz
 deploy/dist
 **/.env
 **/.env.*

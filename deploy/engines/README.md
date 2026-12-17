@@ -17,7 +17,7 @@ Web 和 Agent 可以独立升级。汇总和离线任务在 Web 所在服务器�
 ## 启用条件
 
 - 在统一 Agent 的现有 HTTPS 配置上开启 riskBusinessFields，配置 passiveHttpHost 和 passiveHttpPaths。仅匹配请求主机和归属主机都一致的业务路径，按路径段匹配。修改业务范围时同步核对 Agent 配置。更新二进制前记录原文件权限和 capabilities，原样保留。原文开关仍保持关闭。
-- Web 通过环境变量 OCULA_PASSIVE_AGENT_IDS 允许指定节点，多个 ID 用逗号隔开。需启用网络采集、配置保险库密钥，并且已登记相应业务主机和路径。队列使用容器内 /dev/shm/ocula-passive。不会把报文写入告警表。
+- 统一 Agent 0.4.8 起在「Agent 管理 → 节点与健康 → 采集设置」单独授权过滤报文。旧配置沿用环境变量 OCULA_PASSIVE_AGENT_IDS，首次保存后 Web 授权接管。需启用网络采集、配置保险库密钥，并且已登记相应业务主机和路径。队列使用容器内 /dev/shm/ocula-passive。不会把报文写入告警表。
 - 仅支持已解析、未截断的 HTTP。保留归一化路径、状态码、允许的请求头、响应头、结构化 JSON、表单和查询字段。排除认证头、Cookie、令牌及未获准的值。单侧正文超过 64 KiB 跳过该正文，过滤结果超过 16 KiB 跳过该条。不能还原原始字节、加密流量或任意业务字段。
 
 ## 运行与检查
@@ -41,6 +41,41 @@ checked 是最近一批输入数，alerts 是匹配数，added 是去重后新�
 
 ### 风险报文
 
+统一 Agent 0.4.8 起在同一位置勾选「风险原文补传」并确认业务前缀。授权前须有 HTTPS 和独立保险库密钥。业务范围变化时重新核对并保存。下述手工配置仅供旧版使用。
+
 先部署 Web，设置独立的 `OCULA_VAULT_KEY` 和允许补传的 `OCULA_PACKET_AGENT_IDS`（节点 ID 以英文逗号分隔）。在业务系统登记主机和路径前缀，按需限定端口。统一 Agent 0.4.7 需启用网络采集、使用 HTTPS，设置 `riskBusinessFields: true`、`riskHttpPackets: true`，复用已授权的 `passiveHttpHost` 和 `passiveHttpPaths`。不要在配置中填写通配路径。
 
 节点过滤凭据，只在收到待处置风险的证据编号后补传。证据回执 60 秒有效，限本节点使用一次。单侧 JSON 或表单正文最多 64 KiB，查询串最多 8 KiB，整对序列化上限 80 KiB。超限时可只保留一侧。只保留允许的普通头，按接口路径、方法和响应状态重建 HTTP 视图，不能用于逐字节重放。使用 AES-256-GCM 加密保存，最长 24 小时可读。管理员通过「查看脱敏报文」按需读取。关闭节点开关或移除接收端的节点授权可停止后续报文补传。
+
+## Web 托管安装
+
+「安全分析 → 采集与规则 → 检测引擎管理」仅限管理员。通过已核验主机指纹的 SSH 通道执行固定的部署程序。Web 不保存 SSH 登录凭据。首次安装为每个目标、引擎分配独立写入凭据。纳管已存在的 Ocula 安装不会替换已有配置和凭据。识别范围是本目录约定的安装目录、服务和文件，不接管同机的其他软件。变更前检查 Python 3.7+、systemd、root 或 sudo -n、Docker（批处理）和可用空间。
+
+### 默认分发和自建安装包
+
+完整镜像内置版本、架构、大小、镜像 ID 和 SHA-256，安装时优先由目标机从控制台 HTTPS 地址下载，连接失败可改由 SSH 中转。目标机校验通过后才解包。管理员上传的离线包按 1 MiB 分片传输，校验完整文件后才能使用。可通过 OCULA_ENGINE_CACHE 指定 Web 专用的持久缓存目录，目录归运行账号所有，权限 0700。不要与只读安装源共用。
+
+制作完整镜像时将与 web/src/lib/engine-catalog.json 一致的四个 tgz 放到 deploy/engines/packages/ 再构建，避免把运行目录、密钥和证书打包。自制版本可将经过核对的 catalog.json 替换构建清单。精简镜像仅带清单，仍可从 Web 上传对应离线包。已有只读挂载的 catalog.json 优先使用，适合企业独立版本管理。
+
+### 准备可信安装包
+
+构建机和目标机需同架构。构建机使用上文准备的可信镜像和文件。拷贝 `versions.example.json` 为 `versions.json`，核对每项实际版本、规则数，可删去不准备分发的项。若无法核实数量请省略对应计数。先核实各组件和规则的使用与分发许可。
+
+| 包 | 构建机输入 |
+| --- | --- |
+| runtime | ocula-local:runtime，供 Sigma、CrowdSec、CRS 共用 |
+| zap | ocula-local:jre 和 zap/usr/share/zaproxy 下的程序、插件 |
+| suricata | ocula-local:eve 和 et/et.rules |
+| live | ocula-local:eve 提供同版本基础配置。ids-live/bin.tgz 仅包含相对于隔离根目录的 Suricata 可执行文件、库与静态资源，全部使用普通文件。另放 ids-live/http.rules.gz 和按 live/README.md 编译的 ids-live/relay-bin |
+
+在项目根目录执行以下命令。输出目录必须不存在。
+
+```bash
+python3 deploy/engines/package.py /opt/ocula-passive /srv/ocula-packages versions.json
+```
+
+只将核验过的输出和公开证书 web.crt 放入分发目录。Web 挂载参数示例为 `-v /srv/ocula-packages:/run/ocula/engine-packages:ro`。确保 Web 运行用户可读取挂载内容。目录内 catalog.json 是信任依据，由运维人员维护，Web 不能通过上传替换目录。离线文件仅接受目录中已登记的摘要和字节数。上传经过代理时应允许对应文件大小和传输时间。
+
+- 中转使用本地包，也可在可信目录对应条目设置指向受控仓库的 HTTPS 直链 url。在线模式优先使用该直链，不允许重定向。没有直链时，配置 Web 的 OCULA_ENGINE_URL（HTTPS 来源地址，不带末尾斜线或子路径）后可用短期授权从控制台下载。实时转发支持 HTTPS 443 域名、IPv4 和控制台子路径，使用系统信任链或 web.crt。仅新版 relay.go 编译的程序可在版本文件标注 relayBase 为 true。旧版仅支持有 web.crt 的 IPv4 根地址。目标机需要允许 CAP_NET_RAW 和隔离根目录设备文件。
+- 批处理在本机访问 Web 和数据库容器，回传使用本机回环 HTTP 端口。首次安装控制台与数据库须已运行，单镜像部署选择相同容器名。更改所选项时保留其他来源的任务与凭据。实时传感器的升级和规则更新会重启对应服务，请先确定维护窗口。
+- 更新包时重新生成并校验目录和文件，先发布新文件再原子替换目录清单。规则更新使用配套包的引擎和规则，不能导入任意脚本。失败后检查步骤日志，重新连接核对状态。中断或掉电不保证自动回滚；保留部署前的备份。已纳管的旧安装若仍用共享来源凭据，需在「第三方告警」统一维护。独立安装凭据在卸载成功后撤销。

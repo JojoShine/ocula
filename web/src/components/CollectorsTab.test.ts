@@ -11,7 +11,7 @@ describe("collection navigation", () => {
 
   it("keeps source management and knowledge out of the primary tabs", () => {
     const html = renderToStaticMarkup(React.createElement(CollectorsTab, {}));
-    for (const name of ["日志源", "HAR 离线导入", "规则库与白名单", "被动检测", "第三方告警"]) {
+    for (const name of ["日志源", "HAR 离线导入", "规则库与白名单", "被动检测", "检测引擎管理", "第三方告警"]) {
       expect(html).toContain(name);
     }
     expect(html).not.toMatch(/外部规则源|漏洞知识库|知识目录/);

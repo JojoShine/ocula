@@ -353,7 +353,7 @@ export default function HomePage() {
       )}
       {activeTab==="agents" && !role && <CollectorsTab management/>}
       {activeTab === "collectors" && (
-        <CollectorsTab onDataImported={handleDataImported} onAttacks={()=>handleSidebarTabChange("attack-events")} onFact={id=>handleSelectFact(id,{focusFromGraph:true})} />
+        <CollectorsTab onAgents={()=>handleSidebarTabChange("agents")} onDataImported={handleDataImported} onAttacks={()=>handleSidebarTabChange("attack-events")} onFact={id=>handleSelectFact(id,{focusFromGraph:true})} />
       )}
     </AppShell>
   );

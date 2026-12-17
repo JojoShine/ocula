@@ -1,4 +1,5 @@
 import { acceptsLogs, desiredPolicy, matchesMode } from "@/lib/agent-policy";
+import { reportingPolicy } from "@/lib/agent-reporting";
 import { heartbeatStats } from "@/lib/agent-management";
 import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
@@ -78,8 +79,9 @@ export async function POST(req: Request) {
   const result = parsed.data.logSourceResult;
   const config = policy?.logs===false ? [] : collections(auth.agent.logCollection);
   const smart=supportsSmartLogs(nextStats);
+  const reporting=policy && await reportingPolicy(prisma,auth.agent.collectionPolicy);
   const desired = acceptsLogs(auth.agent.mode)
-    ? { ...(policy ? {policy} : {}), logCollection:config[0]??null, ...(smart || policy ?{logCollections:config}:{}) }
+    ? { ...(policy ? {policy} : {}), ...(reporting?{reporting}:{}), logCollection:config[0]??null, ...(smart || policy ?{logCollections:config}:{}) }
     : {};
   if (result) {
     const match = {

@@ -6,7 +6,32 @@ import (
 	"ocula/agent/internal/protocol"
 	"path"
 	"strings"
+	"time"
 )
+
+// A managed policy replaces the old file switches, including when disabled or expired.
+func reportingScope(cfg StreamConfig, req *parsedHTTPReq, port uint16) (bool, bool, string, bool) {
+	if cfg.Reporting != nil {
+		if p := cfg.Reporting(); p != nil {
+			if time.Now().Before(p.Until) && (p.Passive || p.Packets) {
+				for _, s := range p.Scopes {
+					if s.Port != 0 && s.Port != port {
+						continue
+					}
+					if req.rawPath != s.Path && !strings.HasPrefix(req.rawPath, s.Path+"/") {
+						continue
+					}
+					if passiveScope(StreamConfig{RawEvidenceHost: s.Host, PassiveHTTPPaths: []string{s.Path}}, req) {
+						return p.Passive, p.Packets, p.Revision, true
+					}
+				}
+			}
+			return false, false, "", true
+		}
+	}
+	ok := cfg.RiskBusinessFields && passiveScope(cfg, req)
+	return ok, ok && cfg.RiskHTTPPackets, "", false
+}
 
 func passiveScope(cfg StreamConfig, req *parsedHTTPReq) bool {
 	host := cfg.RawEvidenceHost

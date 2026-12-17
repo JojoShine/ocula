@@ -32,6 +32,7 @@ agent/ocula-agent
 *.test
 
 # Local deployment runtime data
+deploy/engines/packages/
 deploy/pgdata/
 deploy/dist/
 

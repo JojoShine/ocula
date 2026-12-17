@@ -1,3 +1,5 @@
+import { Prisma } from "@prisma/client";
+import { reportingConfig } from "@/lib/agent-reporting";
 import { collectionPolicy } from "@/lib/agent-policy";
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
@@ -59,9 +61,11 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const policy = collectionPolicy.safeParse(body.data);
   if (!policy.success) return jsonError("采集设置无效",400);
   const { id } = await context.params;
+  const current=await prisma.agentNode.findUnique({where:{id},select:{collectionPolicy:true}});
+  const reporting=reportingConfig(current?.collectionPolicy);
   const saved = await prisma.agentNode.updateMany({
-    where: { id, mode:"unified", status:"active" },
-    data: { collectionPolicy:policy.data },
+    where: { id, mode:"unified", status:"active", collectionPolicy:{equals:current?.collectionPolicy??Prisma.DbNull} },
+    data: { collectionPolicy:{...policy.data,...(reporting?{reporting}:{})} },
   });
   if (!saved.count) return jsonError("请选择有效的统一 Agent",409);
   await writeAuditLog({ actor:auth.username, action:"agent.collection_policy", targetType:"agent",

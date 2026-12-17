@@ -31,6 +31,7 @@ const (
 )
 
 type Config struct {
+	Reporting          *atomic.Pointer[protocol.ReportingPolicy]
 	OnPolicy           func(protocol.CollectionPolicy)
 	Modules            func() protocol.ModuleStatus
 	HostSample         func() *hostmetrics.Snapshot
@@ -58,9 +59,10 @@ type Reporter struct {
 	hostname string
 	logger   *log.Logger
 
-	packetSlots atomic.Int64
-	queue       chan protocol.IngestEvent
-	startTime   time.Time
+	passiveCount, packetCount, lastPassive, lastPacket, reportErrors atomic.Int64
+	packetSlots                                                      atomic.Int64
+	queue                                                            chan protocol.IngestEvent
+	startTime                                                        time.Time
 
 	droppedCount  atomic.Int64
 	sentEvents    atomic.Int64
@@ -158,6 +160,9 @@ func (r *Reporter) Stats() protocol.HeartbeatStats {
 		FailedBatches: r.failedBatches.Load(),
 		UptimeSec:     int64(time.Since(r.startTime).Seconds()),
 		LogSources:    true, SmartLogs: true,
+	}
+	if r.cfg.Reporting != nil {
+		stats.Reporting = r.reportingStats()
 	}
 	if r.cfg.Modules != nil {
 		state := r.cfg.Modules()
@@ -305,6 +310,7 @@ func (r *Reporter) sendBatch(ctx context.Context, receipt *protocol.LogBatch, ev
 		return fmt.Errorf("server URL is empty")
 	}
 
+	events = r.authorizedEvents(events)
 	payload := protocol.IngestBatchRequest{
 		AgentVersion: r.cfg.AgentVersion,
 		Mode:         r.cfg.Mode,
@@ -343,7 +349,11 @@ func (r *Reporter) sendBatch(ctx context.Context, receipt *protocol.LogBatch, ev
 		req.Header.Set("Authorization", "Bearer "+r.cfg.Token)
 	}
 
-	resp, err := r.client.Do(req)
+	client := *r.client
+	if r.cfg.Mode == protocol.ModeUnified {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		r.failedBatches.Add(1)
 		return fmt.Errorf("post batch: %w", err)
@@ -365,8 +375,9 @@ func (r *Reporter) sendBatch(ctx context.Context, receipt *protocol.LogBatch, ev
 			r.failedBatches.Add(1)
 			return fmt.Errorf("missing matching log batch acknowledgment")
 		}
-	} else if r.cfg.Mode == protocol.ModeUnified && slices.ContainsFunc(events, func(e protocol.IngestEvent) bool { return e.HasBusiness || e.HasPacket }) {
+	} else if r.cfg.Mode == protocol.ModeUnified && slices.ContainsFunc(events, func(e protocol.IngestEvent) bool { return e.HasBusiness || e.HasPacket || e.PassiveHTTP != nil }) {
 		if err := r.sendBusiness(ctx, resp.Body, events); err != nil {
+			r.reportErrors.Add(1)
 			r.logger.Printf("[ocula-agent] %v", err)
 			r.failedBatches.Add(1)
 		}
@@ -424,7 +435,11 @@ func (r *Reporter) postHeartbeat(ctx context.Context, payload protocol.Heartbeat
 		req.Header.Set("Authorization", "Bearer "+r.cfg.Token)
 	}
 
-	resp, err := r.client.Do(req)
+	client := *r.client
+	if r.cfg.Mode == protocol.ModeUnified {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("post heartbeat: %w", err)
 	}
@@ -433,6 +448,7 @@ func (r *Reporter) postHeartbeat(ctx context.Context, payload protocol.Heartbeat
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if r.cfg.Mode == protocol.ModeUnified && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
 			if r.cfg.OnPolicy != nil {
+				r.applyReporting(nil, false)
 				r.cfg.OnPolicy(protocol.CollectionPolicy{})
 			}
 			if r.cfg.OnLogCollections != nil {
@@ -442,6 +458,7 @@ func (r *Reporter) postHeartbeat(ctx context.Context, payload protocol.Heartbeat
 		return nil, fmt.Errorf("heartbeat returned HTTP %d", resp.StatusCode)
 	}
 	var reply struct {
+		Reporting   *protocol.ReportingPolicy  `json:"reporting"`
 		Policy      *protocol.CollectionPolicy `json:"policy"`
 		Probe       *protocol.LogSourceProbe   `json:"logSourceProbe"`
 		Collections []protocol.LogCollection   `json:"logCollections"`
@@ -457,6 +474,7 @@ func (r *Reporter) postHeartbeat(ctx context.Context, payload protocol.Heartbeat
 			}
 			return nil, nil
 		}
+		r.applyReporting(reply.Reporting, reply.Policy.Network)
 		if !reply.Policy.Logs {
 			reply.Collections = []protocol.LogCollection{}
 		}

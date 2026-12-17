@@ -9,7 +9,7 @@ port = int(sys.argv[2])
 iface = sys.argv[3]
 if not 0 < port <= 65535 or not re.fullmatch(r'[a-zA-Z][a-zA-Z0-9_.-]{0,14}', iface):
     raise ValueError("Invalid interface or port")
-text = Path('/etc/suricata/suricata.yaml').read_text()
+text = Path(sys.argv[4] if len(sys.argv) > 4 else '/etc/suricata/suricata.yaml').read_text()
 
 
 def replace(key, body):

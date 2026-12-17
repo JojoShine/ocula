@@ -35,6 +35,7 @@ type SniffConfig struct {
 	MaxInspectBytes     int
 	Salt                string
 	IncludeEphemeralRaw bool
+	Reporting           func() *protocol.ReportingPolicy
 	RiskBusinessFields  bool
 	RiskHTTPPackets     bool
 	RawEvidenceHost     string
@@ -53,6 +54,7 @@ type StreamConfig struct {
 	CleanupInterval     time.Duration
 	Salt                string
 	IncludeEphemeralRaw bool
+	Reporting           func() *protocol.ReportingPolicy
 	RiskBusinessFields  bool
 	RiskHTTPPackets     bool
 	RawEvidenceHost     string
@@ -444,8 +446,10 @@ func (r *HTTPStreamReassembler) tryParseFlowLocked(flow *tcpFlow, now time.Time)
 			IncludeEphemeralRaw: includeRaw,
 			Truncated:           headReq.truncated || resTruncated,
 		})
-		if r.cfg.RiskBusinessFields && passiveScope(r.cfg, headReq) {
-			if r.cfg.RiskHTTPPackets {
+		passive, packets, revision, managed := reportingScope(r.cfg, headReq, serverEP.port)
+		ev.ReportingRevision = revision
+		if passive || packets {
+			if packets {
 				ev.Packet = riskPacket(headReq, resHeaders, resBody, resBytes, resTruncated)
 				ev.HasPacket = ev.Packet != nil
 				// The ordinary receipt must never carry query values or a free-form
@@ -453,11 +457,11 @@ func (r *HTTPStreamReassembler) tryParseFlowLocked(flow *tcpFlow, now time.Time)
 				ev.MaskedRequest.MaskedQuery = ""
 				ev.MaskedResponseSnippet = ""
 			}
-			if !headReq.truncated && !resTruncated {
+			if passive && !headReq.truncated && !resTruncated {
 				ev.PassiveHTTP = passivePair(headReq, resHeaders, resBody)
 			}
 		}
-		if r.cfg.RiskBusinessFields && !headReq.truncated && !resTruncated && (len(ev.Findings) > 0 || len(ev.SecuritySignals) > 0) {
+		if !managed && r.cfg.RiskBusinessFields && !headReq.truncated && !resTruncated && (len(ev.Findings) > 0 || len(ev.SecuritySignals) > 0) {
 			request := businessFields(headReq.body, headReq.headers.Get("Content-Type"))
 			response := businessFields(resBody, resHeaders.Get("Content-Type"))
 			headers := businessHeaders(headReq.headers)

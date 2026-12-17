@@ -10,6 +10,10 @@ export const collectionPolicy = z.object({
 export type CollectionPolicy = z.infer<typeof collectionPolicy>;
 
 export function desiredPolicy(input: unknown): CollectionPolicy {
+  if (input && typeof input==="object" && "reporting" in input) {
+    const {reporting:_,...modules}=input;
+    input=modules;
+  }
   return collectionPolicy.safeParse(input).data ??
     { host: true, network: false, logs: true, discovery: true };
 }

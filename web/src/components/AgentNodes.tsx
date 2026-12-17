@@ -1,6 +1,7 @@
 "use client";
 
-import { Fragment, useState } from "react";
+import type { ReportingView } from "@/app/api/v1/agents/[id]/reporting/route";
+import { Fragment, useEffect, useState } from "react";
 import { Download, RefreshCw, ServerCog } from "lucide-react";
 import { agentFilters as filters, nodeStatus, type NodeQuery, type NodeSummary } from "@/lib/agent-management";
 import { desiredPolicy, moduleStatus, type CollectionPolicy } from "@/lib/agent-policy";
@@ -135,7 +136,7 @@ function ModulePanel({agent,refresh,logs}:{agent:AgentNodeDTO;refresh:()=>void;l
       })}
     </ul>}
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <p className={muted}>设置随心跳同步。暂停日志会保留文件配置和进度。旁路采集仅分析可见的 HTTP，不上传原始报文。</p>
+      <p className={muted}>设置随心跳同步。暂停日志会保留文件配置和进度。旁路采集仅分析可见的 HTTP。报文授权请在下方单独保存。</p>
       <div className="flex gap-2">
         <button className={button} onClick={logs}>发现与确认日志源</button>
         <button className={button+" bg-cyan-700 text-white disabled:opacity-50"} disabled={busy || moduleLabels.every(([k])=>draft[k]===desired[k])} onClick={save}>
@@ -144,5 +145,90 @@ function ModulePanel({agent,refresh,logs}:{agent:AgentNodeDTO;refresh:()=>void;l
       </div>
     </div>
     {error && <p role="alert" className="text-rose-600 dark:text-rose-400">{error}</p>}
+    <ReportingPanel id={agent.id}/>
   </section>;
+}
+
+function ReportingPanel({id}:{id:string}) {
+  const url="/api/v1/agents/"+encodeURIComponent(id)+"/reporting";
+  const [view,setView]=useState<ReportingView>();
+  const [edits,setEdits]=useState<ReportingView["draft"]>();
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  const [reload,setReload]=useState(0);
+  useEffect(()=>{
+    let active=true;
+    const controller=new AbortController();
+    async function load(){
+      try {
+        const next=await apiFetch<ReportingView>(url,{signal:controller.signal});
+        if(active)setView(next);
+      } catch(e) {if(active)setError(e instanceof Error?e.message:"读取报文设置失败");}
+    }
+    void load();
+    const timer=setInterval(()=>{if(!document.hidden)void load();},30000);
+    return ()=>{active=false;controller.abort();clearInterval(timer);};
+  },[url,reload]);
+  const draft=edits??view?.draft;
+  const refresh=()=>{setEdits(undefined);setError("");setReload(n=>n+1);};
+  const retry=<button className={button} disabled={busy} onClick={refresh}>刷新状态</button>;
+  if(!view||!draft)return <div className={panel}>{error||"正在读取报文授权…"} {retry}</div>;
+  const {stats,engines,blocked,legacy,changed,options}=view;
+  const enabled=draft.passive||draft.packets;
+  const selected=options.filter(o=>draft.businessIds.includes(o.id)&&o.scopes.length);
+  const stale=draft.fingerprint!==view.draft.fingerprint||draft.revision!==view.draft.revision;
+  const sync=changed?"范围已变化，暂停上报":!view.draft.revision?(legacy?"沿用原配置":"未授权"):
+    blocked||stats?.revision!==view.draft.revision?"等待同步":"已同步";
+  async function save(){
+    setBusy(true);setError("");
+    try {
+      await apiFetch(url,{method:"PATCH",body:JSON.stringify(draft)});
+      setView(undefined);refresh();
+    } catch(e){setError(e instanceof Error?e.message:"保存报文授权失败");}
+    finally {setBusy(false);}
+  }
+  const when=(ms:number)=>ms>0?new Date(ms).toLocaleString():"暂无";
+  return <div className={panel+" space-y-4 whitespace-normal text-sm"}>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h4 className="font-semibold">报文上报 <span className="ml-2 font-normal text-slate-500">{sync}</span></h4>
+      {retry}
+    </div>
+    {legacy && <p className="text-amber-600 dark:text-amber-400">当前由节点文件和 Web 白名单控制。下方仅显示 Web 授权，首次保存会替换原范围。{!blocked&&<button className={button} onClick={()=>setEdits({...draft,passive:false,packets:false})}>准备停用原授权</button>}</p>}
+    {blocked && <p className="text-amber-600 dark:text-amber-400">{blocked}</p>}
+    <div className="grid gap-3 lg:grid-cols-2">
+      {([["passive","过滤报文上报","将过滤后的 HTTP 请求和响应送入 CRS / ZAP 队列，包含未命中风险的流量。"],
+        ["packets","风险原文补传","仅凭待处置风险回执补传对应报文，过滤凭据、加密保存，Web 脱敏展示。"]] as const).map(([key,label,help])=>
+        <label key={key} className={panel+" flex items-start gap-3"}>
+          <Checkbox checked={draft[key]} disabled={busy||!!blocked&&!draft[key]} onChange={e=>setEdits({...draft,[key]:e.target.checked})}/>
+          <span className="space-y-2"><strong>{label}</strong><span className={muted}>{help}</span>
+            <span className={muted}>本次启动已{key==="passive"?"入队":"保存"} {stats?.[key]??"—"} 条 · 最近上报 {stats?when(key==="passive"?stats.lastPassive:stats.lastPacket):"—"}</span>
+          </span>
+        </label>)}
+    </div>
+    {enabled && <fieldset className="space-y-2">
+      <legend className="font-medium">授权业务 · 按以下主机与路径前缀匹配，含子路径</legend>
+      {!options.some(o=>o.scopes.length) && <p>请先在业务系统登记准确主机和路径前缀。</p>}
+      <div className="grid max-h-64 gap-2 overflow-y-auto sm:grid-cols-2">
+        {options.map(o=><label key={o.id} className="flex min-w-0 items-start gap-2 py-1">
+          <Checkbox disabled={busy||!!blocked||!o.scopes.length} checked={!!o.scopes.length&&draft.businessIds.includes(o.id)}
+            onChange={e=>setEdits({...draft,businessIds:[...selected.filter(s=>s.id!==o.id).map(s=>s.id),...(e.target.checked?[o.id]:[])]})}/>
+          <span className="min-w-0 break-all">{o.name}<span className={muted}>{o.scopes.map(s=>s.host+(s.port?":"+s.port:"")+s.path).join("、")||"缺少可用的主机与路径规则"}</span></span>
+        </label>)}
+      </div>
+    </fieldset>}
+    <div className="space-y-2 text-xs text-slate-600 dark:text-slate-300">
+      <p>全站过滤报文 · 最近一批　{engines?engines.enabled.map(k=>
+        (k==="crs"?"OWASP CRS":"ZAP")+" "+(engines[k]?engines[k].checked+" 条（"+when(engines[k].at*1000)+"）":"等待处理")).join("　"):"暂无引擎回执，请检查引擎安装和定时任务"}</p>
+      {engines && <p>待处理 {engines.queued} 个文件 · 本轮过期 {engines.expired} 个 · 状态更新 {when(engines.at*1000)}
+        {(engines.failed||Date.now()-engines.at*1000>300000)&&<span className="text-amber-600">　检测失败或状态过期，请检查定时任务</span>}</p>}
+      {!!stats?.errors && <p className="text-amber-600">本次启动有 {stats.errors} 批报文未全部接收，请检查授权范围、报文格式和队列余量。</p>}
+      {changed&&<p>已登记的范围发生变更，请核对后重新保存。</p>}
+      {stale&&<p>设置已变化，请刷新后重新选择。</p>}
+      {error&&<p role="alert" className="text-rose-600">{error}</p>}
+    </div>
+    <button className={button+" bg-cyan-700 text-white disabled:opacity-50"} onClick={save}
+      disabled={busy||stale||(!edits&&!changed)||!!blocked&&(enabled||!draft.revision)||enabled&&!selected.length}>
+      {busy?"保存中…":"保存报文授权"}
+    </button>
+  </div>;
 }

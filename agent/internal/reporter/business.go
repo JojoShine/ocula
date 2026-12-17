@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"ocula/agent/internal/protocol"
 )
@@ -16,9 +17,10 @@ import (
 // has accepted as active risk evidence. Never replay a successful batch.
 func (r *Reporter) sendBusiness(ctx context.Context, body io.Reader, events []protocol.IngestEvent) error {
 	var reply struct {
-		OK       bool `json:"ok"`
-		Accepted int  `json:"accepted"`
-		Business []struct {
+		OK              bool `json:"ok"`
+		Accepted        int  `json:"accepted"`
+		PassiveAccepted int  `json:"passiveAccepted"`
+		Business        []struct {
 			Index  int    `json:"index"`
 			Packet bool   `json:"packet"`
 			ID     string `json:"id"`
@@ -26,6 +28,24 @@ func (r *Reporter) sendBusiness(ctx context.Context, body io.Reader, events []pr
 	}
 	if err := json.NewDecoder(io.LimitReader(body, 64<<10)).Decode(&reply); err != nil || !reply.OK || reply.Accepted != len(events) {
 		return fmt.Errorf("invalid batch receipt")
+	}
+	if r.cfg.Reporting != nil {
+		submitted := 0
+		for _, e := range events {
+			if e.PassiveHTTP != nil {
+				submitted++
+			}
+		}
+		if reply.PassiveAccepted < 0 || reply.PassiveAccepted > submitted {
+			return fmt.Errorf("invalid passive receipt")
+		}
+		if submitted > reply.PassiveAccepted {
+			r.reportErrors.Add(1)
+		}
+		if reply.PassiveAccepted > 0 {
+			r.passiveCount.Add(int64(reply.PassiveAccepted))
+			r.lastPassive.Store(time.Now().UnixMilli())
+		}
 	}
 	if len(reply.Business) == 0 {
 		return nil
@@ -38,6 +58,7 @@ func (r *Reporter) sendBusiness(ctx context.Context, body io.Reader, events []pr
 		Snapshot *protocol.BusinessSnapshot `json:"snapshot,omitempty"`
 		Packet   *protocol.RiskPacket       `json:"packet,omitempty"`
 	}
+	events = r.authorizedEvents(events)
 	entries := make([]attachment, 0, len(reply.Business))
 	seen := make(map[string]bool)
 	for _, item := range reply.Business {
@@ -80,6 +101,12 @@ func (r *Reporter) sendBusiness(ctx context.Context, body io.Reader, events []pr
 	}
 	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&ack) != nil || ack.Stored != len(entries) {
 		return fmt.Errorf("incomplete evidence receipt (HTTP %d)", resp.StatusCode)
+	}
+	for _, entry := range entries {
+		if entry.Packet != nil {
+			r.packetCount.Add(1)
+			r.lastPacket.Store(time.Now().UnixMilli())
+		}
 	}
 	return nil
 }

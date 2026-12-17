@@ -89,6 +89,7 @@ func RunSniff(ctx context.Context, cfg SniffConfig, sink EventSink) error {
 		CleanupInterval:     DefaultCleanupInterval,
 		Salt:                cfg.Salt,
 		IncludeEphemeralRaw: cfg.IncludeEphemeralRaw,
+		Reporting:           cfg.Reporting,
 		RiskBusinessFields:  cfg.RiskBusinessFields,
 		RiskHTTPPackets:     cfg.RiskHTTPPackets,
 		RawEvidenceHost:     cfg.RawEvidenceHost,
