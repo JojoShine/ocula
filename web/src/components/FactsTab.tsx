@@ -15,6 +15,8 @@ import {
   ShieldOff,
   X,
 } from "lucide-react";
+import { EndpointPackets } from "./EndpointPackets";
+import { missingLabels } from "@/lib/packet-state";
 import { FactKnowledge } from "./KnowledgePanel";
 import type { KnowledgeBinding } from "@/lib/knowledge";
 import { FactVerification } from "./FactVerification";
@@ -207,6 +209,7 @@ export function FactsTab({
   const [whitelistTtl, setWhitelistTtl] = useState<WhitelistTtlOption>("30");
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [compareFact,setCompareFact]=useState("");
   const [selectedEvidenceId, setSelectedEvidenceId] = useState<string | null>(null);
   const validDetailIdRef = useRef<string | null>(null);
   const clearedFocusRef = useRef(false);
@@ -348,6 +351,7 @@ export function FactsTab({
           ev.id === evidenceId
             ? {
                 ...ev,
+                unavailable: "removed",
                 hasEphemeralPlaintext: false,
                 businessAvailable: false,
                 packetAvailable: false,
@@ -958,7 +962,9 @@ export function FactsTab({
                     <TermTooltip termKey="masked_evidence" />
                   </span>
                   <span className="inline-flex items-center text-slate-500 dark:text-slate-400">
-                    点击证据查看请求与响应，原始快照仅在已保存且可用时显示
+                    {["passive_traffic","both"].includes(detail.source)&&<button type="button" className="mr-3 rounded-lg border border-slate-200 px-3 py-2 text-cyan-700 dark:border-slate-700 dark:text-cyan-400"
+                      onClick={()=>setCompareFact(detail.id)}>查看同接口其他样本</button>}
+                    点证据查看本次留存内容
                     <TermTooltip termKey="ephemeral_plaintext" />
                   </span>
                 </div>
@@ -1046,7 +1052,7 @@ export function FactsTab({
                               </span>
                             ) : (
                               <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                                {detail.source==="external"?"外部摘要":ev.maskedResponseSnippet || ev.agent?.mode==="unified" && !reason ? "脱敏报文" : "脱敏摘要"}
+                                {detail.source==="external"?"外部摘要":missingLabels[ev.unavailable??"summary"]}
                               </span>
                             )}
                             {review?.relatedRules?.length ? (
@@ -1093,6 +1099,8 @@ export function FactsTab({
         </div>
       </div>
 
+      {detail && compareFact===detail.id && <EndpointPackets key={detail.id} compareFact={detail.id}
+        endpoint={{...detail.endpoint,id:detail.endpointId,host:detail.asset.host}} close={()=>setCompareFact("")}/>}
       {detail && (
         <EvidenceDetailDrawer
           factId={detail.id}

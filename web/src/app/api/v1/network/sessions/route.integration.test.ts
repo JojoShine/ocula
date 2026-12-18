@@ -26,6 +26,15 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("filters a full window and keeps 
   const get=(query:string)=>GET(new Request("http://localhost/api/v1/network/sessions?annotate=1&agentId="+agentId+
     "&hours=1&index=0&end="+now+"&"+query,{headers:{cookie}}));
   expect((await get("sort=invalid")).status).toBe(400);
+  const host=randomUUID()+".test";
+  await prisma.asset.create({data:{host,apiRouteMap:{create:{entries:["https:443"],nodes:[{agentId,port:4000}],revision:randomUUID()}}}});
+  const incoming=(await (await get("zone=inbound")).json()).window;
+  expect(incoming).toMatchObject({total:1,listeners:{"4000":host},rows:[{session:batchId+":0",direction:"in",self:false}]});
+  expect(incoming.profiles["192.0.2.3"].location).toBe("归属地未知");
+  expect(incoming.rows[0].publicIp).toBeUndefined();
+  const outgoing=(await (await get("zone=outbound")).json()).window;
+  expect(outgoing.total).toBe(63);
+  expect(outgoing.listeners).toEqual({});
   const ranked=(await (await get("sort=risk")).json()).window;
   expect(ranked.rows).toHaveLength(50);
   expect(ranked.rows.slice(0,4).map((r:{tx:number})=>r.tx)).toEqual([1,2,63,0]);

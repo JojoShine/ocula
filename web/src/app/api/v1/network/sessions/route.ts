@@ -2,7 +2,8 @@ import { requireAdminSession, jsonError } from "@/lib/api-auth";
 import prisma from "@/lib/prisma";
 import { activeMarks,peerInfo } from "@/lib/traffic-marks";
 import { flowRow,associationHints,egressSubject } from "@/lib/flow-window";
-import { sessionPage,sessionSorts,type SessionRow } from "@/lib/network-sessions";
+import { sessionHost,sessionProfiles } from "@/lib/session-host";
+import { sessionPage,sessionZones,sessionSorts,type SessionRow } from "@/lib/network-sessions";
 import { z } from "zod";
 
 export async function GET(req:Request){
@@ -10,7 +11,7 @@ export async function GET(req:Request){
   if (!auth.ok) return auth.response;
   const query=z.object({annotate:z.literal("1").optional(),agentId:z.string().min(1).max(128),hours:z.enum(["1","24","168"]),
     sort:z.enum(sessionSorts).default("total"),order:z.enum(["asc","desc"]).default("desc"),
-    zone:z.enum(["all","internal","public"]).default("all"),businessId:z.string().max(128).default(""),
+    zone:z.enum(sessionZones).default("all"),businessId:z.string().max(128).default(""),
     process:z.string().trim().max(32).default(""),domain:z.string().trim().max(253).default(""),
     end:z.coerce.number().int().min(Date.now()-86400000).max(Date.now()+60000),
     page:z.coerce.number().int().min(1).max(100).default(1),index:z.coerce.number().int().min(0).max(20000),
@@ -48,6 +49,7 @@ export async function GET(req:Request){
       byPeer.set(risk.subject,group);
     }
     const all=flowRow.array().parse(window.rows);
+    const host=sessionHost(agentId,new Set(all.map(r=>r.local)));
     const hints=associationHints(prior.flatMap(p=>flowRow.array().parse(p.rows)),all);
     // Session marks refer to the original batch offset, independent of the displayed order.
     const rows=all.map((r,i):SessionRow=>{
@@ -62,11 +64,21 @@ export async function GET(req:Request){
           risk="open";
         }
       }
-      return {...r,session,...info,risk,business:names.get(info.mark?.businessId??""),
+      return {...r,session,...info,risk,self:host.isSelf(r.remote),publicIp:host.aliases.get(r.local),business:names.get(info.mark?.businessId??""),
         ...(node?.flowDNS&&{domainHint:hint.domainHint,shared:hint.shared}),
         ...(node?.flowProcess&&{processHint:hint.processHint})};
     });
-    return Response.json({window:{...window,...sessionPage(rows,query),businesses}},{headers:{"Cache-Control":"private, no-store"}});
+    const page=sessionPage(rows,query);
+    // A configured listener identifies a possible service entry, never a host IP alias.
+    const ports=[...new Set(page.rows.filter(r=>r.direction==="in"&&r.protocol==="TCP").map(r=>r.localPort))];
+    const [profiles,entries]=await Promise.all([sessionProfiles(page.rows),ports.length?
+      prisma.$queryRaw<{port:number;host:string}[]>`
+        SELECT (n->>'port')::int AS port,min(a.host) AS host FROM "ApiRouteMap" m
+        JOIN "Asset" a ON a.id=m."assetId" CROSS JOIN LATERAL jsonb_array_elements(m.nodes) n
+        WHERE n->>'agentId'=${agentId} AND (n->>'port')::int=ANY(${ports}::int[]) AND NOT a."inventoryExcluded"
+        GROUP BY 1 HAVING count(DISTINCT a.host)=1`:[]]);
+    const listeners=Object.fromEntries(entries.map(e=>[e.port,e.host]));
+    return Response.json({window:{...window,...page,profiles,listeners,businesses}},{headers:{"Cache-Control":"private, no-store"}});
   }
   return Response.json({window},{headers:{"Cache-Control":"private, no-store"}});
 }

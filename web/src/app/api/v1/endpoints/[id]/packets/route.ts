@@ -1,3 +1,4 @@
+import {missingPacketState} from "@/lib/packet-state";
 import {z} from "zod";
 import type {Prisma} from "@prisma/client";
 import {requireAdminSession,jsonError,parseJsonBody} from "@/lib/api-auth";
@@ -13,7 +14,7 @@ import prisma from "@/lib/prisma";
 
 type Context={params:Promise<{id:string}>};
 const query=z.object({page:z.coerce.number().int().min(1).max(100000).default(1),
-  linked:z.literal("1").optional(),view:z.enum(["packets","samples","evidence","visits"]).optional()});
+  otherThan:z.string().min(1).max(100).optional(),linked:z.literal("1").optional(),view:z.enum(["packets","samples","evidence","visits"]).optional()});
 const send=(data:unknown)=>Response.json(data,{headers:{"Cache-Control":"private, no-store"}});
 async function scope(id:string){
   const endpoint=await prisma.apiEndpoint.findFirst({where:{id,asset:{inventoryExcluded:false}},select:{assetId:true}});
@@ -39,7 +40,16 @@ export async function GET(req:Request,context:Context){
   const visits:Prisma.ApiVisitWhereInput={endpointId:group.endpointId};
   const packets:Prisma.FactEvidenceWhereInput={...group.evidence,maskedRequestJson:{path:["businessSnapshot"],equals:true},
     vault:{is:{OR:[{expiresAt:null},{expiresAt:{gt:new Date()}}]}}};
-  const samples={endpointId:group.endpointId,ciphertext:{not:null},expiresAt:{gt:new Date()},agent:{samplePackets:true,status:"active"}};
+  const samples:Prisma.EndpointSampleWhereInput={endpointId:group.endpointId,ciphertext:{not:null},expiresAt:{gt:new Date()},agent:{samplePackets:true,status:"active"}};
+  if(params.otherThan){
+    if(params.view!=="samples")return jsonError("仅普通采样支持风险对照");
+    const evidence=await prisma.factEvidence.findMany({where:{...group.evidence,factId:params.otherThan},
+      select:{visitId:true,occurredAt:true}});
+    if(!evidence.length)return jsonError("没有可对照的风险证据",404);
+    // Older samples may lack a visit ID. Never offer a matching timestamp as a different request.
+    samples.OR=[{visitId:null},{visitId:{notIn:evidence.flatMap(e=>e.visitId?[e.visitId]:[])}}];
+    samples.occurredAt={notIn:evidence.map(e=>e.occurredAt)};
+  }
   const paired:Prisma.FactEvidenceWhereInput={...packets,AND:{maskedRequestJson:{path:["packetSnapshot"],equals:true}}};
   const [available,total,requests,sampled]=await Promise.all([prisma.factEvidence.count({where:packets}),
     prisma.factEvidence.count({where:group.evidence}),prisma.apiVisit.count({where:visits}),prisma.endpointSample.count({where:samples})]);
@@ -78,12 +88,13 @@ export async function GET(req:Request,context:Context){
     return send({...base,filtered,linked:!!params.linked,rows:rows.map(row=>({...row,link:links.get(row.id)}))});
   }
   const items=await prisma.factEvidence.findMany({where:view==="packets"?packets:group.evidence,take,skip,orderBy:[...orderBy],
-    select:{id:true,occurredAt:true,httpStatus:true,authType:true,maskedRequestJson:true,
+    select:{id:true,occurredAt:true,httpStatus:true,authType:true,maskedRequestJson:true,maskedResponseSnippet:true,
       agent:{select:{name:true}},vault:{select:{expiresAt:true}},
       fact:{select:{rule:{select:{name:true}},endpoint:{select:{observedPort:true}}}}}});
-  return send({...base,rows:items.map(({maskedRequestJson:meta,vault,fact,...row})=>{
+  return send({...base,rows:items.map(({maskedRequestJson:meta,maskedResponseSnippet,vault,fact,...row})=>{
     const snapshot=meta&&typeof meta==="object"&&!Array.isArray(meta)&&meta.businessSnapshot===true;
-    const state=vault?.expiresAt&&+vault.expiresAt<=Date.now()?"expired":!snapshot||!vault?"summary":
+    const state=!snapshot||!vault||vault.expiresAt&&+vault.expiresAt<=Date.now()
+      ?missingPacketState(meta,vault?.expiresAt,!!maskedResponseSnippet):
       meta.packetSnapshot===true?"packet":"fields";
     const passwordCheck=meta&&typeof meta==="object"&&!Array.isArray(meta)&&typeof meta.passwordCheck==="string"?meta.passwordCheck:null;
     return {...row,state,passwordCheck,endpoint:fact.endpoint,rule:fact.rule.name,request:summary(meta),expiresAt:vault?.expiresAt};

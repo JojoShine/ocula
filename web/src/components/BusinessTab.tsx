@@ -168,7 +168,7 @@ function BusinessForm({item,data,done}:{item?:Business;data:Inventory;done:(id:s
   </form>;
 }
 
-function Overview({item}:{item:Business}) {
+function Overview({item,compact=false}:{item:Business;compact?:boolean}) {
   return <>
     <div className="flex items-center justify-between gap-2">
       <div className="flex min-w-0 items-center gap-2"><Boxes className="shrink-0 text-cyan-600" size={18}/><strong className="break-all text-base">{item.name}</strong></div>
@@ -177,7 +177,7 @@ function Overview({item}:{item:Business}) {
     <div className={muted+" break-words"}>{item.environment} · {item.importance} · {item.unit||"未填单位"} · 负责人 {item.owner||"未指定"}</div>
     <div className={muted}>被动采集 · {!item.apis?"未关联 API":item.collectors?.length?item.collectors.filter(c=>c.state==="正常").length+"/"+item.collectors.length+" 个节点正常":"未匹配节点"}</div>
     {item.healthReasons?.length ? <p className={muted+" break-words"}>{item.healthReasons.join(" · ")}</p> : null}
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+    <div className={compact?"mt-auto grid grid-cols-2 gap-2 sm:grid-cols-[1.45fr_repeat(3,minmax(0,1fr))]":"grid grid-cols-2 gap-3 sm:grid-cols-4"}>
       {[[item.activeChecks?"24h 主动可用率":"主动检查",item.activeChecks?availability(item):"未启用"],["已发现 API",item.apis],["待处置风险",item.risks],["资源告警",item.alerts]].map(([key,n])=>
         <div key={key}><div className={muted}>{key}</div><strong className={"text-lg "+(typeof n==="number"&&n&&key!=="已发现 API"?"text-amber-600 dark:text-amber-400":"")}>{n}</strong></div>)}
     </div>
@@ -354,10 +354,10 @@ export function BusinessTab({topology,switchView,initialScope="",onIncidents,onR
       overview ? <>
         <p className={muted}>被动采集按流量来源、入口映射和资产 IP 自动关联。主动检查可选，仅用其成功次数占比计算 24 小时可用率。资源异常提示关联的主机或服务需要排查，实际业务影响需进一步确认。</p>
         {!groups.length && <div className={panel}>暂无业务系统。新建系统后，可按域名、IP、端口和路径归集 API，关联主机与服务。</div>}
-        <div className="grid gap-4 xl:grid-cols-2">{groups.map(g=>
-          <button key={g.id} className={panel+" min-w-0 space-y-4 text-left transition hover:border-cyan-500"} onClick={()=>open(g.id)}>
-            <Overview item={g}/>
-            <div className="flex items-center justify-between border-t border-slate-200 pt-3 dark:border-slate-800">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,20.5rem),1fr))] gap-4">{groups.map(g=>
+          <button key={g.id} className={panel+" flex min-w-0 flex-col gap-3 text-left [overflow-wrap:anywhere] transition hover:border-cyan-500"} onClick={()=>open(g.id)}>
+            <Overview item={g} compact/>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
               <span className={muted}>{linkedResourceKeys(g).length} 项关联资源 · {g.rules.length} 条规则</span>
               <span className="inline-flex items-center gap-1 text-cyan-700 dark:text-cyan-300">查看详情<ChevronRight size={15}/></span>
             </div>

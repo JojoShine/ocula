@@ -1,6 +1,7 @@
 import { comparable,learningGate } from "./baseline-admission";
+import {fieldTypes} from "./field-threshold";
 import { apiPeers } from "./api-routing";
-import { ambiguousNumber } from "./risk-review";
+import { ambiguousNumber, observedCredentialContext } from "./risk-review";
 import { createHash, randomUUID } from "node:crypto";
 import { visitQuality } from "./visit-quality";
 import type { Observation } from "./unified-overlap";
@@ -27,15 +28,16 @@ export async function windowReference(db: Prisma.TransactionClient, endpointId: 
 }
 
 type Stats = { comparable:number; requests: number; actor: number; ip: number; anonymous: number; dormant: boolean };
-type Unified = { tx:Prisma.TransactionClient; source:string; match:Observation|null; saved?:(id:string)=>void };
+type Unified = { tx:Prisma.TransactionClient; source:string; match:Observation|null };
 
 type Context = {
   unified?: Unified;
+  saved?:(id:string)=>void;
   endpointId: string; agentId: string; event: IngestEvent; findings: IngestFinding[];
   path: string; host: string; anonymous: boolean; now: number; enabled: (code: BehaviorRuleCode) => boolean;
 };
 
-export async function recordVisit({ endpointId, agentId, event, findings, path, host, anonymous, now, enabled, unified }: Context) {
+export async function recordVisit({ endpointId, agentId, event, findings, path, host, anonymous, now, enabled, unified, saved }: Context) {
   const end = new Date(event.occurredAt);
   const fingerprint = event.trafficFingerprint ?? (unified ? randomUUID().replaceAll("-","") : undefined);
   if (!fingerprint || +end < now - 31 * DAY || +end > now + 60000) return [];
@@ -51,7 +53,7 @@ export async function recordVisit({ endpointId, agentId, event, findings, path, 
   const high = findings.filter(f => f.direction === "response_body" && ["L3", "L4"].includes(f.level) &&
     !ambiguousNumber(f.jsonPath,f.dataType));
   const eligible = event.statusCode >= 200 && event.statusCode < 300 && high.length &&
-    !isBenignAuthJwtOnlyResponse(path, high.map(f => f.dataType)) &&
+    !(isBenignAuthJwtOnlyResponse(path, high.map(f => f.dataType)) && observedCredentialContext(event,path,high,findings)) &&
     !isReviewedPrototypeMockPreviewHit({ host, method: event.method, pathTemplate: path,
       responseSnippet: event.ephemeralRaw?.responseSnippet || event.maskedResponseSnippet,
       responseDataTypes: findings.filter(f => f.direction === "response_body").map(f => f.dataType) });
@@ -96,7 +98,8 @@ export async function recordVisit({ endpointId, agentId, event, findings, path, 
         !event.securitySignals?.length && !event.traversalAudit?.length && event.statusCode>=200 && event.statusCode<400 &&
         quality.trafficClass==="user" && quality.classConfidence!=="low" && !!quality.uaSeen && !resumed,
       httpStatus: event.statusCode, bytes: event.responseBytes,
-      sensitive, hashes, incomplete: !!event.responseValuesIncomplete || (sensitive > 0 && !hashes.length),
+      sensitive, sensitiveTypes:sensitive ? fieldTypes.filter(t=>high.some(f=>f.dataType===t)) : [],
+      hashes, incomplete: !!event.responseValuesIncomplete || (sensitive > 0 && !hashes.length),
       anonymous: anonymous && sensitive > 0, resumed,
     };
     if (unified?.match) {
@@ -105,7 +108,7 @@ export async function recordVisit({ endpointId, agentId, event, findings, path, 
       await tx.apiVisit.create({data:{id, endpointId, agentId, ...values, alerts:[],
         ...(unified ? {observedBy:[unified.source]} : {})}});
     }
-    unified?.saved?.(id);
+    saved?.(id);
     const checkVolume = mature && (enabled("BEHAVIOR_SURGE") || enabled("BEHAVIOR_ANON"));
     const checkDistinct = enabled("BEHAVIOR_DISTINCT") && actor && hashes.length;
     const checkPages = enabled("BEHAVIOR_PAGED") && !anonymous && event.authType !== "none" &&

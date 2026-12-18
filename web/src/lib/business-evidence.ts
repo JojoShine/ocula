@@ -5,7 +5,7 @@ import type { BusinessRule } from "./business";
 import { validBusinessHeader } from "./business-headers";
 import { z } from "zod";
 import { getVaultTtlDays, storePersistentRawEvidence } from "./ephemeral-vault";
-import { PENDING_FACT_WHERE, RISK_EVIDENCE_WHERE } from "./fact-eligibility";
+import { PACKET_FACT_STATUSES, PENDING_FACT_WHERE, RISK_EVIDENCE_WHERE } from "./fact-eligibility";
 
 // Legacy projections and scoped HTTP packets have separate validation and receipt types.
 export const businessContainer = /^(data|items|payload|params|filter|filters|criteria|searchParams|pageInfo|body|sorters|conditions|result|content|rows|list|records|menuList|meta|pagination|options|order|product|config|response|request)(?:\[(?:[0-9]|1[01])\])*$/i;
@@ -50,7 +50,7 @@ export async function attachBusinessEvidence(db:PrismaClient,agentId:string,item
     }
     const ok=await db.$transaction(async tx=>{
       const evidence=await tx.factEvidence.findFirst({
-        where:{id,agentId,...RISK_EVIDENCE_WHERE,fact:PENDING_FACT_WHERE,vault:null},
+        where:{id,agentId,...RISK_EVIDENCE_WHERE,fact:packet?{...PENDING_FACT_WHERE,status:{in:PACKET_FACT_STATUSES}}:PENDING_FACT_WHERE,vault:null},
         select:{maskedRequestJson:true,httpStatus:true,
           fact:{select:{asset:{select:{host:true}},endpoint:{select:{normalizedPath:true,observedPort:true}}}}},
       });
@@ -66,7 +66,7 @@ export async function attachBusinessEvidence(db:PrismaClient,agentId:string,item
       }
       const claimed=await tx.factEvidence.updateMany({
         where:{id,agentId,excludedAt:null,maskedRequestJson:{path:["businessPendingUntil"],equals:until}},
-        data:{maskedRequestJson:{...other,businessSnapshot:true,...(packet&&{packetSnapshot:true})}},
+        data:{maskedRequestJson:{...other,businessSnapshot:true,snapshotExpiresAt:Date.now()+ttl*86400000,...(packet&&{packetSnapshot:true})}},
       });
       if(claimed.count!==1)return false;
       if(packet)await storePersistentRawEvidence(id,{

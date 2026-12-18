@@ -7,6 +7,7 @@ import {apiFetch} from "@/lib/ui-types";
 import {appPath} from "@/lib/app-path";
 import {Input,Textarea} from "./ui/Input";
 import {Select} from "./ui/Select";
+import {ConfirmButton,ConfirmDialog} from "./ui/ConfirmDialog";
 import {Pagination} from "./ui/Pagination";
 
 const control="rounded-lg border border-slate-200 px-3 py-2 disabled:opacity-50 dark:border-slate-700 aria-pressed:border-cyan-500 aria-pressed:text-cyan-600 dark:aria-pressed:text-cyan-400";
@@ -24,6 +25,7 @@ export function IdentityPanel({assetId}:{assetId:string}){
   const [view,choose]=useState("all"),[q,query]=useState(""),[text,edit]=useState("");
   const [data,set]=useState<IdentityReport>(),[error,fail]=useState(""),[message,info]=useState("");
   const [issuer,name]=useState(""),[kind,type]=useState("sso"),[sourceId,select]=useState("");
+  const [binding,setBinding]=useState<{id:string;issuer:string;records:unknown[]}>();
   const [token,show]=useState(""),[draft,fill]=useState("");
   useEffect(()=>{
     if(!open)return;
@@ -59,9 +61,9 @@ export function IdentityPanel({assetId}:{assetId:string}){
     <p>{b.organization} / {b.department} / {b.position} · 证据 {b.evidence}</p>
     <p className={muted}>{node(b.agentId)} · {b.actor} · {time(b.startsAt)} 至 {time(b.expiresAt)}</p>
     <p>允许 {b.allowed.map(business).join("、")||"—"}　禁止 {b.denied.map(business).join("、")||"—"}　其他权限未知</p>
-    {!b.revokedAt&&<button disabled={busy} className={control} onClick={()=>{
-      if(confirm("撤销该证据？对应历史访问也将恢复匿名，原记录保留。"))void write("revoke",{sourceId:b.sourceId,evidence:b.evidence});
-    }}>撤销映射</button>}
+    {!b.revokedAt&&<ConfirmButton compact disabled={busy} title="撤销映射？" target={sourceName(b.sourceId)+" · "+b.subject}
+      description="对应历史访问将恢复匿名，原记录保留。" confirmLabel="撤销映射"
+      onConfirm={()=>void write("revoke",{sourceId:b.sourceId,evidence:b.evidence})}>撤销映射</ConfirmButton>}
   </div>;
   const summary=data?.summary;
   return <section className={box+" text-xs leading-relaxed"}>
@@ -93,12 +95,13 @@ export function IdentityPanel({assetId}:{assetId:string}){
           <details className="space-y-2 break-all">
             <summary className="cursor-pointer">自动推送 · {source.tokenUntil?"密钥到期 "+time(source.tokenUntil):"未开启"}</summary>
             <p>POST {appPath(url)} · sourceId 为 {source.id}。使用 HTTPS，按操作指南配置来源专用 Bearer 密钥。停用推送保留已核实的映射。</p>
-            <button className={control} disabled={busy} onClick={()=>{
-              if(!source.tokenUntil||confirm("重新签发后原密钥立即失效，继续？"))void write("rotate",{sourceId:source.id});
-            }}>{source.tokenUntil?"轮换推送密钥":"签发推送密钥"}</button>
-            {source.tokenUntil&&<button className={control} disabled={busy} onClick={()=>{
-              if(confirm("停用此来源的自动推送？"))void write("disable",{sourceId:source.id});
-            }}>停用推送</button>}
+            {source.tokenUntil?<ConfirmButton compact disabled={busy} title="轮换推送密钥？" target={source.issuer}
+              description="重新签发后原密钥立即失效。" confirmLabel="轮换密钥"
+              onConfirm={()=>void write("rotate",{sourceId:source.id})}>轮换推送密钥</ConfirmButton>:
+              <button className={control} disabled={busy} onClick={()=>void write("rotate",{sourceId:source.id})}>签发推送密钥</button>}
+            {source.tokenUntil&&<ConfirmButton compact disabled={busy} title="停用自动推送？" target={source.issuer}
+              description="停用后将不再接收自动推送，已核实的映射保留。" confirmLabel="停用推送"
+              onConfirm={()=>void write("disable",{sourceId:source.id})}>停用推送</ConfirmButton>}
           </details>
           {token&&<div className="space-y-2"><p>仅展示一次，90 天有效。请安全交付给认证服务。</p>
             <Input readOnly value={token} onFocus={e=>e.target.select()}/><button className={control} onClick={()=>show("")}>已保存，隐藏</button></div>}
@@ -109,9 +112,12 @@ export function IdentityPanel({assetId}:{assetId:string}){
           <button disabled={busy||!draft.trim()} className={control} onClick={()=>{
             let records:unknown;
             try{records=JSON.parse(draft);}catch{fail("请输入有效的 JSON 数组");return;}
-            if(Array.isArray(records)&&records.some(x=>!x?.subject||!x?.evidence)){fail("请补齐账号与证据编号");return;}
-            if(confirm("确认已从 "+source.issuer+" 核对账号、有效期与业务权限？"))void write("bind",{sourceId:source.id,records});
+            if(!Array.isArray(records)||records.some(x=>!x?.subject||!x?.evidence)){fail("请补齐账号与证据编号");return;}
+            setBinding({id:source.id,issuer:source.issuer,records});
           }}>确认导入映射</button>
+          {binding&&<ConfirmDialog title="确认导入映射？" target={binding.issuer+" · "+binding.records.length+" 条"}
+            description="请确认已核对账号、有效期与业务权限。" confirmLabel="确认导入"
+            onDismiss={()=>setBinding(undefined)} onConfirm={()=>void write("bind",{sourceId:binding.id,records:binding.records})}/>}
         </>}
       </div>}
       {!data&&!error&&<p>正在汇总访问…</p>}

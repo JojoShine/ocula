@@ -1,11 +1,14 @@
 "use client";
 
 import { useState } from "react";
+import dynamic from "next/dynamic";
 import { Activity, ArrowUpRight, Boxes, CheckCircle2, ChevronRight, CircleAlert, Fingerprint, ShieldAlert, Siren } from "lucide-react";
 import type { HealthPage, HealthState } from "@/lib/business-health";
 import { formatTraffic, type NavTabId } from "@/lib/ui-types";
 import type { Brief } from "./WorkbenchTasks";
 import styles from "./WorkbenchBoard.module.css";
+
+const SensitiveResponses=dynamic(()=>import("./SensitiveResponses"));
 
 const format = (value?:number)=>value==null?"—":value.toLocaleString("zh-CN");
 const compact = (n:number)=>n<1000000 ? format(n) : n.toLocaleString("zh-CN",{notation:"compact",maximumFractionDigits:1});
@@ -23,13 +26,14 @@ type Props = {
   go:(tab:NavTabId)=>void;
   open:(id:string)=>void;
   task:(id:string)=>void;
+  onFact?:(id:string)=>void;
 };
 
 const series=[
   ["requests","请求量","var(--accent)"],
   ["failures","5xx","var(--warn)"],
   ["bytes","响应流量","var(--blue)"],
-  ["sensitive","高敏响应","var(--purple)"],
+  ["sensitive","敏感数据响应","var(--purple)"],
 ] as const;
 type Series = typeof series[number][0];
 
@@ -182,7 +186,8 @@ function Health({data:{counts},filter}:Pick<Props,"data"|"filter">) {
   </div>;
 }
 
-export function WorkbenchBoard({data,brief,go,filter,open,task,demo}:Props) {
+export function WorkbenchBoard({data,brief,go,filter,open,task,demo,onFact}:Props) {
+  const [detail,inspect]=useState<{at:number;expected:number}>();
   const {traffic,coverage,counts,trend,agents}=data;
   const [field,setField]=useState<Series>("requests");
   const [failures,byErrors]=useState(false);
@@ -197,8 +202,8 @@ export function WorkbenchBoard({data,brief,go,filter,open,task,demo}:Props) {
       note:change===null?"前 5 分钟无请求":"较前 5 分钟　"+(change>0?"+":"")+change.toFixed(1)+"%"},
     {icon:CircleAlert,label:"5xx 错误率",value:traffic.rate===null?"—":traffic.rate.toFixed(2)+"%",color:"var(--warn)",action:()=>{byErrors(true);setField("failures");},
       note:traffic.known?"近 5 分钟　"+format(traffic.failures)+" 次":"暂无有效状态码"},
-    {icon:Fingerprint,label:"高敏响应",value:traffic.requests?compact(sensitive):"—",color:"var(--purple)",action:()=>go("behavior"),
-      note:"近 5 分钟 · L3 / L4"},
+    {icon:Fingerprint,label:"敏感数据响应",value:traffic.requests?compact(sensitive):"—",color:"var(--purple)",action:()=>inspect({at:data.at,expected:sensitive}),
+      note:"近 5 分钟 · 查看明细"},
     {icon:Boxes,label:"已关联 API",value:compact(traffic.apis),color:"var(--blue)",action:()=>go("assets"),
       note:"24 小时新增 API　"+format(brief?.newApis)},
     {icon:ShieldAlert,label:"待处置风险",value:brief?.risks==null?"—":compact(brief.risks),color:"var(--bad)",action:()=>go("facts"),
@@ -206,7 +211,9 @@ export function WorkbenchBoard({data,brief,go,filter,open,task,demo}:Props) {
     {icon:Siren,label:"未结事件",value:format(brief?.total),color:"var(--warn)",action:()=>go("incidents"),
       note:"未关联告警　"+format(brief?.unlinked)},
   ];
-  return <div className={styles.board}>
+  return <>
+    {detail&&<SensitiveResponses {...detail} demo={demo} close={()=>inspect(undefined)} onFact={onFact}/>}
+    <div className={styles.board}>
     <div className={styles.metrics}>
       {metrics.map(({icon:Icon,label,value,note,color,action})=><button key={label} onClick={action}>
         <span><Icon size={17} style={{color}}/>{label}</span>
@@ -272,5 +279,5 @@ export function WorkbenchBoard({data,brief,go,filter,open,task,demo}:Props) {
           </button>)}
       </div>
     </section>
-  </div>;
+  </div></>;
 }

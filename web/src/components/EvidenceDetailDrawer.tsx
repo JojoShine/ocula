@@ -1,5 +1,6 @@
 "use client";
 
+import { missingLabels } from "@/lib/packet-state";
 import { CONFIDENCE, evidenceReview, evidenceAuthHint, historicalNumberLabel } from "@/lib/risk-review";
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -338,11 +339,8 @@ export function EvidenceDetailDrawer({
             <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-100/80 px-3.5 py-2.5 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-950/80 dark:text-slate-300">
               <Lock className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
               <span>
-                {isLocallyShredded
-                  ? "该证据的加密原始快照已销毁，下方仅展示历史脱敏摘要。"
-                  : evidence.agent?.mode === "unified"
-                    ? "该次采集没有可用的业务快照。下方为已保存的脱敏信息，未记录的内容无法还原。"
-                    : "该条证据未保存加密原始快照，下方展示当时记录的脱敏摘要。"}
+                {isLocallyShredded?"快照已销毁":missingLabels[evidence.unavailable??"summary"]}。
+                {evidence.unavailable==="pending"?"请稍后重新打开该风险查看。":"下方仅展示已记录的脱敏信息，无法从摘要恢复正文。"}
               </span>
             </div>
           )}

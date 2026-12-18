@@ -208,11 +208,36 @@ export function factReview(fact:{status:string;severity?:string;rule:{code:strin
   return {confidence:"suspected",reason:"规则已命中，请结合访问权限、用途和响应证据核实影响。"};
 }
 
+export function observedCredentialContext(event:Pick<IngestEvent,"method"|"statusCode"|"responseKeys"|"maskedResponseSnippet">,
+  path:string,fields:IngestFinding[],findings:IngestFinding[]) {
+  if (!fields.length) return null;
+  return credentialContext(event.method,path,event.statusCode,[...new Set(fields.map(f=>f.dataType))],
+    fields.map(f=>f.jsonPath),event.maskedResponseSnippet,
+    findings.some(f=>f.direction==="request_body" && f.dataType==="password"),
+    event.responseKeys,fields.reduce((sum,f)=>sum+f.matchedCount,0));
+}
+
 // Token issuance and signed downloads need context. Keep them reviewable;
 // a second credential or an unrelated field must still alert independently.
 export function credentialContext(method:string,path:string,status:number,types:string[],paths:string[],
-  snippet:string|null|undefined,hasPasswordInput:boolean): RiskReview | null {
+  snippet:string|null|undefined,hasPasswordInput:boolean,responseKeys:readonly string[]=[],matchedCount=paths.length): RiskReview | null {
   if (status < 200 || status >= 300 || !paths.length || types.length!==1) return null;
+  if (types[0]==="jwt") {
+    // A repeated token field or a collection is not a single session response.
+    if (matchedCount!==paths.length || paths.length>2) return null;
+    if (paths.length===2 && (!paths.some(p=>/\.access_?token$/i.test(p)) ||
+      !paths.some(p=>/\.refresh_?token$/i.test(p)) ||
+      paths[0].slice(0,paths[0].lastIndexOf("."))!==paths[1].slice(0,paths[1].lastIndexOf(".")))) return null;
+    if (/\/(?:auth|oauth)\/(?:demo|access|refresh)[-_]token\/?$/i.test(path)) {
+      const access=/^(\$(?:\.data)?)\.access_?token$/i.exec(paths[0]);
+      if (method!=="POST" || status!==200 || paths.length!==1 || !access || !responseKeys.includes(paths[0]) ||
+        /(?:unbind|export|list)/i.test(path)) return null;
+      const prefix=access[1]+".";
+      if (!responseKeys.some(k=>k===prefix+"tokenType" || k===prefix+"token_type") ||
+          !responseKeys.some(k=>k===prefix+"expiresIn" || k===prefix+"expires_in")) return null;
+      return {confidence:"watch",reason:"令牌签发响应仅命中单个访问令牌，包含同层令牌类型和有效期。权限范围仍需单独核对。"};
+    }
+  }
   const authEndpoint = /(?:^|\/)(?:auth|login|signin|sign-in|token|oauth|session|refresh|authenticate)(?:\.do)?$/i.test(path);
   const pairedSession = paths.some(p=>/\.session\.access_?token$/i.test(p)) &&
     paths.some(p=>/\.session\.refresh_?token$/i.test(p));

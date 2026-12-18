@@ -3,10 +3,8 @@ const [, , server, logStateDir] = process.argv;
 
 async function register() {
   const headers = { "content-type": "application/json" };
-  const login = await fetch(server + "/api/v1/auth/login", {
-    method: "POST", headers,
-    body: JSON.stringify({ username: process.env.OCULA_ADMIN_USERNAME, password: process.env.OCULA_ADMIN_PASSWORD }),
-  });
+  const { localLogin } = require("/app/web/src/lib/login-code.cjs");
+  const login = await localLogin(server + "/api/v1/");
   if (!login.ok) throw new Error("login failed");
   headers.cookie = login.headers.get("set-cookie").split(";")[0];
   const response = await fetch(server + "/api/v1/agents", {

@@ -1,13 +1,14 @@
 "use client";
 
 import {useEffect,useRef,useState} from "react";
+import {missingLabels} from "@/lib/packet-state";
 import {X} from "lucide-react";
 import {apiFetch,AUTH_TYPE_LABEL,formatDateTime,type RawHttpPacketDTO} from "@/lib/ui-types";
 import {RequestPacketView} from "./RequestPacketView";
 import {Pagination} from "./ui/Pagination";
 
 const tabs={packets:"留存报文",samples:"普通采样",evidence:"风险证据",visits:"访问记录"};
-const labels={packet:"脱敏报文",fields:"业务字段",expired:"快照已过期",summary:"仅有摘要"};
+const labels={packet:"脱敏报文",fields:"业务字段",...missingLabels};
 type View=keyof typeof tabs;
 type Row={passwordCheck?:string|null;id:string;occurredAt:string;httpStatus:number|null;endpoint:{observedPort:number}}&(
   {observedBy:string[];link?:{id:string;expiresAt:string|null;rule:string;authType:string;agent:{name:string}|null};bytes:number;sensitive:number;incomplete:boolean}|
@@ -15,7 +16,7 @@ type Row={passwordCheck?:string|null;id:string;occurredAt:string;httpStatus:numb
    request:{headerKeys?:string[];queryKeys?:string[];bodyPreview?:{shape?:string}}});
 type Results={view:View;filtered?:number;linked?:boolean;page:number;counts:Record<View,number>;rows:Row[]};
 type Packet={packet:RawHttpPacketDTO;expiresAt:string|null};
-type Props={endpoint:{host?:string;reason?:string;id:string;method:string;normalizedPath:string};close:()=>void};
+type Props={compareFact?:string;endpoint:{host?:string;reason?:string;id:string;method:string;normalizedPath:string};close:()=>void};
 const control="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium disabled:opacity-50 dark:border-slate-700 aria-pressed:border-cyan-500 aria-pressed:text-cyan-600 dark:aria-pressed:text-cyan-400";
 const muted="text-slate-500 dark:text-slate-400";
 
@@ -39,10 +40,10 @@ function PacketDetail({row,url,endpoint}:{row:Row;url:string;endpoint:Props["end
     <p>高敏字段命中 {row.sensitive} 次 · {row.incomplete?"采集不完整":"访问摘要"}</p>
     <p className={muted}>{row.observedBy.includes("network")?"本次访问没有可关联的有效报文，可能未采样、未配对或已过期。":"本次仅有访问摘要，日志没有提供请求和响应正文。"}</p>
   </div>;
-  return <Snapshot key={row.id} row={row} url={url} endpoint={endpoint}/>;
+  return <EndpointSnapshot key={row.id} row={row} url={url} endpoint={endpoint}/>;
 }
 
-function Snapshot({row,url,endpoint}:{row:Extract<Row,{state:string}>;url:string;endpoint:Props["endpoint"]}){
+export function EndpointSnapshot({row,url,endpoint}:{row:Extract<Row,{state:string}>;url:string;endpoint:Props["endpoint"]}){
   const [plain,setPlain]=useState<Packet>(),[preview,remember]=useState<Packet>(),[busy,wait]=useState(false),[error,fail]=useState("");
   const [mode,changeMode]=useState<"masked"|"business"|"personal">("masked");
   const business=mode!=="masked";
@@ -84,11 +85,10 @@ function Snapshot({row,url,endpoint}:{row:Extract<Row,{state:string}>;url:string
         setPlain(undefined);fail("");wait(false);changeMode(business?"masked":"business");
       }}>{business?"隐藏明文":"查看业务明文"}</button>
       {paired&&!busy&&mode!=="personal"&&<button className={control} onClick={()=>{
-        if(!confirm("本次查看可能包含手机号、身份证号和订单编号。仅用于授权排查，操作将留下审计记录。"))return;
         setPlain(undefined);fail("");changeMode("personal");
       }}>查看敏感业务字段</button>}
-      <span className={muted}>仅显示允许的业务字段 · 查看留审计 · 60 秒后隐藏{row.expiresAt&&" · 保留至 "+formatDateTime(row.expiresAt)}</span>
-    </div>:<p className={muted}>{row.state==="expired"?"报文已过保留期。":"未留存可用快照。"}以下为已记录的脱敏结构。</p>}
+      <span className={muted}>{paired?"可能包含手机号、身份证号和订单编号，仅限授权排查。":"仅显示允许的业务字段。"}查看留审计 · 60 秒后隐藏{row.expiresAt&&" · 保留至 "+formatDateTime(row.expiresAt)}</span>
+    </div>:<p className={muted}>{!available && labels[row.state]}。以下为已记录的脱敏结构。</p>}
     {busy&&<p>正在读取报文…</p>}
     {error&&<p role="alert" className="text-rose-500">{error}</p>}
     <RequestPacketView method={endpoint.method} path={endpoint.normalizedPath} httpStatus={row.httpStatus??undefined}
@@ -97,10 +97,10 @@ function Snapshot({row,url,endpoint}:{row:Extract<Row,{state:string}>;url:string
   </div>;
 }
 
-export function EndpointPackets({endpoint,close}:Props){
+export function EndpointPackets({endpoint,close,compareFact}:Props){
   const dialog=useRef<HTMLDialogElement>(null);
   const url="/api/v1/endpoints/"+encodeURIComponent(endpoint.id)+"/packets";
-  const [query,change]=useState(""),[data,set]=useState<Results>(),[selected,pick]=useState(""),[error,fail]=useState("");
+  const [query,change]=useState(compareFact?"?view=samples":""),[data,set]=useState<Results>(),[selected,pick]=useState(""),[error,fail]=useState("");
   useEffect(()=>{
     const el=dialog.current!;
     el.showModal();
@@ -109,10 +109,10 @@ export function EndpointPackets({endpoint,close}:Props){
   useEffect(()=>{
     const c=new AbortController();
     set(undefined);pick("");fail("");
-    apiFetch<Results>(url+query,{signal:c.signal,cache:"no-store"}).then(r=>{if(!c.signal.aborted)set(r);})
+    apiFetch<Results>(url+query+(compareFact?"&otherThan="+encodeURIComponent(compareFact):""),{signal:c.signal,cache:"no-store"}).then(r=>{if(!c.signal.aborted)set(r);})
       .catch(e=>{if(!c.signal.aborted)fail(e instanceof Error?e.message:"查询失败");});
     return ()=>c.abort();
-  },[query,url]);
+  },[query,url,compareFact]);
   const load=(view:View,page=1,linked=false)=>{
     pick("");
     change("?view="+view+"&page="+page+(linked?"&linked=1":""));
@@ -125,15 +125,16 @@ export function EndpointPackets({endpoint,close}:Props){
         <strong className="break-all">接口报文 · {endpoint.host&&endpoint.host+" · "}{endpoint.method} {endpoint.normalizedPath}</strong>
         <button aria-label="关闭报文" className={control} onClick={close}><X size={16}/></button>
       </div>
-      {data&&<div className="flex flex-wrap gap-2">{(Object.keys(tabs) as View[]).map(v=>
+      {compareFact&&<p className="text-xs text-amber-700 dark:text-amber-400">同接口其他样本 · 非本次请求，仅供对照。请核对时间、状态码和观测端口。</p>}
+      {data&&!compareFact&&<div className="flex flex-wrap gap-2">{(Object.keys(tabs) as View[]).map(v=>
         <button key={v} className={control} aria-pressed={data.view===v} onClick={()=>load(v)}>{tabs[v]} {data.counts[v]}</button>)}</div>}
     </div>
     <div className="space-y-3 p-4 text-xs leading-relaxed">
       {error?<p role="alert" className="text-rose-500">{error}</p>:!data?<p>正在读取记录…</p>:<>
-        <p className={muted}>{endpoint.reason&&data.counts.samples+data.counts.packets===0?endpoint.reason+" ":""}访问记录中标有「有报文」的行可直接展开。每个观测接口最多保留 3 条普通采样，凭据始终过滤。</p>
+        <p className={muted}>{endpoint.reason&&data.counts.samples+data.counts.packets===0?endpoint.reason+" ":""}访问记录中标有「有报文」的行可直接展开。成功与非成功响应分开采样，每个观测接口合计最多保留 3 条普通样本，凭据始终过滤。</p>
         {data.view==="visits"&&<button type="button" className={control} aria-pressed={data.linked}
           onClick={()=>load("visits",1,!data.linked)}>只看有报文的访问{data.linked?` · ${data.filtered} 条`:""}</button>}
-        {!data.rows.length&&<p>{data.view==="samples"?"需要在 Agent 报文上报中开启普通接口采样，并等待范围内出现可配对的新请求。":data.view==="packets"?"没有有效快照。请检查 Agent 的风险原文补传授权、命中情况和保留期限。":"暂无对应记录。历史命中次数不代表当前留存量。"}</p>}
+        {!data.rows.length&&<p>{compareFact?"该接口暂无其他可用的普通样本。":data.view==="samples"?"需要在 Agent 报文上报中开启普通接口采样，并等待范围内出现可配对的新请求。":data.view==="packets"?"没有有效快照。请检查 Agent 的风险原文补传授权、命中情况和保留期限。":"暂无对应记录。历史命中次数不代表当前留存量。"}</p>}
         {data.rows.map(row=><div key={row.id} className="rounded-xl border border-slate-200 dark:border-slate-800">
           <button className="flex w-full flex-wrap items-center gap-3 p-4 text-left hover:text-cyan-600" aria-expanded={selected===row.id}
             onClick={()=>pick(selected===row.id?"":row.id)}>

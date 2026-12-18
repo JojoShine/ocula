@@ -1,6 +1,6 @@
 import { visitSource } from "./attack-trace";
 import { changeField, detectorVersion, fieldConcern, signalRank } from "./field-review";
-import { KEY_LABEL, keyReview, QUERY_RULE, queryAssessment, AUTH_REVIEW, PII_REVIEW, authClue, businessIdentifier, passiveReview, ambiguousNumber, credentialContext, distinctResponseCount, passwordMetadata, isMetadataField, RESPONSE_RULES, reviewHit, SHADOW_FLOW, type RiskReview } from "./risk-review";
+import { KEY_LABEL, keyReview, QUERY_RULE, queryAssessment, AUTH_REVIEW, PII_REVIEW, authClue, businessIdentifier, passiveReview, ambiguousNumber, observedCredentialContext, distinctResponseCount, passwordMetadata, isMetadataField, RESPONSE_RULES, reviewHit, SHADOW_FLOW, type RiskReview } from "./risk-review";
 import { runtimeRules, matchThresholds } from "./runtime-rules";
 import type { BehaviorRuleCode } from "./behavior-rules";
 import { classify, responseKind } from "./endpoint-kind";
@@ -38,7 +38,7 @@ import {
   sanitizeText,
 } from "./detector";
 import { BASIC_AUTH_MASK, WEAK_PASSWORD_MASK } from "./websec";
-import { reserveSamples, type SampleCandidate } from "./endpoint-samples";
+import { reserveSamples, sampleKey, type SampleCandidate } from "./endpoint-samples";
 import { CLEARTEXT_PASSWORD_RULE, isCredentialSubmission } from "./credential-evidence";
 import { sanitizeRequestBodyPreview } from "./request-packet";
 import {
@@ -47,6 +47,7 @@ import {
   toTimestampMs,
 } from "./governance";
 import {
+  ACTIVE_FACT_STATUSES, PACKET_FACT_STATUSES,
   LOOPBACK_CLEARTEXT_PASSWORD_TITLE_PREFIX,
   isBenignAuthJwtResponseSecretHit,
   isHttpsTerminatedLoopbackPlaintextPassword,
@@ -617,9 +618,7 @@ function evaluateSensitiveRules(
   const hits: RuleHit[] = [];
   const allHigh = responseFindings.filter(f=>isHighSensitivity(f.level));
   const secrets = responseFindings.filter(f=>SECRET_DATA_TYPES.has(f.dataType));
-  const context = secrets.length ? credentialContext(event.method,endpoint.normalizedPath,event.statusCode,
-    [...new Set(secrets.map(f=>f.dataType))],secrets.map(f=>f.jsonPath),event.maskedResponseSnippet,
-    findings.some(f=>f.direction==="request_body" && f.dataType==="password")) : null;
+  const context = observedCredentialContext(event,endpoint.normalizedPath,secrets,findings);
   const assessment = context ?? keyReview(secrets, endpoint.normalizedPath);
   const disclosures = assessment?.confidence==="watch" ? allHigh.filter(f=>!secrets.includes(f)) : allHigh;
   const clue = event.authType === "none" ? authClue(event.maskedRequest.headerKeys,event.requestKeys,event.maskedRequest.queryKeys,event.maskedRequest.bodyPreview?.shape) : undefined;
@@ -638,13 +637,11 @@ function evaluateSensitiveRules(
     responseSnippet: event.ephemeralRaw?.responseSnippet || event.maskedResponseSnippet,
     responseDataTypes: responseFindings.map((f) => f.dataType),
   });
-  const isBenignAuthJwtOnly = !!context && allHigh.every(f=>f.dataType==="jwt");
 
   // 1. UNAUTH_SENSITIVE_PLAINTEXT
   if (
     enabled.has("UNAUTH_SENSITIVE_PLAINTEXT") &&
     !isReviewedPrototypeMock &&
-    !isBenignAuthJwtOnly &&
     event.authType === "none" &&
     disclosures.length > 0
   ) {
@@ -685,7 +682,6 @@ function evaluateSensitiveRules(
   }
 
   // 4. SECRET_KEY_RESPONSE_LEAK
-
   const normalIssuance = context && isBenignAuthJwtResponseSecretHit(
     endpoint.normalizedPath, secrets.map(f => f.dataType)
   );
@@ -702,19 +698,20 @@ function evaluateSensitiveRules(
   }
 
   // 5. SHADOW_API_SENSITIVE_FLOW
+  const shadowFields = context && secrets[0].dataType==="jwt" ? disclosures : allHigh;
   if (
     enabled.has("SHADOW_API_SENSITIVE_FLOW") &&
     !isReviewedPrototypeMock &&
     endpoint.isShadow &&
-    allHigh.length > 0 && !isBenignAuthJwtOnly
+    shadowFields.length > 0
   ) {
     hits.push({
       code: SHADOW_FLOW,
       affectedRecords: Math.max(
         1,
-        allHigh.reduce((sum, f) => sum + f.matchedCount, 0)
+        shadowFields.reduce((sum, f) => sum + f.matchedCount, 0)
       ),
-      matchedFindings: allHigh,
+      matchedFindings: shadowFields,
     });
   }
 
@@ -1474,7 +1471,7 @@ export async function ingestEvents(
         endpointId:endpoint.id, agentId, event, findings:sanitizedFindings, path:normalizedPath,
         host:observedPort ? host+":"+observedPort : host, anonymous:eventAuthType==="none", now:nowMs,
         enabled:code=>(resourceKind==="api" || (resourceKind==="file" && code==="BEHAVIOR_DOWNLOAD")) && !!snapshot?.rules.has(code),
-        unified:{tx:db,source,match,saved:id=>{visitId=id;}},
+        unified:{tx:db,source,match},saved:id=>{visitId=id;},
       }) : [];
       if (!counted) {
         await upsertGraphEdge(db, "asset", asset.id, "EXPOSES", "endpoint", endpoint.id, safeOccurredAt, {
@@ -1487,7 +1484,8 @@ export async function ingestEvents(
     const observed = options.unifiedSource && !options.db
       ? await prisma.$transaction(observe) : await observe(db);
     if (!observed) continue;
-    const {asset,endpoint,resourceKind,visits,visitId} = observed;
+    const {asset,endpoint,resourceKind,visits} = observed;
+    let visitId=observed.visitId;
     result.endpointsUpserted += 1;
 
     if (!snapshot) continue;
@@ -1538,6 +1536,7 @@ export async function ingestEvents(
     ruleHits.push(...visits);
     if (!options.unifiedSource && options.liveTraffic && agentId && !asset.inventoryExcluded && asset.exposure !== "internal") {
       ruleHits.push(...await recordVisit({
+        saved:id=>{visitId=id;},
         endpointId: endpoint.id, agentId, event, findings: sanitizedFindings, path: normalizedPath,
         host: observedPort ? host + ":" + observedPort : host, anonymous: eventAuthType === "none", now: nowMs,
         enabled: code => (resourceKind==="api" || (resourceKind==="file" && code==="BEHAVIOR_DOWNLOAD")) && ruleMap.has(code),
@@ -1740,12 +1739,13 @@ export async function ingestEvents(
           : undefined;
         const requestPacket=event.hasPacket && options.packetScope?.(host,normalizedPath,observedPort);
         const requestBusiness = options.businessRequests && options.businessRequests.length < 100 &&
-          (event.hasBusiness || requestPacket) && options.unifiedSource==="network" && !hit.behavior && !scoped &&
-          !observeOnly && rule.mode!=="observe" && ["open","confirmed","reopened"].includes(fact.status);
+          options.unifiedSource==="network" &&
+          (requestPacket ? PACKET_FACT_STATUSES.includes(fact.status) && (!hit.behavior || !!visitId) :
+            event.hasBusiness && !hit.behavior && !scoped && !observeOnly && rule.mode!=="observe" && ACTIVE_FACT_STATUSES.includes(fact.status));
         const createdEvidence = await db.factEvidence.create({
           data: {
             factId: fact.id,
-            ...(requestBusiness && requestPacket && visitId && {visitId}),
+            visitId,
             occurredAt,
             agentId,
             sourceIp: event.sourceIp ? sanitizeText(event.sourceIp) : null,
@@ -1755,12 +1755,14 @@ export async function ingestEvents(
             matchedDataTypes,
             matchedPaths,
             matchedCount: scoped ? 1 : hit.affectedRecords,
-            maskedRequestJson: hit.behavior ? { behavior: hit.behavior } : traversalImpact ? { attackOutcome: traversalImpact.reason } : {
-              ...evidencePayload.maskedRequestJson,
-              ...(source==="network" && event.hasPacket && event.passwordCheck && {passwordCheck:event.passwordCheck}),
-              fieldRefs: hit.matchedFindings.map(({dataType,direction,jsonPath})=>({dataType,direction,jsonPath})),
-              ...(artifactSha256 && {artifactSha256}),
-              ...(hit.code === CLEARTEXT_PASSWORD_RULE.code && plaintextHttp ? { plaintextHttp } : review && { riskReview: review }),
+            maskedRequestJson: {
+              ...(hit.behavior ? {behavior:hit.behavior} : traversalImpact ? {attackOutcome:traversalImpact.reason} : {
+                ...evidencePayload.maskedRequestJson,
+                ...(source==="network" && event.hasPacket && event.passwordCheck && {passwordCheck:event.passwordCheck}),
+                fieldRefs: hit.matchedFindings.map(({dataType,direction,jsonPath})=>({dataType,direction,jsonPath})),
+                ...(artifactSha256 && {artifactSha256}),
+                ...(hit.code === CLEARTEXT_PASSWORD_RULE.code && plaintextHttp ? { plaintextHttp } : review && { riskReview: review }),
+              }),
               ...(requestBusiness && { businessPendingUntil: Date.now() + 60000, ...(requestPacket && {packetPending:true}) }),
             },
             maskedResponseSnippet: scoped || hit.behavior ? null : evidencePayload.maskedResponseSnippet,
@@ -1806,14 +1808,14 @@ export async function ingestEvents(
       }
     }
 
-    // Watch-only hits do not request evidence. Only skip an ordinary sample if
-    // this exchange already has a packet receipt, not merely a rule match.
-    if(options.samplePackets && options.businessRequests && visitId && !candidatesForSampling.has(endpoint.id) &&
+    // Risk receipts take precedence over both ordinary sampling windows.
+    const bucket=sampleKey(endpoint.id,event.statusCode);
+    if(options.samplePackets && options.businessRequests && visitId && !candidatesForSampling.has(bucket) &&
       source==="network" && agentId && event.hasPacket && event.sampleReady && resourceKind==="api" &&
       !options.businessRequests.some(r=>r.index===index && r.packet) &&
       !asset.inventoryExcluded && asset.exposure!=="internal" &&
       options.packetScope?.(host,normalizedPath,observedPort)){
-      candidatesForSampling.set(endpoint.id,{index,visitId,agentId,endpointId:endpoint.id,occurredAt:safeOccurredAt,
+      candidatesForSampling.set(bucket,{index,visitId,agentId,endpointId:endpoint.id,occurredAt:safeOccurredAt,
         authType:eventAuthType,httpStatus:event.statusCode,passwordCheck:event.passwordCheck});
     }
   }

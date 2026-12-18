@@ -33,7 +33,9 @@ vi.mock("@/lib/ingest", () => ({
 }));
 
 import { GET as healthGet } from "../health/route";
-import { POST as loginPost } from "../auth/login/route";
+import { randomBytes } from "node:crypto";
+import { loginCode } from "@/lib/login-code.cjs";
+import { GET as challengeGet, POST as loginPost } from "../auth/login/route";
 import { POST as logoutPost } from "../auth/logout/route";
 import { GET as meGet } from "../auth/me/route";
 import { POST as ingestBatchPost } from "../ingest/batch/route";
@@ -57,6 +59,18 @@ import { GET as rulesGet } from "../rules/route";
 import { GET as whitelistsGet } from "../whitelists/route";
 import { apiFetch } from "@/lib/ui-types";
 import { ACTION_QUEUE_FILTER, ELIGIBLE_FACT_WHERE } from "@/lib/fact-eligibility";
+
+async function verifiedLogin(url: string, credentials = getAdminCredentials()) {
+  const secret = randomBytes(32).toString("hex");
+  vi.stubEnv("OCULA_SESSION_SECRET", secret);
+  const challenge = await challengeGet(new Request(url));
+  const cookie = challenge.headers.get("set-cookie")!.split(";")[0];
+  const captcha = loginCode(cookie.split("=")[1], secret);
+  return loginPost(new Request(url, {
+    method: "POST", headers: { "content-type": "application/json", cookie },
+    body: JSON.stringify({ ...credentials, captcha }),
+  }));
+}
 
 describe("Ocula /api/v1 Route Handlers", () => {
   beforeEach(() => {
@@ -315,11 +329,7 @@ describe("Ocula /api/v1 Route Handlers", () => {
   it("sets and clears the session cookie under the configured base path", async () => {
     vi.stubEnv("NEXT_PUBLIC_OCULA_BASE_PATH", "/ocula");
     vi.stubEnv("OCULA_COOKIE_SECURE", "true");
-    const login = await loginPost(new Request("https://console.example.test/ocula/api/v1/auth/login", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(getAdminCredentials()),
-    }));
+    const login = await verifiedLogin("https://console.example.test/ocula/api/v1/auth/login");
     const logout = await logoutPost(new Request("https://console.example.test/ocula/api/v1/auth/logout", {
       method: "POST",
     }));
@@ -331,11 +341,7 @@ describe("Ocula /api/v1 Route Handlers", () => {
 
   it("publishes package and installer URLs under the configured base path", async () => {
     vi.stubEnv("NEXT_PUBLIC_OCULA_BASE_PATH", "/ocula");
-    const login = await loginPost(new Request("https://console.example.test/ocula/api/v1/auth/login", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(getAdminCredentials()),
-    }));
+    const login = await verifiedLogin("https://console.example.test/ocula/api/v1/auth/login");
     const cookie = login.headers.get("set-cookie")!.split(";")[0];
     const response = await agentPackagesGet(new Request("https://console.example.test/ocula/api/v1/agents/packages", {
       headers: { cookie },
@@ -441,23 +447,12 @@ describe("Ocula /api/v1 Route Handlers", () => {
     const creds = getAdminCredentials();
 
     // Bad password -> 401
-    const badRes = await loginPost(
-      new Request("http://localhost:3000/api/v1/auth/login", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ username: creds.username, password: "wrong-password" }),
-      })
-    );
+    const url = "http://localhost:3000/api/v1/auth/login";
+    const badRes = await verifiedLogin(url, { username: creds.username, password: "wrong-password" });
     expect(badRes.status).toBe(401);
 
     // Valid login -> 200 + Set-Cookie + AuditLog
-    const okRes = await loginPost(
-      new Request("http://localhost:3000/api/v1/auth/login", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(creds),
-      })
-    );
+    const okRes = await verifiedLogin(url, creds);
     expect(okRes.status).toBe(200);
     await expect(okRes.json()).resolves.toEqual({
       ok: true,

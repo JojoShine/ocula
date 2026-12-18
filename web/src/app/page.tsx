@@ -290,7 +290,10 @@ export default function HomePage() {
       backHome={fromHome && activeTab!=="health" && !role ? ()=>handleSidebarTabChange("health") : undefined}
     >
       {!role && (activeTab==="health" || fromHome) && <div hidden={activeTab!=="health"}>
-        <BusinessHealthTab visible={activeTab==="health"} onNavigateTab={(tab,priority)=>{
+        <BusinessHealthTab visible={activeTab==="health"} onFact={id=>{
+          handleSelectFact(id,{focusFromGraph:true});
+          setFromHome(true);
+        }} onNavigateTab={(tab,priority)=>{
           handleSidebarTabChange(tab);
           setPriorityView(!!priority);
           setFromHome(true);

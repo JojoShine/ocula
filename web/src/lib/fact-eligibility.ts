@@ -5,6 +5,9 @@ import { TRAVERSAL_RULE } from "./attack-outcome";
 
 export { ACTIVE_FACT_STATUSES };
 
+// Evidence collection includes watch hits without promoting them into the action queue.
+export const PACKET_FACT_STATUSES = [...ACTIVE_FACT_STATUSES, "observing"];
+
 export const RISK_EVIDENCE_WHERE: Prisma.FactEvidenceWhereInput = {
   excludedAt: null,
   OR: [

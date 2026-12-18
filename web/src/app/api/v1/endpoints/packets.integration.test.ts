@@ -60,6 +60,11 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("separates ordinary visits, maske
     expect(ready.coverage).toMatchObject({total:2,ready:1});
     expect(ready.rows).toMatchObject([{id:row.fact.endpointId,packet:{status:"ready"}}]);
     expect(JSON.stringify(ready)).not.toMatch(/订单管理|approved|13800138000|ciphertext/);
+    await prisma.agentNode.update({where:{id:agent.id},data:{collectionPolicy:{network:true}}});
+    expect((await inventory("off")).rows).toContainEqual(expect.objectContaining({
+      id:row.fact.endpointId,packet:expect.objectContaining({reason:expect.stringContaining("未开启「风险原文补传」")}),
+    }));
+    await prisma.agentNode.update({where:{id:agent.id},data:{collectionPolicy}});
     const visits=async()=>(await (await get("?view=visits")).json()).rows;
     expect(await visits()).toMatchObject([{link:{id:evidenceId,rule:"风险证据"}}]);
     const preview=await POST(post({...reveal,mode:"masked"}),context());
@@ -89,6 +94,13 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("separates ordinary visits, maske
     const samples=await (await get("?view=samples")).json();
     expect(samples.rows[0]).toMatchObject({id:sample,passwordCheck:"short"});
     expect(JSON.stringify(samples)).not.toMatch(/订单管理|ciphertext|13800138000/);
+    const comparison="?view=samples&otherThan="+row.factId;
+    expect((await (await get(comparison)).json()).rows).toMatchObject([{id:sample}]);
+    expect((await get("?view=samples&otherThan=unrelated")).status).toBe(404);
+    const original=await prisma.endpointSample.findUniqueOrThrow({where:{id:sample}});
+    await prisma.endpointSample.update({where:{id:sample},data:{visitId:row.visitId}});
+    expect((await (await get(comparison)).json()).rows).toHaveLength(0);
+    await prisma.endpointSample.update({where:{id:sample},data:{visitId:original.visitId}});
     const linked=await visits();
     const only=await (await get("?view=visits&linked=1")).json();
     expect(only.filtered).toBe(2);
@@ -111,7 +123,9 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("separates ordinary visits, maske
     await prisma.businessSystem.update({where:{id:system.id},data:{rules:[]}});
     expect((await POST(post(reveal),context())).status).toBe(403);
     expect((await POST(post(access),context())).status).toBe(403);
-    expect((await inventory()).coverage.ready).toBe(0);
+    const paused=await inventory();
+    expect(paused.coverage.ready).toBe(0);
+    expect(JSON.stringify(paused.rows)).not.toContain("未开启「风险原文补传」");
     await prisma.businessSystem.update({where:{id:system.id},data:{rules:[{host,path:"/shop"}]}});
     const expiry=(await prisma.evidenceVault.update({where:{evidenceId},data:{expiresAt:new Date(0)}}));
     expect((await POST(post(reveal),context())).status).toBe(404);
@@ -132,7 +146,7 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("separates ordinary visits, maske
     expect(await reserveSamples(prisma,choices,1)).toMatchObject([{index:0}]);
     await prisma.endpointSample.deleteMany({where:{endpointId:other.id}});
 
-    // A watch-only rule does not request risk evidence. Keep its ordinary sample.
+    // Watch hits get risk receipts even when ordinary sampling is disabled.
     const watch={...normal,rawPath:"/shop/check",normalizedPath:"/shop/check",
       findings:[{direction:"query",jsonPath:"$.query.phone",dataType:"cn_phone",level:"L3"}]};
     const sendBatch=async(events:unknown[])=>{
@@ -141,18 +155,23 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("separates ordinary visits, maske
       return (await response.json()).business;
     };
     const active={...hit,rawPath:"/shop/active",normalizedPath:"/shop/active",sampleReady:true};
-    const requests=await sendBatch([watch,active,{...watch,sampleReady:false,rawPath:"/shop/empty",normalizedPath:"/shop/empty"},
+    await prisma.agentNode.update({where:{id:agent.id},data:{samplePackets:false}});
+    const requests=await sendBatch([watch,active,{...watch,hasPacket:false,rawPath:"/shop/empty",normalizedPath:"/shop/empty"},
       {...watch,rawPath:"/outside",normalizedPath:"/outside"}]);
     expect(requests).toHaveLength(2);
-    expect(requests).toContainEqual({index:0,id:expect.stringMatching(/^sample_/),packet:true});
-    expect(requests).toContainEqual({index:1,id:expect.not.stringMatching(/^sample_/),packet:true});
-    const watchSample=await prisma.endpointSample.findUniqueOrThrow({where:{id:requests.find((r:{index:number})=>r.index===0).id}});
-    const watchFact=await prisma.riskFact.findFirstOrThrow({where:{endpointId:watchSample.endpointId}});
-    expect(watchFact.status).toBe("observing");
-    expect(await (await ingest(post({businessEvidence:[{id:watchSample.id,packet}]},token))).json()).toEqual({stored:1});
-    expect(await sendBatch([{...watch,occurredAt:new Date().toISOString()}])).toBeUndefined();
-    const watchLinks=await (await GET(new Request(url+"?view=visits&linked=1",{headers:{cookie}}),context(watchSample.endpointId))).json();
-    expect(watchLinks.rows).toMatchObject([{id:watchSample.visitId,link:{id:watchSample.id,rule:"普通采样"}}]);
+    for(const index of [0,1])expect(requests).toContainEqual({index,id:expect.not.stringMatching(/^sample_/),packet:true});
+    const watchEvidence=await prisma.factEvidence.findUniqueOrThrow({where:{id:requests.find((r:{index:number})=>r.index===0).id},include:{fact:true}});
+    expect(watchEvidence.fact.status).toBe("observing");
+    expect(await (await ingest(post({businessEvidence:[{id:watchEvidence.id,packet}]},token))).json()).toEqual({stored:1});
+    const watchLinks=await (await GET(new Request(url+"?view=visits&linked=1",{headers:{cookie}}),context(watchEvidence.fact.endpointId))).json();
+    expect(watchLinks.rows).toMatchObject([{id:watchEvidence.visitId,link:{id:watchEvidence.id,rule:"风险证据"}}]);
+    await prisma.agentNode.update({where:{id:agent.id},data:{samplePackets:true}});
+    expect(await sendBatch([{...watch,occurredAt:new Date().toISOString()}])).toMatchObject([{index:0,packet:true}]);
+    const ordinary={...normal,rawPath:"/shop/mixed",normalizedPath:"/shop/mixed"};
+    const mixed=await sendBatch([{...ordinary,statusCode:500},ordinary,{...ordinary,statusCode:403}]);
+    expect(mixed.map((r:{index:number})=>r.index)).toEqual([0,1]);
+    expect(await (await ingest(post({businessEvidence:mixed.map((r:{id:string})=>({id:r.id,packet}))},token))).json()).toEqual({stored:2});
+    expect(await sendBatch([{...ordinary,statusCode:404},{...ordinary,statusCode:201}])).toBeUndefined();
     // New endpoints can use the remaining receipt slots beyond the refresh budget.
     const first=Array.from({length:21},(_,i)=>{
       const path="/shop/check-"+String.fromCharCode(97+i);

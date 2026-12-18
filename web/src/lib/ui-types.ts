@@ -359,6 +359,7 @@ export interface FactEvidenceDTO {
   maskedResponseSnippet: string | null;
   businessAvailable?: boolean;
   packetAvailable?: boolean;
+  unavailable?: keyof typeof import("./packet-state").missingLabels;
   hasEphemeralPlaintext?: boolean;
   ephemeralAvailable?: boolean;
   ephemeralExpiresAt?: string | null;

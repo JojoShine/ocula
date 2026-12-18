@@ -13,6 +13,50 @@ import { GET as reads } from "../behavior/reads/route";
 import { POST as heartbeat } from "./heartbeat/route";
 import { POST as ingest } from "../ingest/batch/route";
 import { GET as network } from "../network/route";
+import { GET as sensitive } from "../businesses/sensitive/route";
+
+it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("counts abnormal JWT returns but not issued demo sessions on the same route",async()=>{
+  const db=new URL(process.env.DATABASE_URL!);
+  expect([db.hostname,db.pathname]).toEqual(["127.0.0.1","/unified"]);
+  const cookie=SESSION_COOKIE_NAME+"="+createSessionToken(getAdminCredentials().username);
+  const post=(data:object,token?:string)=>new Request("http://localhost/api/v1/",{
+    method:"POST",headers:{"content-type":"application/json",...(token?{authorization:"Bearer "+token}:{cookie})},
+    body:JSON.stringify(data),
+  });
+  const host=randomUUID()+".example.test",mode="unified",path="/api/auth/demo-token";
+  const {agent,token}=await (await create(post({mode,name:host}))).json();
+  await prisma.agentNode.update({where:{id:agent.id},data:{collectionPolicy:{...desiredPolicy(null),network:true}}});
+  const send=(matchedCount:number)=>ingest(post({mode,events:[{host,method:"POST",statusCode:200,authType:"none",
+    occurredAt:new Date().toISOString(),rawPath:path,normalizedPath:path,trafficFingerprint:randomUUID().replaceAll("-",""),
+    responseKeys:["$.data.accessToken","$.data.tokenType","$.data.expiresIn"],
+    findings:[{direction:"response_body",jsonPath:"$.data.accessToken",dataType:"jwt",level:"L4",matchedCount}],
+  }]},token));
+  const visits=()=>prisma.apiVisit.findMany({where:{agentId:agent.id},select:{sensitive:true},orderBy:{sensitive:"asc"}});
+  const facts=()=>prisma.riskFact.findMany({where:{asset:{host}},select:{rule:{select:{code:true}}}});
+  expect((await send(1)).status).toBe(200);
+  expect(await visits()).toEqual([{sensitive:0}]);
+  expect(await facts()).toEqual([]);
+  expect((await send(2)).status).toBe(200);
+  expect(await visits()).toEqual([{sensitive:0},{sensitive:2}]);
+  expect(await facts()).toContainEqual({rule:{code:"SECRET_KEY_RESPONSE_LEAK"}});
+  const at=Date.now();
+  const url="http://localhost/api/v1/businesses/sensitive?at="+at;
+  const detail=(q="")=>sensitive(new Request(url+q,{headers:{cookie}}));
+  expect((await sensitive(new Request(url))).status).toBe(401);
+  expect((await detail("&auth=invalid")).status).toBe(400);
+  const business=await prisma.businessSystem.create({data:{name:host,owner:"",unit:"",environment:"测试",importance:"一般",rules:[{host,path:"/api/auth"}]}});
+  const report=await detail("&auth=missing");
+  expect(report.headers.get("cache-control")).toContain("no-store");
+  const result=await report.json();
+  const visit=result.rows.find((v:{endpoint:{business:string}})=>v.endpoint.business===business.name);
+  expect(visit).toMatchObject({anonymous:true,sensitiveTypes:["jwt"],packet:null,endpoint:{normalizedPath:path}});
+  expect(visit.risks.length).toBeGreaterThan(0);
+  expect(visit).not.toHaveProperty("hashes");
+  expect(visit).not.toHaveProperty("ip");
+  expect((await (await detail("&auth=seen")).text())).not.toContain(host);
+  await prisma.businessSystem.delete({where:{id:business.id}});
+  expect(await (await detail()).text()).not.toContain(host);
+});
 
 // Only run against a disposable, migrated local database.
 it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("merges observations in either order and respects the registered modules",async()=>{

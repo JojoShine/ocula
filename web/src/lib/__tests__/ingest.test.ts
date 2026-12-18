@@ -468,6 +468,36 @@ describe("ingest.ts", () => {
     expect(active()).toContain("SECRET_KEY_RESPONSE_LEAK");
   });
 
+  const access={...phones,level:"L4",dataType:"jwt",jsonPath:"$.data.accessToken",matchedCount:1} as const;
+  const demoPath="/api/auth/demo-token";
+  const demo=makeEvent({method:"POST",authType:"none",rawPath:demoPath,normalizedPath:demoPath,
+    responseKeys:[access.jsonPath,"$.data.tokenType","$.data.expiresIn"],findings:[access]});
+
+  it("keeps a demo session field in inventory without reporting a leak, anonymous disclosure or shadow flow",async()=>{
+    await ingestEvents([demo],{db,windowStore});
+    expect(store.sensitiveFields).toContainEqual(expect.objectContaining({jsonPath:access.jsonPath,dataType:"jwt"}));
+    expect(store.riskFacts).toHaveLength(0);
+    await ingestEvents([{...demo,findings:[access,phones]}],{db,windowStore});
+    expect(store.factEvidences.length).toBeGreaterThan(0);
+    for (const evidence of store.factEvidences) expect(evidence.matchedDataTypes).toEqual(["cn_phone"]);
+  });
+
+  it.each([
+    {...demo,method:"GET" as const},
+    {...demo,statusCode:403},
+    {...demo,responseKeys:[access.jsonPath]},
+    {...demo,responseKeys:[access.jsonPath,"$.tokenType","$.expiresIn"]},
+    {...demo,normalizedPath:"/api/orders/demo-token",rawPath:"/api/orders/demo-token"},
+    {...demo,findings:[{...access,matchedCount:2}]},
+    {...demo,findings:[{...access,jsonPath:"$.data.admin.accessToken"}]},
+    {...demo,findings:[access,{...access,dataType:"private_key",jsonPath:"$.data.key"}]},
+    {...demo,findings:[access,{...access,dataType:"password",jsonPath:"$.data.password"}]},
+  ])("keeps abnormal token response %# actionable",async event=>{
+    await ingestEvents([event],{db,windowStore});
+    const rule=store.riskRules.find(r=>r.code==="SECRET_KEY_RESPONSE_LEAK");
+    expect(store.riskFacts.find(f=>f.ruleId===rule?.id)).toMatchObject({status:"open"});
+  });
+
   it("retains account PII as a review during session issuance and escalates private keys",async()=>{
     const token={...phones,level:"L4",dataType:"jwt",jsonPath:"$.data.token",matchedCount:1} as const;
     const login=makeEvent({method:"POST",authType:"none",normalizedPath:"/api/verifyBinding",

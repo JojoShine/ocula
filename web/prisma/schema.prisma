@@ -108,6 +108,7 @@ model ApiVisit {
   httpStatus   Int?
   bytes        Int
   sensitive    Int
+  sensitiveTypes String[] @default([])
   hashes       String[]
   incomplete   Boolean
   anonymous    Boolean

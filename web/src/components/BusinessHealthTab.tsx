@@ -113,7 +113,7 @@ const shortcuts = [
   {id:"topology", label:"业务拓扑", description:"查看业务与资源的依赖关系", icon:Workflow},
 ] as const;
 
-export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,sample,sampleBrief,visible=true}:Actions & {visible?:boolean; onTask:(id:string)=>void; sampleBrief?:Brief; sample?: BusinessHealth; onNavigateTab:(tab:NavTabId,priority?:boolean)=>void}) {
+export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,onFact,sample,sampleBrief,visible=true}:Actions & {visible?:boolean; onTask:(id:string)=>void; onFact?:(id:string)=>void; sampleBrief?:Brief; sample?: BusinessHealth; onNavigateTab:(tab:NavTabId,priority?:boolean)=>void}) {
   const [data,setData] = useState<HealthPage>();
   const [brief,setBrief] = useState<Brief|undefined>(sampleBrief);
   const [failed,warn] = useState(false);
@@ -224,7 +224,7 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,sampl
     {error && <p role="alert" className="text-rose-600 dark:text-rose-300">业务指标读取失败，{data?"当前显示上次结果。":"请刷新重试。"}</p>}
     {!data && !error && <div role="status" className={panel+" flex h-56 items-center justify-center motion-safe:animate-pulse "+muted}>正在读取业务指标…</div>}
     {failed && <p role="alert" className="text-amber-700 dark:text-amber-300">待办和近期变化读取失败，请刷新或前往 <button className={link} onClick={()=>onNavigateTab("incidents")}>事件中心</button> 核查。</p>}
-    {board && data ? <WorkbenchBoard demo={!!sample} data={data} brief={brief} go={onNavigateTab} open={onOpen} task={onTask}
+    {board && data ? <WorkbenchBoard demo={!!sample} data={data} brief={brief} go={onNavigateTab} open={onOpen} task={onTask} onFact={onFact}
       filter={state=>{setFilter(state);turn(1);search("");expand("");setDetail(true);}}/> : data && <>
     {!brief && !failed && !sample && <p className={muted} role="status">正在读取未结事件…</p>}
     <div className={panel}><HealthSummary data={data} onOpen={onOpen} brief={brief}/></div>

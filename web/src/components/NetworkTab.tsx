@@ -8,8 +8,8 @@ import { Pagination } from "./ui/Pagination";
 import { Select } from "./ui/Select";
 import { apiFetch, formatTraffic as format } from "@/lib/ui-types";
 
-import { defaultPreference,directions,identityLabel,readPreference,riskLabel,sessionColumns,
-  type SessionRow,type SessionSort,type SortPreference,type SessionFilter } from "@/lib/network-sessions";
+import { defaultPreference,sessionDirection,identityLabel,readPreference,riskLabel,sessionColumns,
+  type SessionProfile,type SessionRow,type SessionSort,type SortPreference,type SessionFilter } from "@/lib/network-sessions";
 import { Input } from "./ui/Input";
 
 type Point = { time:number; rxBps:number|null; txBps:number|null; requests:number; bytes:number; known:number; client:number; server:number };
@@ -121,7 +121,7 @@ export function NetworkTab({sample,username="",onConfigure}: {onConfigure?:(id?:
           <strong className="block text-2xl tabular-nums">{n}</strong><p className={muted}>{note}</p>
         </section>)}
       </div>
-      {data.flows && data.agentId && !sample && <Sessions username={username} key={data.agentId+":"+hours} agentId={data.agentId} hours={hours} end={data.end}
+      {data.flows && data.agentId && !sample && <Sessions nodeName={data.name} username={username} key={data.agentId+":"+hours} agentId={data.agentId} hours={hours} end={data.end}
         online={online} onConfigure={onConfigure} refresh={()=>refresh(v=>v+1)}
         api={sum("requests")?sum("bytes"):null} nic={data.seconds?data.tx:null} flows={data.flows}/>}
       <Timeline key={hours} data={data}/>
@@ -160,9 +160,9 @@ const emptyFilter:SessionFilter={zone:"all",process:"",domain:"",businessId:""};
 const columns=Object.keys(sessionColumns) as SessionSort[];
 const clock=new Intl.DateTimeFormat("zh-CN",{timeZone:"Asia/Shanghai",hour:"2-digit",minute:"2-digit",second:"2-digit"});
 const address=(ip:string,port:number)=>(ip.includes(":")?"["+ip+"]":ip)+":"+port;
-type SessionWindow={total:number;unfiltered:number;start:string;at:string;rows:SessionRow[];businesses:{id:string;name:string}[]};
-function Sessions({username,agentId,hours,end,api,nic,flows,online,onConfigure,refresh}:{
-  online:boolean;onConfigure?:(id:string)=>void;refresh:()=>void;username:string;agentId:string;hours:number;end:number;api:number|null;nic:number|null;flows:NonNullable<Report["flows"]>}){
+type SessionWindow={listeners?:Record<number,string>;profiles?:Record<string,SessionProfile>;total:number;unfiltered:number;start:string;at:string;rows:SessionRow[];businesses:{id:string;name:string}[]};
+function Sessions({nodeName,username,agentId,hours,end,api,nic,flows,online,onConfigure,refresh}:{
+  nodeName:string;online:boolean;onConfigure?:(id:string)=>void;refresh:()=>void;username:string;agentId:string;hours:number;end:number;api:number|null;nic:number|null;flows:NonNullable<Report["flows"]>}){
   const storageKey="ocula.network.sort."+username;
   const [preference,choose]=useState(defaultPreference);
   const [storageError,setStorageError]=useState(false);
@@ -214,10 +214,36 @@ function Sessions({username,agentId,hours,end,api,nic,flows,online,onConfigure,r
     switch(key){
       case "risk":return r.risk?<span className={r.risk==="confirmed"?"text-rose-600 dark:text-rose-400":"text-amber-700 dark:text-amber-400"}>{riskLabel[r.risk]}</span>:"—";
       case "last":return r.last?clock.format(r.last):"—";
-      case "remote":return address(r.remote,r.remotePort);
-      case "local":return address(r.local,r.localPort);
-      case "zone":return r.internal?"内网":"公网";
-      case "direction":return directions[r.direction??"unknown"];
+      case "remote":{
+        const profile=current?.profiles?.[r.remote];
+        const attribution=profile?[profile.location,profile.isp??"运营商未知",profile.provider!==profile.isp?profile.provider:null,
+          profile.asn?"AS"+profile.asn:null].filter(Boolean).join(" · "):"";
+        return <div className="space-y-1">
+          <span className="font-mono">{address(r.remote,r.remotePort)}</span>
+          <p className={muted+" max-w-64 whitespace-normal break-words leading-5"}>{r.self?"本机地址":r.internal?"内网对端":attribution||"归属地未知"}</p>
+        </div>;
+      }
+      case "local":{
+        const profile=current?.profiles?.[r.publicIp??r.local];
+        const listener=r.direction==="in"&&r.protocol==="TCP"&&current?.listeners?.[r.localPort];
+        return <div className="space-y-1">
+          <p className="flex items-center gap-2"><span className="rounded bg-cyan-500/10 px-1.5 py-0.5 font-medium text-cyan-800 dark:text-cyan-300">本机</span>
+            <span className="max-w-48 truncate font-medium" title={nodeName}>{nodeName}</span></p>
+          <p className="font-mono">{address(r.local,r.localPort)}</p>
+          {listener&&<p className={muted+" max-w-64 truncate"} title={listener}>配置入口 {listener}</p>}
+          {r.publicIp&&<p className={muted}>映射公网 IP {r.publicIp}{profile?.provider&&" · "+profile.provider}</p>}
+          {!r.publicIp&&profile&&<p className={muted}>{profile.location} · {profile.provider??profile.isp??"运营商未知"}</p>}
+        </div>;
+      }
+      case "zone":return sessionDirection(r).zone;
+      case "direction":{
+        const {inbound,outbound,label,arrow}=sessionDirection(r);
+        const color=r.self||r.internal?"text-emerald-700 dark:text-emerald-300":inbound?"text-cyan-700 dark:text-cyan-300":
+          outbound?"text-amber-700 dark:text-amber-300":muted;
+        return <div className={"text-center font-medium "+color}>
+          <p>{label}</p><span aria-hidden className="block text-2xl leading-5">{arrow}</span>
+        </div>;
+      }
       case "tx":case "rx":return format(r[key]);
       case "total":return format(r.tx+r.rx);
       case "domain":return r.domain??(r.shared?"多个域名":r.domainHint?"候选 "+r.domainHint:"未知");
@@ -272,14 +298,20 @@ function Sessions({username,agentId,hours,end,api,nic,flows,online,onConfigure,r
       </div>
       <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-[1fr_2fr_2fr_2fr_auto]">
         <Select size="sm" ariaLabel="通信范围" value={filters.zone} onChange={zone=>changeFilter({zone})}
-          options={[{value:"all",label:"全部范围"},{value:"internal",label:"内网"},{value:"public",label:"公网"}]}/>
+          options={[{value:"all",label:"全部范围"},{value:"inbound",label:"公网入站"},{value:"outbound",label:"公网出站"},
+            {value:"public",label:"全部公网"},{value:"internal",label:"内网通信"},{value:"self",label:"本机通信"},{value:"unknown",label:"方向未知"}]}/>
         <Input size="sm" type="search" aria-label="筛选进程" placeholder="搜索进程名" maxLength={32} value={search.process} onChange={e=>setSearch({...search,process:e.target.value})}/>
         <Input size="sm" type="search" aria-label="筛选域名" placeholder="搜索关联域名" maxLength={253} value={search.domain} onChange={e=>setSearch({...search,domain:e.target.value})}/>
         <Select size="sm" ariaLabel="筛选业务系统" value={filters.businessId} onChange={businessId=>changeFilter({businessId})}
           options={[{value:"",label:"全部业务系统"},{value:"__none__",label:"未关联业务"},...(current?.businesses??[]).map(b=>({value:b.id,label:b.name}))]}/>
         <button className={button} onClick={()=>{setSearch({process:"",domain:""});changeFilter(emptyFilter);}}>清空筛选</button>
       </div>
-      <p className={muted+" leading-5"}>仅筛选和排序当前窗口，点击表头切换升降序。业务取自生效标记，搜索包含域名候选和同连接进程提示。
+      <details className={muted+" leading-5"}>
+        <summary className="cursor-pointer">箭头从发起方指向接收方，收发量按本机统计。仅筛选和排序当前窗口。</summary>
+        <p className="mt-2">本机指所选 Agent 所在服务器。TCP 依据握手，UDP 根据首包推测。相同时间窗内的本机地址及已核实的独享公网映射可用于识别本机通信，纯回环流量不在采集范围内。</p>
+        <p>公网归属取自离线 IP 库，云厂商按运营商或机构名称识别。公网映射和端口配置入口仅供核对，无法证明本次请求经过该地址。业务取自生效标记，搜索包含域名候选和同连接进程提示。</p>
+      </details>
+      <p className={muted+" leading-5 empty:hidden"}>
         {preference.sort==="risk"&&" 外联按同节点、对端、协议、端口和重叠时间关联，已确认、待核实、人工关注依次优先。"}
         {preference.sort==="unknown"&&" 未标记或归属待查的通信优先，同组内优先显示缺少进程或域名的会话。"}</p>
       {current&&!current.total&&!loading&&<p className={muted+" py-6 text-center"}>当前窗口没有匹配的会话，可清空筛选或切换时间窗口。</p>}
@@ -290,7 +322,7 @@ function Sessions({username,agentId,hours,end,api,nic,flows,online,onConfigure,r
             const Icon=active?(preference.order==="asc"?ArrowUp:ArrowDown):ArrowUpDown;
             const order=active?(preference.order==="asc"?"desc":"asc"):["tx","rx","total","last","risk","unknown"].includes(key)?"desc":"asc";
             return <th key={key} aria-sort={active?(preference.order==="asc"?"ascending":"descending"):undefined}>
-              <button className={"flex items-center gap-1 px-3 py-3 hover:text-cyan-600"+(active?" text-cyan-700 dark:text-cyan-300":"")}
+              <button className={"flex items-center gap-1 px-3 py-3 hover:text-cyan-600"+(key==="direction"?" mx-auto":"")+(active?" text-cyan-700 dark:text-cyan-300":"")}
                 onClick={()=>reorder({sort:key,order})}>{sessionColumns[key]}<Icon size={13} aria-hidden/></button>
             </th>;
           })}</tr></thead>

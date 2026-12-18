@@ -41,7 +41,10 @@ const fs=require('node:fs');
   const base='http://127.0.0.1:3200'+(process.env.NEXT_PUBLIC_OCULA_BASE_PATH||'')+'/api/v1/';
   const password=fs.readFileSync('/var/lib/postgresql/data/admin-password','utf8').trim();
   assert.match(password,/^[a-f0-9]{64}$/);
-  const login=await fetch(base+'auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:'admin',password})});
+  const login=await require("/app/web/src/lib/login-code.cjs").localLogin(base,{
+    OCULA_ADMIN_USERNAME:'admin', OCULA_ADMIN_PASSWORD:password,
+    OCULA_SESSION_SECRET:fs.readFileSync('/var/lib/postgresql/data/session-secret','utf8').trim(),
+  });
   assert.equal(login.status,200);
   const headers={cookie:login.headers.get('set-cookie').split(';')[0]};
   const agents=await (await fetch(base+'agents',{headers})).json();

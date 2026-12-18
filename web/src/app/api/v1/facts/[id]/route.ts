@@ -1,3 +1,4 @@
+import { missingPacketState } from "@/lib/packet-state";
 import { affectsEvidence, changeField, FieldConflict, fieldSelection, matchesField, visibleFields } from "@/lib/field-review";
 import { factKnowledge } from "@/lib/knowledge";
 import { computePriorityScore } from "@/lib/ingest";
@@ -62,6 +63,7 @@ export async function GET(
         where: RISK_EVIDENCE_WHERE,
         orderBy: [{ occurredAt: "desc" }],
         include: {
+          vault: {select:{expiresAt:true}},
           agent: {
             select: {
               id: true,
@@ -126,12 +128,13 @@ export async function GET(
     verifications,
     knowledge,
     review,
-    evidences: factData.evidences.map((ev) => {
+    evidences: factData.evidences.map(({vault,...ev}) => {
+      const unavailable=missingPacketState(ev.maskedRequestJson,vault?.expiresAt,!!ev.maskedResponseSnippet || ev.agent?.mode!=="unified");
       if (masked || businessIds.has(ev.id)) {
         const snapshot = snapshotStatus.get(ev.id);
         const meta=ev.maskedRequestJson;
         const packetAvailable=!!snapshot && !!meta && typeof meta==="object" && !Array.isArray(meta) && meta.packetSnapshot===true;
-        return {...ev, packetAvailable, businessAvailable:!packetAvailable && businessIds.has(ev.id) && !!snapshot, ephemeralAvailable:!!snapshot, rawPacket:null,
+        return {...ev, unavailable:snapshot?undefined:unavailable, packetAvailable, businessAvailable:!packetAvailable && businessIds.has(ev.id) && !!snapshot, ephemeralAvailable:!!snapshot, rawPacket:null,
           ephemeralExpiresAt:snapshot?.expiresAt ?? null,rawStorageMode:snapshot?.storage ?? "none"};
       }
       const revealed = revealedMap.get(ev.id);
@@ -148,6 +151,7 @@ export async function GET(
 
       return {
         ...ev,
+        unavailable,
         hasEphemeralPlaintext: false,
         ephemeralAvailable: false,
         ephemeralExpiresAt: null,

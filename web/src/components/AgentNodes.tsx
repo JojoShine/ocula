@@ -195,11 +195,11 @@ function ModulePanel({agent,refresh,logs,focusSession}:{focusSession:boolean;age
         <span className={muted}>只在本机可见范围内匹配。短连接、加密 DNS、跨用户进程可能无法关联。</span>
       </div>
     </div>
-    <ReportingPanel id={agent.id}/>
+    <ReportingPanel id={agent.id} name={agent.name}/>
   </section>;
 }
 
-function ReportingPanel({id}:{id:string}) {
+function ReportingPanel({id,name}:{id:string;name:string}) {
   const url="/api/v1/agents/"+encodeURIComponent(id)+"/reporting";
   const [view,setView]=useState<ReportingView>();
   const [edits,setEdits]=useState<ReportingView["draft"]>();
@@ -245,23 +245,25 @@ function ReportingPanel({id}:{id:string}) {
     </div>
     <div className="flex flex-wrap items-center gap-3">
       <strong>普通接口采样 · {view.samplePackets?(view.samplingReady?"已启用":"等待生效"):"已关闭"}</strong>
-      <button type="button" className={button} disabled={busy||(!view.samplingReady&&!view.samplePackets)} onClick={async()=>{
+      <ConfirmButton key={String(view.samplePackets)} disabled={busy||(!view.samplingReady&&!view.samplePackets)} target={name}
+        title={view.samplePackets?"关闭普通采样？":"开启普通采样？"} confirmLabel={view.samplePackets?"关闭采样":"开启采样"}
+        description={view.samplePackets?"停止采样并暂停查看已有普通样本。":"只在现有报文授权内采样，管理员查看业务字段会留下审计记录。"}
+        onConfirm={async()=>{
         const next=!view.samplePackets;
-        if(!confirm(next?"只在现有报文授权内采样，允许管理员审计查看业务字段，是否开启？":"停止采样并暂停查看已有普通样本？"))return;
         setBusy(true);setError("");
         try{
           await apiFetch(url,{method:"PATCH",body:JSON.stringify({samplePackets:next})});
           setView(undefined);refresh();
         }catch(e){setError(e instanceof Error?e.message:"更新采样失败");}
         finally{setBusy(false);}
-      }}>{view.samplePackets?"关闭采样":"开启采样"}</button>
-      <p className={muted}>需要 0.5.5 及以上、HTTPS 和风险原文补传。沿用报文授权范围，单接口每 15 分钟最多 1 条，仅留最近 3 条、最长 24 小时。重新保存报文授权后需重新开启。</p>
+      }}>{view.samplePackets?"关闭采样":"开启采样"}</ConfirmButton>
+      <p className={muted}>需要 0.5.5 及以上、HTTPS 和风险原文补传。沿用报文授权范围，单接口每 15 分钟 2xx 和非 2xx 各最多 1 条，合计保留 3 条、最长 24 小时。重新保存报文授权后需重新开启。</p>
     </div>
     {legacy && <p className="text-amber-600 dark:text-amber-400">当前由节点文件和 Web 白名单控制。下方仅显示 Web 授权，首次保存会替换原范围。{!blocked&&<button className={button} onClick={()=>setEdits({...draft,passive:false,packets:false})}>准备停用原授权</button>}</p>}
     {blocked && <p className="text-amber-600 dark:text-amber-400">{blocked}</p>}
     <div className="grid gap-3 lg:grid-cols-2">
       {([["passive","过滤报文上报","将过滤后的 HTTP 请求和响应送入 CRS / ZAP 队列，包含未命中风险的流量。"],
-        ["packets","风险原文补传","仅凭待处置风险回执补传对应报文，过滤凭据、加密保存。默认脱敏，管理员可按需查看允许的业务字段。"]] as const).map(([key,label,help])=>
+        ["packets","风险原文补传","待处置和观察中的风险均按回执补传对应报文，不受普通采样间隔限制，过滤凭据、加密保存。默认脱敏，管理员可按需查看允许的业务字段。"]] as const).map(([key,label,help])=>
         <label key={key} className={panel+" flex items-start gap-3"}>
           <Checkbox checked={draft[key]} disabled={busy||!!blocked&&!draft[key]} onChange={e=>setEdits({...draft,[key]:e.target.checked})}/>
           <span className="space-y-2"><strong>{label}</strong><span className={muted}>{help}</span>

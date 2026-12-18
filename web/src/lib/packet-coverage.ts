@@ -66,8 +66,10 @@ export async function packetCoverage(assetId:string,physical:boolean,filter:stri
   const related=members.length?await relatedDomains(assetId,members[0].host,nodes):new Map<string,{id:string;host:string}>();
   const policies=await Promise.all(nodes.map(async node=>{
     const config=await reportingPolicy(prisma,node.collectionPolicy,catalog);
-    const scopes=config?(config.packets?config.scopes:[]):packetAgent(node.id)?catalog.flatMap(c=>c.scopes):[];
-    return {id:node.id,sample:node.samplePackets,scopes:desiredPolicy(node.collectionPolicy).network&&process.env.OCULA_VAULT_KEY?.trim()?scopes:[]};
+    const packets=config?.packets??packetAgent(node.id);
+    const scopes=packets?(config?.scopes??catalog.flatMap(c=>c.scopes)):[];
+    return {id:node.id,sample:node.samplePackets,packets,paused:config?.revision==="paused",
+      scopes:desiredPolicy(node.collectionPolicy).network&&process.env.OCULA_VAULT_KEY?.trim()?scopes:[]};
   }));
   const stored=new Set(samples.map(s=>s.endpointId+":"+s.agentId));
   for(const e of evidence)if(e.fact.endpointId&&e.agentId)stored.add(e.fact.endpointId+":"+e.agentId);
@@ -75,6 +77,8 @@ export async function packetCoverage(assetId:string,physical:boolean,filter:stri
     const allowed=policies.filter(p=>packetScope(p.scopes,m.host,m.normalizedPath,m.observedPort));
     if(m.exposure!=="internal"&&allowed.some(p=>stored.has(m.id+":"+p.id)))return {status:"ready",reason:"有有效报文，可按需展开。"};
     if(!m.network.length&&m.logs)return {status:"logs",reason:"只有日志摘要，未匹配到同一请求的旁路报文。",related:related.get(m.id)};
+    if(m.exposure!=="internal"&&m.network.length&&m.network.every(id=>policies.some(p=>p.id===id&&!p.packets&&!p.paused)))
+      return {status:"off",reason:"已观测旁路访问，采集节点未开启「风险原文补传」。请在 Agent 管理 → 采集设置 → 报文上报中授权业务，普通访问还需开启采样。"};
     if(m.exposure==="internal"||!allowed.length)return {status:"off",reason:"不在当前授权报文范围，请核对业务路径、端口和节点设置。"};
     if(!allowed.some(p=>p.sample&&(!m.network.length||m.network.includes(p.id))))return {status:"off",reason:"对应节点未开启普通采样或未授权该路径。"};
     return {status:"waiting",reason:m.pending?"已请求补传，等待 Agent 返回报文。":m.expired?"原样本已过期，等待新请求。":
