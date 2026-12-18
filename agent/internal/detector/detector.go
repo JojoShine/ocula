@@ -124,6 +124,12 @@ func camelToSnake(key string) string {
 	return b.String()
 }
 
+// Audit decisions such as annexInfoVo.houseProperty.isPass are not passwords.
+// Keep the redaction check independent from the finding.
+func passStatus(key string) bool {
+	return strings.EqualFold(key, "isPass") || strings.EqualFold(key, "is_pass") || strings.EqualFold(key, "is-pass")
+}
+
 func isPasswordKey(key string) bool {
 	if key == "" {
 		return false
@@ -346,7 +352,7 @@ func detectSensitiveInString(raw, fieldKey string, stats *responseStats) []Detec
 
 	if fieldKey != "" {
 		trimmed := strings.TrimSpace(raw)
-		if isPasswordKey(fieldKey) && len(trimmed) > 0 {
+		if isPasswordKey(fieldKey) && !passStatus(fieldKey) && len(trimmed) > 0 {
 			matches = append(matches, DetectedMatch{
 				DataType:     protocol.DataTypePassword,
 				Level:        SensitiveLevelMap[protocol.DataTypePassword],
@@ -571,6 +577,9 @@ func inspectJSONPayload(payload any, direction string, stats *responseStats) (fi
 
 	inspectNumber := func(raw, path, fieldKey string) string {
 		if isPasswordKey(fieldKey) {
+			if passStatus(fieldKey) {
+				return "[REDACTED_PASSWORD]"
+			}
 			masked := stats.mask(protocol.DataTypePassword, raw)
 			agg.add(direction, path, DetectedMatch{
 				DataType:     protocol.DataTypePassword,
@@ -1175,6 +1184,7 @@ func BuildEvent(ex HTTPExchange) protocol.IngestEvent {
 		IDTokenSample:            idTokenSample,
 		Findings:                 findings,
 		SecuritySignals:          securitySignals,
+		Quality:                  protocol.NetworkQuality(ex.AttackTrace.PeerIP, strings.Join(ex.RequestHeaders.Values("X-Forwarded-For"), ","), strings.Join(ex.RequestHeaders.Values("X-Real-IP"), ","), ex.RequestHeaders.Get("User-Agent")),
 		AttackTrace:              trace,
 		AttackRequestID:          attackRequestID,
 		TraversalResponse:        traversalResponse,

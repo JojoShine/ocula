@@ -15,6 +15,8 @@ export type NavTabId =
   | "assets"
   | "facts"
   | "behavior"
+  | "baselines"
+  | "observations"
   | "monitors"
   | "devices"
   | "network"
@@ -463,6 +465,7 @@ export interface AgentNodeDTO {
   logChanges?: number;
   pendingLogs?: number;
   serviceCount?: number;
+  flowEnabled?:boolean;flowDNS?:boolean;flowProcess?:boolean;
   collectionPolicy?: import("./agent-policy").CollectionPolicy;
   createdAt: string;
   online: boolean;

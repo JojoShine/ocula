@@ -11,7 +11,8 @@ export type HealthEndpoint = {
   businessId:string; host:string; observedPort:number; method:string; normalizedPath:string;
 };
 type Counts = { requests:number; known:number; failures:number };
-export type VisitBucket = Counts & { endpointId:string; index:number };
+type ResponseStats = {success:number;redirect:number;clientErrors:number;bytes:number;sensitive:number};
+export type VisitBucket = Counts & Partial<ResponseStats> & { endpointId:string; index:number };
 type FailingPath = Pick<HealthEndpoint,"host"|"observedPort"|"method"|"normalizedPath"> & Pick<Counts,"known"|"failures">;
 export type HealthState = "业务故障" | "运行异常" | "监控不完整" | "业务空闲" | "运行正常";
 const importance = ["核心","重要","一般"];
@@ -111,7 +112,34 @@ function priority(row:{state:HealthState;risks:number;abnormalWindows:number}) {
   return row.state==="业务空闲" ? 5 : 6;
 }
 
-export type BusinessHealth = { at:number; systems:ReturnType<typeof businessHealth> };
+export type BusinessHealth = { at:number; systems:ReturnType<typeof businessHealth>; trend?:(Counts & ResponseStats)[]; agents?:{healthy:number;total:number} };
+
+// Visit buckets count backwards from the snapshot. The chart reads oldest first.
+export function hourlyTraffic(endpoints:Map<string,HealthEndpoint>, visits:VisitBucket[]) {
+  const minutes = windowMs / 60000;
+  const trend = Array.from({length:windowCount * minutes},()=>({requests:0,known:0,failures:0,success:0,redirect:0,clientErrors:0,bytes:0,sensitive:0}));
+  const windows = new Map<string,VisitBucket>();
+  for (const visit of visits) {
+    if (!endpoints.has(visit.endpointId)) continue;
+    const minute = trend[trend.length - 1 - visit.index];
+    if (!minute) continue;
+    minute.success+=visit.success??0;
+    minute.redirect+=visit.redirect??0;
+    minute.clientErrors+=visit.clientErrors??0;
+    minute.bytes+=visit.bytes??0;
+    minute.sensitive+=visit.sensitive??0;
+    const index = Math.floor(visit.index / minutes);
+    const key = index + ":" + visit.endpointId;
+    const bucket = windows.get(key) ?? {endpointId:visit.endpointId,index,requests:0,known:0,failures:0};
+    for (const target of [minute,bucket]) {
+      target.requests += visit.requests;
+      target.known += visit.known;
+      target.failures += visit.failures;
+    }
+    windows.set(key,bucket);
+  }
+  return {trend,windows:Array.from(windows.values())};
+}
 
 export function summarizeTraffic(systems: BusinessHealth["systems"]) {
   const counts = { requests: 0, known: 0, failures: 0 };
@@ -144,6 +172,16 @@ export function healthPage(snapshot: BusinessHealth, page: number, size: number,
       passive:snapshot.systems.filter(s=>s.passive).length,
     },
     traffic: summarizeTraffic(snapshot.systems),
+    trend: snapshot.trend ?? [],
+    agents: snapshot.agents,
+    errors: snapshot.systems.filter(s=>s.current.failures>0)
+      .sort((a,b)=>b.current.failures-a.current.failures).slice(0,5)
+      .map(({id,name,current})=>({id,name,failures:current.failures})),
+    affected: snapshot.systems.filter(s=>s.risks>0).length,
+    risks: snapshot.systems.reduce((n,s)=>n+s.risks,0),
+    top: snapshot.systems.filter(s=>s.current.requests>0)
+      .sort((a,b)=>b.current.requests-a.current.requests).slice(0,5)
+      .map(({id,name,current})=>({id,name,requests:current.requests})),
     systems: matches.slice(start, start + size),
   };
 }

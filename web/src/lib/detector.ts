@@ -356,7 +356,7 @@ export function detectSensitiveInString(
   if (ALREADY_MASKED_REGEX.test(raw)) return matches;
 
   if (fieldKey) {
-    if (PASSWORD_KEY_REGEX.test(fieldKey) && raw.trim().length > 0) {
+    if (!/^is[_-]?pass$/i.test(fieldKey) && PASSWORD_KEY_REGEX.test(fieldKey) && raw.trim().length > 0) {
       matches.push({
         dataType: "password",
         level: SENSITIVE_LEVEL_MAP.password,

@@ -90,7 +90,7 @@ export function supportsLogSources(stats: unknown): boolean {
 }
 
 export const sourceStats=z.object({
-  path:z.string(),state:z.string(),confirmedLines:z.number().optional(),skippedLines:z.number().optional(),retries:z.number().optional(),
+  path:z.string(),state:z.string(),confirmedLines:z.number().optional(),skippedLines:z.number().optional(),parseFailures:z.number().optional(),oversizedLines:z.number().optional(),retries:z.number().optional(),
 });
 export const COLLECTION_STATUS: Record<string, string> = {
   waiting_file: "等待日志文件", starting: "正在启动", collecting: "采集中",

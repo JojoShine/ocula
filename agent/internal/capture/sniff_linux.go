@@ -181,7 +181,8 @@ func RunSniff(ctx context.Context, cfg SniffConfig, sink EventSink) error {
 					continue
 				}
 				if n > 0 {
-					reassembler.ProcessPacket(buf[:n])
+					if cfg.Flows!=nil {cfg.Flows.Observe(buf[:n])}
+ reassembler.ProcessPacket(buf[:n])
 				}
 			}
 		}(fd, boundNames[i])

@@ -3,7 +3,7 @@ import { trafficSnapshot } from "@/lib/incident-scheduler";
 import type { Incident, IncidentSignal, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { incidentAccess, incidentBody } from "@/lib/incident-access";
-import { command, permissions } from "@/lib/incident-workflow";
+import { command, incidentLink, permissions } from "@/lib/incident-workflow";
 import { record, team } from "@/lib/incident-notifications";
 import { getAdminCredentials } from "@/lib/auth";
 import { jsonError } from "@/lib/api-auth";
@@ -16,7 +16,7 @@ const id = z.string().min(1).max(100);
 const filters = z.object({
   id:id.optional(),businessId:id.optional(),
   status:z.enum(["active","ended","all","open","mine","closed","feedback"]).default("active"),
-  kind:z.enum(["all","host","service","traffic","risk"]).default("all"),
+  kind:z.enum(["all","host","service","traffic","risk","observation"]).default("all"),
   q:z.string().trim().max(100).default(""),
 });
 const options = {headers:{"Cache-Control":"no-store"}};
@@ -45,7 +45,9 @@ export async function GET(req:Request) {
     }) : [];
     const allowed=permissions(user,item);
     const members=allowed.includes("assign") ? [{username:getAdminCredentials().username,role:"admin"},...await team(prisma,item.businessId)] : [];
-    return Response.json({...summary(item),signals:item.signals,related,allowed,members,diagnosis:await incidentDiagnosis(item,scope)},options);
+    const wecom=user.role==="admin" && (process.env.OCULA_INCIDENT_CHANNEL??"wecom")==="wecom"
+      ? {configured:!!process.env.OCULA_INCIDENT_WEBHOOK,link:!!incidentLink(process.env.OCULA_CONSOLE_URL,item.id)} : undefined;
+    return Response.json({...summary(item),wecom,signals:item.signals,related,allowed,members,diagnosis:await incidentDiagnosis(item,scope)},options);
   }
   const where:Prisma.IncidentWhereInput = {
     businessId:{equals:businessId,in:scope},

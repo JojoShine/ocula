@@ -135,6 +135,7 @@ export async function GET(req: Request) {
       SELECT e."assetId",coalesce(i."logicalId",e.id) AS "endpointId",s."dataType",max(s.level) AS level,
         sum(s."hitCount")::float8 AS "hitCount"
       FROM "SensitiveField" s JOIN "ApiEndpoint" e ON e.id=s."endpointId" LEFT JOIN "ApiIdentity" i ON i.id=e.id
+      WHERE s."reviewState" IN ('active','confirmed')
       GROUP BY 1,2,3,s.direction,s."jsonPath"`,
     prisma.riskFact.findMany({
       where: {

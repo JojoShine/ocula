@@ -42,12 +42,13 @@ export async function GET(req: Request) {
       logCollection: true,
       logDiscovery: true,
       collectionPolicy: true,
+      flowEpoch:true,flowDNS:true,flowProcess:true,
       createdAt: true,
     },
   });
 
   const nowMs = Date.now();
-  const items = agents.map(({logDiscovery,collectionPolicy,...agent}) => {
+  const items = agents.map(({logDiscovery,collectionPolicy,flowEpoch,...agent}) => {
     const inventory = discovery.safeParse(logDiscovery).data;
     const sources = collections(agent.logCollection);
     return {
@@ -55,7 +56,7 @@ export async function GET(req: Request) {
       logCollection: sources[0]??null,
       logCollections: sources,
       ...(agent.mode==="unified" ? {
-        collectionPolicy:desiredPolicy(collectionPolicy),
+        collectionPolicy:desiredPolicy(collectionPolicy),flowEnabled:!!flowEpoch,
         pendingLogs:inventory?.candidates.filter(file=>!sources.some(s=>s.path===file.path)).length,
         serviceCount:inventory?.services.length,
       } : {}),
@@ -83,6 +84,9 @@ export async function GET(req: Request) {
       if (a.status === "active") changes += a.logChanges;
       return tags.includes(filter) && [a.name,a.tokenPrefix,a.mode,a.version].join(" ").toLowerCase().includes(query);
     });
+    const focus = params.get("focus");
+    const index = focus ? matched.findIndex(a => a.id === focus) : -1;
+    if (index > 0) matched.unshift(...matched.splice(index, 1));
     const pagination = buildPaginationMeta(matched.length, page, pageSize);
     const start = (pagination.page - 1) * pageSize;
     return NextResponse.json({ agents: matched.slice(start, start + pageSize), release, total: matched.length,

@@ -15,7 +15,7 @@ export function packetScope(rules:BusinessRule[],host:string,path:string,port:nu
 
 // Keep these constraints aligned with the Agent. Reject a credential-bearing
 // attachment as a whole, including nested objects and repeated form keys.
-const credential=/pass|pwd|token|session|cookie|auth|credential|secret|signature|ticket|key|csrf|xsrf|nonce|captcha|otp|pin|verify|verification|code|sid|jwt|accessid|clientid|assertion|saml|login|cvv|cvc|salt|cert|sign|refresh|密[码钥]|口令|令牌|验证码/i;
+const credential=/pass|pwd|token|session|cookie|auth|credential|secret|signature|ticket|key|csrf|xsrf|nonce|captcha|otp|pin|verify|verification|code|sid|jwt|accessid|clientid|openid|unionid|proof|assert|securityanswer|assertion|saml|login|cvv|cvc|salt|cert|sign|refresh|密[码钥]|口令|令牌|验证码/i;
 const opaque=/bearer\s|basic\s|digest\s|-----BEGIN|eyJ[A-Za-z0-9_-]*\.|[a-z0-9_+/=-]{32,}|(pwd|pass\w*|token|auth\w*|secret|cookie|session|key)["'\s]*[:=]|[a-z]+:\/\/[^/\s]+@|[{}%]/i;
 const safeKey=(k:string)=>/^[a-zA-Z_\p{Script=Han}][a-zA-Z0-9_\p{Script=Han}.\[\]-]{0,79}$/u.test(k) &&
   !["__proto__","constructor","prototype"].includes(k);
@@ -59,26 +59,28 @@ export const riskPacket=z.object({
   validBody(p.responseBody??"",formType(p.responseHeaders)));
 
 const hidden="[已遮蔽]";
-function displayBody(text?:string,form=false):string|undefined{
+type FieldCheck=(path:string,value:string|number|boolean)=>boolean;
+function displayBody(text?:string,form=false,allowed?:FieldCheck):string|undefined{
   if(!text)return;
-  if(form)return [...new URLSearchParams(text)].map(([key])=>encodeURIComponent(key)+"="+hidden).join("&");
-  function mask(v:unknown,depth:number,key=""):unknown {
+  if(form)return [...new URLSearchParams(text)].map(([key,value])=>encodeURIComponent(key)+"="+(allowed?.(key,value)?encodeURIComponent(value):hidden)).join("&");
+  function mask(v:unknown,depth:number,key="",path=""):unknown {
+    if(allowed && (typeof v==="boolean"||typeof v==="number"||typeof v==="string") && allowed(path,v))return v;
     if(/^(page|pageNo|pageSize|count|total|status)$/i.test(key) && typeof v==="number" && Number.isInteger(v) && v>=0 && v<1000000)return v;
     if(typeof v==="boolean" && /^(ok|success|hasMore)$/i.test(key))return v;
     if(depth>16 || !v || typeof v!=="object")return hidden;
-    if(Array.isArray(v))return v.map(item=>mask(item,depth+1));
-    return Object.fromEntries(Object.entries(v).map(([k,value])=>[k,mask(value,depth+1,k)]));
+    if(Array.isArray(v))return v.map((item,i)=>mask(item,depth+1,"",path+"["+i+"]"));
+    return Object.fromEntries(Object.entries(v).map(([k,value])=>[k,mask(value,depth+1,k,path?path+"."+k:k)]));
   }
   try{return JSON.stringify(mask(JSON.parse(text),0));}catch{return hidden;}
 }
 
 // Always construct a fresh DTO. In particular, never forward stored snippets.
-export function displayPacket(raw:EphemeralRawPayload):EphemeralRawPayload {
+export function displayPacket(raw:EphemeralRawPayload,allowed?:FieldCheck):EphemeralRawPayload {
   if(!raw.maskedOnly)return raw;
   return {
     maskedOnly:true,requestHeaders:raw.requestHeaders,responseHeaders:raw.responseHeaders,
-    queryString:displayBody(raw.queryString,true),responseStatus:raw.responseStatus,truncated:raw.truncated,
-    requestBody:displayBody(raw.requestBody,formType(raw.requestHeaders)),
-    responseBody:displayBody(raw.responseBody,formType(raw.responseHeaders)),
+    queryString:displayBody(raw.queryString,true,allowed),responseStatus:raw.responseStatus,truncated:raw.truncated,
+    requestBody:displayBody(raw.requestBody,formType(raw.requestHeaders),allowed),
+    responseBody:displayBody(raw.responseBody,formType(raw.responseHeaders),allowed),
   };
 }

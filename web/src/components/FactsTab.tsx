@@ -64,6 +64,8 @@ interface FactDetailDTO extends FactItem {
     description: string;
     remediation: string;
   };
+  disputedEvidence?:string[];
+  reviewFields?:{id:string;reviewRevision:number;direction:string;dataType:string;jsonPath:string}[];
   evidences: EvidenceItem[];
   knowledge?:KnowledgeBinding|null;
   verifications?: Verification[];
@@ -200,6 +202,7 @@ export function FactsTab({
   const [loadingList, setLoadingList] = useState(true);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [fieldId,setFieldId]=useState("");
   const [note, setNote] = useState("");
   const [whitelistTtl, setWhitelistTtl] = useState<WhitelistTtlOption>("30");
   const [error, setError] = useState<string | null>(null);
@@ -318,6 +321,7 @@ export function FactsTab({
       if (signal?.aborted) return;
       validDetailIdRef.current = res.fact.id;
       setDetail(res.fact);
+      setFieldId("");
       setNote(res.fact.resolutionNote ?? "");
     } catch (err) {
       if (signal?.aborted) return;
@@ -364,6 +368,7 @@ export function FactsTab({
       .then((res) => {
         if (validDetailIdRef.current === currentFactId) {
           setDetail(res.fact);
+      setFieldId("");
         }
       })
       .catch(() => {
@@ -406,6 +411,7 @@ export function FactsTab({
         method: "PATCH",
         body: JSON.stringify({
           status: nextStatus,
+          ...(nextStatus==="false_positive" && !addWhitelist && {legalAccess:true}),
           resolutionNote: note.trim() || null,
           ...(verification && {verification,assignee:assignee || null}),
           ...(addWhitelist
@@ -715,7 +721,7 @@ export function FactsTab({
                       {item.ports && <span className="font-medium text-cyan-700 dark:text-cyan-300">{item.ports.length} 条端口记录</span>}
                       <span>累计命中 <strong className="text-slate-800 dark:text-slate-200">{item.ports?.reduce((sum,p)=>sum+p.hits,0) ?? item.occurrenceCount}</strong> 次</span>
                       {item.rule.code.startsWith("BEHAVIOR_") ? (
-                        <span>触发时最高 {item.maxAffectedRecords} {item.rule.code === "BEHAVIOR_DISTINCT" ? "个高敏值" : "次"}</span>
+                        <span>触发时最高 {item.maxAffectedRecords} {["BEHAVIOR_DISTINCT","BEHAVIOR_PAGED"].includes(item.rule.code) ? "个高敏值" : "次"}</span>
                       ) : item.rule.code === "PATH_TRAVERSAL_OR_LFI" && item.maxAffectedRecords === 0 ? (
                         <span>已证实影响</span>
                       ) : (
@@ -885,6 +891,26 @@ export function FactsTab({
                   placeholder="内部处置备注或加白原因（不写入报告）"
                 />
                 <div className="flex flex-wrap items-center gap-2">
+                  <button className="rounded-lg border px-3 py-2 text-xs disabled:opacity-50" disabled={saving||!note.trim()}
+                    onClick={()=>void handleTriage("false_positive")}>业务访问合法 · 仅本次</button>
+                  {!!detail.reviewFields?.length && <>
+                    <Select ariaLabel="误识别字段" size="sm" className="max-w-xs" value={fieldId} onChange={setFieldId}
+                      options={[{value:"",label:"选择误识别字段"},...detail.reviewFields.map(f=>({value:f.id,label:`${getDataTypeLabel(f.dataType)} · ${f.direction} · ${f.jsonPath}`}))]}/>
+                    <button disabled={saving||!note.trim()||!fieldId} className="rounded-lg border px-3 py-2 text-xs disabled:opacity-50"
+                      onClick={async()=>{
+                        const f=detail.reviewFields?.find(x=>x.id===fieldId);
+                        if(!f)return;
+                        setSaving(true);
+                        try{
+                          await apiFetch("/api/v1/facts/"+detail.id,{method:"PATCH",body:JSON.stringify({
+                            correction:{id:f.id,revision:f.reviewRevision},resolutionNote:note.trim()})});
+                          if(validDetailIdRef.current===detail.id)await loadDetail(detail.id);
+                          await loadFacts();
+                          setFeedback({type:"ok",text:"已排除此端口的字段，独立证据保留，未加白"});
+                        }catch(e){setFeedback({type:"err",text:e instanceof Error?e.message:"纠错失败"});}
+                        finally{setSaving(false);}
+                      }}>字段识别错误</button>
+                  </>}
                   <div className="inline-flex items-center gap-1.5">
                     <Select<WhitelistTtlOption>
                       size="sm"
@@ -995,6 +1021,7 @@ export function FactsTab({
                               </span>
                             )}
                             <div className="flex flex-wrap items-center gap-1">
+                              {detail.disputedEvidence?.includes(ev.id)&&<span className="text-amber-600 dark:text-amber-400">历史匹配 · 涉及已排除或待复核字段</span>}
                               {ev.matchedDataTypes.map((dt) => (
                                 <span
                                   key={dt}

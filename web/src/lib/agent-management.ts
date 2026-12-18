@@ -14,6 +14,8 @@ export function versionState(installed?:string|null,release?:string|null) {
 }
 
 const count=z.number().int().nonnegative().safe();
+export const flowWatch=z.object({since:count,last:count.optional(),error:z.enum(["invalid","expired","clock"]).optional()});
+const flowErrors={invalid:"网络会话批次校验失败",expired:"网络会话批次已过期",clock:"网络会话时间超前，请检查节点时钟"};
 const counters=z.object({queued:count,sentEvents:count,droppedCount:count,failedBatches:count,uptimeSec:count});
 export function heartbeatStats(stats:Record<string,unknown>,previous:unknown,at:number) {
   const current=counters.safeParse(stats);
@@ -40,6 +42,11 @@ export function collectionHealth(agent:Pick<AgentNodeDTO,"status"|"online"|"stat
     if (!status) return result("数据不足","等待采集模块状态");
     const {applied,networkState}=status;
     if (applied.network && networkState==="error") return result("需关注","旁路采集失败，正在重试");
+    if (applied.network && raw?.flowActive===true) {
+      const watch=flowWatch.safeParse(raw.flowWatch).data;
+      if(watch?.error)return result("需关注",flowErrors[watch.error]);
+      if(watch && now-(watch.last??watch.since)>180000)return result("需关注","心跳正常，网络会话已超过 3 分钟未更新");
+    }
     if (raw?.recentLoss) return result("需关注","发现丢弃或批次失败");
     const logs=z.object({state:z.string(),confirmedLines:count}).safeParse(raw?.logCollection).data;
     if (applied.logs && !logs) return result("数据不足","等待日志模块状态");

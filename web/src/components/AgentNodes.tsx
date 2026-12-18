@@ -1,9 +1,9 @@
 "use client";
 
 import type { ReportingView } from "@/app/api/v1/agents/[id]/reporting/route";
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Download, RefreshCw, ServerCog } from "lucide-react";
-import { agentFilters as filters, nodeStatus, type NodeQuery, type NodeSummary } from "@/lib/agent-management";
+import { agentFilters as filters, flowWatch, nodeStatus, versionState, type NodeQuery, type NodeSummary } from "@/lib/agent-management";
 import { desiredPolicy, moduleStatus, type CollectionPolicy } from "@/lib/agent-policy";
 import { COLLECTION_STATUS, sourceStats } from "@/lib/agent-log-sources";
 import { hostSnapshot } from "@/lib/host-metrics";
@@ -16,12 +16,12 @@ import { Checkbox, Input } from "./ui/Input";
 const panel="min-w-0 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900";
 const button="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs hover:border-cyan-500 dark:border-slate-700";
 const muted="mt-1 block text-xs font-normal text-slate-500 dark:text-slate-400";
-export function AgentNodes({params,change,summary,agents,release,loading,refresh,manage,download,revoke,logs}:{
-  params:NodeQuery;change:(next:NodeQuery)=>void;summary?:NodeSummary;
+export function AgentNodes({sessionAgent,params,change,summary,agents,release,loading,refresh,manage,download,revoke,logs}:{
+  sessionAgent?:string;params:NodeQuery;change:(next:NodeQuery)=>void;summary?:NodeSummary;
   agents:AgentNodeDTO[];release:string|null;loading:boolean;refresh:()=>void;
   logs:(id:string)=>void;manage:(id?:string,upgrade?:boolean)=>void;download:()=>void;revoke:(id:string)=>void;
 }) {
-  const [expanded,setExpanded]=useState("");
+  const [expanded,setExpanded]=useState(sessionAgent??"");
   const {filter,query,size} = params;
   const rows=agents.map(agent=>({agent,...nodeStatus(agent,release,summary?.at??Date.now())}));
   return <div className="space-y-4 text-sm tabular-nums">
@@ -54,7 +54,11 @@ export function AgentNodes({params,change,summary,agents,release,loading,refresh
             <span className={muted}>{formatRelativeTime(a.lastHeartbeatAt)}</span></td>
           <td className="break-all">{a.version||"—"}<span className={muted}>{version}</span></td>
           <td className="min-w-36"><span className={health.state==="需关注"?"text-amber-600 dark:text-amber-300":""}>{health.state}</span>
-            <span className={muted}>{health.reason}</span></td>
+            <span className={muted}>{health.reason}</span>
+            {a.status==="active" && a.mode==="unified" && expanded!==a.id && (!a.flowEnabled || !a.flowDNS || !a.flowProcess) &&
+              <button className="mt-1 text-xs text-cyan-700 hover:underline dark:text-cyan-300" onClick={()=>setExpanded(a.id)}>
+                {!a.flowEnabled?"配置网络会话":"配置会话关联"}
+              </button>}</td>
           <td>{health.stats?health.stats.sentEvents.toLocaleString()+" / "+health.stats.queued:"—"}</td>
           <td>{health.stats?health.stats.droppedCount+" / "+health.stats.failedBatches:"—"}</td>
           <td className="text-right">{a.status==="active" && <div className="inline-flex flex-wrap justify-end gap-1.5 whitespace-nowrap">
@@ -69,7 +73,7 @@ export function AgentNodes({params,change,summary,agents,release,loading,refresh
           </div>}</td>
         </tr>
           {expanded===a.id && a.mode==="unified" && a.status==="active" && <tr><td colSpan={7}>
-            <ModulePanel key={JSON.stringify(a.collectionPolicy)} agent={a} refresh={refresh} logs={()=>logs(a.id)}/>
+            <ModulePanel focusSession={sessionAgent===a.id} key={JSON.stringify(a.collectionPolicy)} agent={a} refresh={refresh} logs={()=>logs(a.id)}/>
           </td></tr>}
         </Fragment>)}
       </DataTable>
@@ -84,7 +88,9 @@ const moduleLabels = [
   ["host", "主机监控"], ["network", "HTTP 旁路采集"], ["discovery", "服务与日志发现"], ["logs", "访问日志采集"],
 ] as const;
 
-function ModulePanel({agent,refresh,logs}:{agent:AgentNodeDTO;refresh:()=>void;logs:()=>void}) {
+function ModulePanel({agent,refresh,logs,focusSession}:{focusSession:boolean;agent:AgentNodeDTO;refresh:()=>void;logs:()=>void}) {
+  const sessionPanel = useRef<HTMLDivElement>(null);
+  useEffect(()=>{if(focusSession) sessionPanel.current?.focus();},[focusSession]);
   const desired = desiredPolicy(agent.collectionPolicy);
   const [draft,setDraft] = useState(desired);
   const [busy,setBusy] = useState(false);
@@ -114,6 +120,19 @@ function ModulePanel({agent,refresh,logs}:{agent:AgentNodeDTO;refresh:()=>void;l
       refresh();
     } catch(e) { setError(e instanceof Error?e.message:"保存采集设置失败"); }
     finally { setBusy(false); }
+  }
+  const capable=typeof agent.statsJson?.flowActive==="boolean";
+  const watch=flowWatch.safeParse(agent.statsJson?.flowWatch).data;
+  const supportsLinks=["已是当前版本","高于安装包"].includes(versionState(agent.version,"0.5.1"));
+  const canEnable=capable && desired.network && agent.online && !busy;
+  async function toggleFlows(options?:{dns:boolean;process:boolean}){
+    setBusy(true);setError("");
+    try {
+      await apiFetch("/api/v1/agents/"+encodeURIComponent(agent.id)+"/sessions",{
+        method:"PATCH",body:JSON.stringify({enabled:options?true:!agent.flowEnabled,...options})});
+      refresh();
+    } catch(e){setError(e instanceof Error?e.message:"网络会话设置失败");}
+    finally {setBusy(false);}
   }
   return <section className="space-y-4 rounded-lg bg-slate-50 p-4 dark:bg-slate-950">
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -145,6 +164,37 @@ function ModulePanel({agent,refresh,logs}:{agent:AgentNodeDTO;refresh:()=>void;l
       </div>
     </div>
     {error && <p role="alert" className="text-rose-600 dark:text-rose-400">{error}</p>}
+    <div tabIndex={-1} ref={sessionPanel} className={panel+" flex flex-wrap items-center justify-between gap-3"}>
+      <div><strong>网络会话采集 · {!agent.online?"离线":!capable?"待升级":agent.flowEnabled!==agent.statsJson?.flowActive?"等待心跳同步":agent.flowEnabled?"已启用":"已关闭"}</strong>
+        {agent.flowEnabled && watch && <p className={muted}>{watch.last?"最近入库窗口结束于 "+new Date(watch.last).toLocaleString("zh-CN",{hour12:false}):"等待首个会话窗口"} · 每分钟汇总，超过 3 分钟未更新会提示</p>}
+        <p className={muted+" leading-5"}>复用旁路网卡，仅统计本机 TCP / UDP 通信双方、端口和收发量。保留 7 天，关闭旁路会撤销授权。</p>
+        <p className={muted}>{!agent.online?"请等待节点恢复在线后再开启。":!capable?"需要 Linux 统一 Agent 0.5.0 或以上版本，通过 HTTPS 连接。":!desired.network?"请先勾选「HTTP 旁路采集」并保存设置。":!supportsLinks?"域名和进程关联需要统一 Agent 0.5.1 或以上版本。":!agent.flowEnabled?"可从平台一次开启三项，也可只开启会话，稍后单独授权关联。":"停用会话将同时关闭两项关联，HTTP 和日志采集继续运行。"}</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {supportsLinks && (!agent.flowEnabled || (!agent.flowDNS && !agent.flowProcess)) &&
+          <ConfirmButton compact disabled={!canEnable} title={agent.flowEnabled?"授权两项会话关联？":"授权开启三项采集？"} target={agent.name}
+            description="本节点将统计旁路网卡可见的本机 TCP / UDP 通信双方 IP、端口、时间、协议和收发量，并关联可见的 DNS 域名和进程名称。仅使用现有权限，不采集报文正文或命令行。设置随心跳生效，开始新窗口。"
+            confirmLabel="确认开启" onConfirm={()=>toggleFlows({dns:true,process:true})}>
+            {agent.flowEnabled?"开启两项关联":"一键开启三项"}
+          </ConfirmButton>}
+        {agent.flowEnabled ? <button disabled={busy} className={button} onClick={()=>toggleFlows()}>停用会话</button>
+          : <ConfirmButton compact disabled={!canEnable} title="授权采集网络会话？" target={agent.name}
+            description="覆盖旁路网卡可见的本机通信，包括非 HTTP 连接。采集 IP、端口、时间、协议和双向字节数，不含报文内容。" confirmLabel="授权并开启"
+            onConfirm={()=>toggleFlows()}>开启会话</ConfirmButton>}
+      </div>
+      <div className="flex w-full flex-wrap items-center gap-3 border-t border-slate-200 pt-3 dark:border-slate-800">
+        {(["dns","process"] as const).map(k=>{
+          const current=!!(k==="dns"?agent.flowDNS:agent.flowProcess);
+          const label=k==="dns"?"DNS 域名":"进程名称";
+          return <ConfirmButton key={k} compact disabled={!agent.flowEnabled || !canEnable || !supportsLinks} title={(current?"停用":"授权")+label+"关联？"} target={agent.name}
+            description="只关联旁路可见的 DNS 解析结果或当前账号可见的进程名称，不提权。变更将开始新的会话窗口。"
+            confirmLabel={current?"停用":"授权开启"} onConfirm={()=>toggleFlows({dns:!!agent.flowDNS,process:!!agent.flowProcess,[k]:!current})}>
+              {label}关联 · {current?"已开启":"未开启"}
+            </ConfirmButton>;
+        })}
+        <span className={muted}>只在本机可见范围内匹配。短连接、加密 DNS、跨用户进程可能无法关联。</span>
+      </div>
+    </div>
     <ReportingPanel id={agent.id}/>
   </section>;
 }
@@ -193,11 +243,25 @@ function ReportingPanel({id}:{id:string}) {
       <h4 className="font-semibold">报文上报 <span className="ml-2 font-normal text-slate-500">{sync}</span></h4>
       {retry}
     </div>
+    <div className="flex flex-wrap items-center gap-3">
+      <strong>普通接口采样 · {view.samplePackets?(view.samplingReady?"已启用":"等待生效"):"已关闭"}</strong>
+      <button type="button" className={button} disabled={busy||(!view.samplingReady&&!view.samplePackets)} onClick={async()=>{
+        const next=!view.samplePackets;
+        if(!confirm(next?"只在现有报文授权内采样，允许管理员审计查看业务字段，是否开启？":"停止采样并暂停查看已有普通样本？"))return;
+        setBusy(true);setError("");
+        try{
+          await apiFetch(url,{method:"PATCH",body:JSON.stringify({samplePackets:next})});
+          setView(undefined);refresh();
+        }catch(e){setError(e instanceof Error?e.message:"更新采样失败");}
+        finally{setBusy(false);}
+      }}>{view.samplePackets?"关闭采样":"开启采样"}</button>
+      <p className={muted}>需要 0.5.5 及以上、HTTPS 和风险原文补传。沿用报文授权范围，单接口每 15 分钟最多 1 条，仅留最近 3 条、最长 24 小时。重新保存报文授权后需重新开启。</p>
+    </div>
     {legacy && <p className="text-amber-600 dark:text-amber-400">当前由节点文件和 Web 白名单控制。下方仅显示 Web 授权，首次保存会替换原范围。{!blocked&&<button className={button} onClick={()=>setEdits({...draft,passive:false,packets:false})}>准备停用原授权</button>}</p>}
     {blocked && <p className="text-amber-600 dark:text-amber-400">{blocked}</p>}
     <div className="grid gap-3 lg:grid-cols-2">
       {([["passive","过滤报文上报","将过滤后的 HTTP 请求和响应送入 CRS / ZAP 队列，包含未命中风险的流量。"],
-        ["packets","风险原文补传","仅凭待处置风险回执补传对应报文，过滤凭据、加密保存，Web 脱敏展示。"]] as const).map(([key,label,help])=>
+        ["packets","风险原文补传","仅凭待处置风险回执补传对应报文，过滤凭据、加密保存。默认脱敏，管理员可按需查看允许的业务字段。"]] as const).map(([key,label,help])=>
         <label key={key} className={panel+" flex items-start gap-3"}>
           <Checkbox checked={draft[key]} disabled={busy||!!blocked&&!draft[key]} onChange={e=>setEdits({...draft,[key]:e.target.checked})}/>
           <span className="space-y-2"><strong>{label}</strong><span className={muted}>{help}</span>

@@ -28,23 +28,26 @@ describe("console navigation", () => {
     const props = {activeTab:"agents", badges:{inbox:4, facts:120}} as const;
     const nav = navigation(props);
     expect(nav.match(/<button\b/g)).toHaveLength(6);
-    expect(nav).not.toMatch(/aria-expanded|我的通知|风险事实|Agent 管理/);
+    expect(nav.match(/aria-expanded="false"/g)).toHaveLength(5);
+    expect(nav).not.toMatch(/我的通知|风险事实|Agent 管理/);
     expect(nav.match(/aria-current="page"/g)).toHaveLength(1);
     for (const name of ["工作台","事件中心","业务系统","资产中心","安全分析","设置"]) expect(nav).toContain(name);
     const html=shell(props);
     expect(html).toContain("我的通知 4");
     expect(html).not.toContain("采集与规则");
-    expect(shell({activeTab:"collectors"})).toContain('aria-label="安全分析分栏"');
+    expect(shell({activeTab:"collectors"})).toContain("采集与规则");
     expect(html).not.toContain("攻击记录");
   });
 
-  it("keeps investigations separate from operational events",()=>{
+  it("shows only the active page title without a second navigation row",()=>{
     const security=shell({activeTab:"attack-events"});
-    expect(security).toContain("风险发现");
+    expect(security.match(/<nav\b/g)).toHaveLength(1);
+    expect(security).not.toContain("风险发现");
     expect(security).toContain("攻击记录");
-    expect(security).toContain("采集与规则");
+    expect(security).not.toContain("采集与规则");
     expect(security).not.toContain("告警明细");
-    expect(shell({activeTab:"incidents"})).toContain("告警明细");
+    expect(shell({activeTab:"incidents"})).toContain("业务事件");
+    expect(shell({activeTab:"alerts"})).toContain("告警明细");
     expect(shell({activeTab:"health"})).not.toContain("告警明细");
   });
 

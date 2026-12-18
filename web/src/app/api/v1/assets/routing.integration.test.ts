@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { expect,it } from "vitest";
+import { expect,it,vi } from "vitest";
 import prisma from "@/lib/prisma";
 import {createSessionToken,getAdminCredentials,SESSION_COOKIE_NAME} from "@/lib/auth";
 import { businessEndpoints } from "@/lib/business-traffic";
@@ -10,6 +10,7 @@ import { PUT } from "./[id]/routing/route";
 import { GET as inventory } from "./route";
 import { GET as businesses } from "../businesses/route";
 import { GET as behavior } from "../behavior/route";
+import { GET as workbench } from "../workbench/route";
 import { GET as overview } from "../overview/route";
 import { GET as facts } from "../facts/route";
 
@@ -26,9 +27,10 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("groups only configured API route
   const code="TEST_"+randomUUID();
   const rule=await prisma.riskRule.create({data:{code,category:"test",name:code,description:"",remediation:"",severity:"medium"}});
   const ids:string[]=[];
+  const clock=vi.spyOn(Date,"now").mockReturnValue(Date.now());
   try {
     await prisma.agentNode.createMany({data:agents.map(id=>({id,name:id,tokenHash:randomUUID(),tokenPrefix:"test",mode:"unified"}))});
-    const now=new Date();
+    const now=new Date(Date.now());
     for(const port of [80,81,0,9000]){
       const e=await prisma.apiEndpoint.create({data:{assetId:id,method:"GET",normalizedPath:"/orders",observedPort:port,
         authType:port===81?"bearer":"none",hitCount:3,
@@ -50,9 +52,24 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("groups only configured API route
     const sources=await businessEndpoints(prisma,Date.now());
     expect(sources.find(e=>e.id===ids[1])).toMatchObject({observed:[agents[1]],routed:agents});
     expect(sources.find(e=>e.id===ids[3])).toMatchObject({observed:[agents[0]],routed:null});
+    // The board includes other businesses in the same database. Compare the same minute before and after assignment.
+    const snapshot=async()=> (await businesses(request("businesses?health=1&view=list"))).json();
+    const before=await snapshot();
+    const prior=before.trend.at(-1);
     const system=await prisma.businessSystem.create({data:{name:host,unit:"",owner:"",environment:"测试",importance:"一般",rules:[{host,port:80}]}});
     try {
       const result=await(await businesses(request("businesses?health=1"))).json();
+      const board=await snapshot();
+      expect(board.trend).toHaveLength(60);
+      expect(board.agents.total).toBeGreaterThanOrEqual(2);
+      expect(board.trend.at(-1)).toMatchObject({
+        requests:prior.requests+1,success:prior.success+1,bytes:prior.bytes+20,
+        redirect:prior.redirect,clientErrors:prior.clientErrors,sensitive:prior.sensitive,
+      });
+      expect(board.traffic.requests).toBe(before.traffic.requests+1);
+      expect(board.trend.slice(-5).reduce((sum:number,p:{requests:number})=>sum+p.requests,0)).toBe(board.traffic.requests);
+      expect(board.systems.find((s:{id:string})=>s.id===system.id)?.current).toEqual(
+        result.systems.find((s:{id:string})=>s.id===system.id).current);
       const row=result.systems.find((s:{id:string})=>s.id===system.id);
       expect(row.collectors).toEqual(expect.arrayContaining([
         expect.objectContaining({key:"agent:"+agents[0],source:"近 24 小时流量"}),
@@ -73,6 +90,16 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("groups only configured API route
     expect(visits.endpoints[0].requests).toBe(3);
     expect(await(await behavior(request("behavior?endpointId="+ids[1]))).json()).toMatchObject({requests:3,bytes:60});
     expect((await overview(request("overview"))).status).toBe(200);
+    await prisma.attackObservation.createMany({data:["blocked","attempt","impact"].map((outcome,index)=>({
+      id:randomUUID(),assetId:id,ruleCode:code,method:"GET",normalizedPath:"/orders",observedPort:80,sourceKind:"test",
+      occurredAt:new Date(+now-index*3600000),httpStatus:200,outcome,reason:"test",coverage:"test",
+    }))});
+    const brief=await(await workbench(request("workbench"))).json();
+    expect(brief.attackHours).toHaveLength(24);
+    expect(brief.attackHours[23].blocked).toBeGreaterThan(0);
+    expect(brief.attackHours[22].attempts).toBeGreaterThan(0);
+    expect(brief.attackHours[21].impacts).toBeGreaterThan(0);
+    expect(brief.risks).toBeGreaterThanOrEqual(1);
     expect((await(await facts(request("facts?groupBy=interface&assetId="+id))).json()).total).toBe(2);
     const event=IngestEventSchema.parse({host,method:"GET",rawPath:"/orders",normalizedPath:"/orders",statusCode:200,
       occurredAt:now.toISOString(),responseBytes:20,sourceIp:"192.0.2.2",authType:"none"});
@@ -82,6 +109,7 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("groups only configured API route
     expect((await put(null,current.revision)).status).toBe(200);
     expect((await list("")).pagination.total).toBe(4);
   } finally {
+    clock.mockRestore();
     await prisma.auditLog.deleteMany({where:{targetId:id}});
     await prisma.asset.delete({where:{id}});
     await prisma.agentNode.deleteMany({where:{id:{in:agents}}});

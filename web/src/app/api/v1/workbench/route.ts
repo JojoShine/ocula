@@ -1,7 +1,7 @@
 import { apiTotals } from "@/lib/api-routing";
 import { requireAdminSession } from "@/lib/api-auth";
 import { unlinkedAlerts } from "@/lib/alert-scope";
-import { ELIGIBLE_FACT_WHERE } from "@/lib/fact-eligibility";
+import { ACTIONABLE_FACT_WHERE } from "@/lib/fact-eligibility";
 import prisma from "@/lib/prisma";
 
 type Task = {
@@ -23,7 +23,7 @@ export async function GET(req:Request) {
   const now=new Date();
   const range={gte:new Date(+now-86400000),lte:now};
   // Rank across all open cases before limiting. Ended signals cannot outrank live ones.
-  const [tasks,unlinked,newApis,attacks,confirmed]=await Promise.all([
+  const [tasks,unlinked,newApis,hours,facts]=await Promise.all([
     prisma.$queryRaw<Task[]>`
       SELECT i.id, i."businessName", i.importance, i.stage, i.assignee, i."openedAt", i."endedAt",
              s.title, s.severity, s.uncertain, count(*) OVER ()::int AS total
@@ -40,12 +40,24 @@ export async function GET(req:Request) {
         i."dueAt" ASC NULLS LAST, i."lastSeenAt" DESC, i.id LIMIT 5`,
     outsideIncidents(),
     apiTotals(prisma,range.gte).then(counts=>counts.total),
-    prisma.attackObservation.groupBy({by:["outcome"],where:{occurredAt:range,asset:{inventoryExcluded:false}},_count:true}),
-    prisma.riskFact.count({where:{...ELIGIBLE_FACT_WHERE,status:"confirmed"}}),
+    prisma.$queryRaw<{slot:number;attempts:number;blocked:number;impacts:number}[]>`
+      SELECT LEAST(23, floor(extract(epoch FROM (o."occurredAt" - ${range.gte}::timestamp))/3600)::int) AS slot,
+        count(*) FILTER (WHERE o.outcome='attempt')::int AS attempts,
+        count(*) FILTER (WHERE o.outcome='blocked')::int AS blocked,
+        count(*) FILTER (WHERE o.outcome='impact')::int AS impacts
+      FROM "AttackObservation" o JOIN "Asset" a ON a.id=o."assetId"
+      WHERE NOT a."inventoryExcluded" AND o."occurredAt" BETWEEN ${range.gte} AND ${now}
+      GROUP BY 1`,
+    prisma.riskFact.groupBy({by:["status","severity"],where:ACTIONABLE_FACT_WHERE,_count:true}),
   ]);
-  return Response.json({confirmed,tasks,total:tasks[0]?.total??0,unlinked,newApis,
-    attacks:attacks.reduce((n,row)=>n+row._count,0),
-    blocked:attacks.find(row=>row.outcome==="blocked")?._count??0,
-    impacts:attacks.find(row=>row.outcome==="impact")?._count??0,
+  const attackHours=Array.from({length:24},(_,slot)=>({at:+range.gte+slot*3600000,attempts:0,blocked:0,impacts:0}));
+  for(const {slot,...counts} of hours) Object.assign(attackHours[slot],counts);
+  const blocked=hours.reduce((n,h)=>n+h.blocked,0);
+  const impacts=hours.reduce((n,h)=>n+h.impacts,0);
+  const confirmed=facts.reduce((n,f)=>f.status==="confirmed"?n+f._count:n,0);
+  const risks=facts.reduce((n,f)=>n+f._count,0);
+  const urgent=facts.reduce((n,f)=>["critical","high"].includes(f.severity)?n+f._count:n,0);
+  return Response.json({confirmed,risks,urgent,tasks,total:tasks[0]?.total??0,unlinked,newApis,
+    attacks:hours.reduce((n,h)=>n+h.attempts,blocked+impacts),attackHours,blocked,impacts,
   },{headers:{"Cache-Control":"no-store"}});
 }

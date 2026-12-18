@@ -19,6 +19,7 @@ import (
 const unknownLogHost = "unknown.invalid"
 
 var (
+	combinedUA     = regexp.MustCompile(`^\s+"[^"]*"\s+"([^"]*)"`)
 	combinedAccess = regexp.MustCompile(`^.*?\[([^\]]+)\]\s+"([^"]+)"\s+([1-5][0-9]{2})(?:\s+([0-9]+|-)|$)`)
 	logVariable    = regexp.MustCompile(`\$\{([a-zA-Z_][a-zA-Z0-9_]*)\}|\$([a-zA-Z_][a-zA-Z0-9_]*)`)
 	domainLabel    = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -68,7 +69,7 @@ func newAccessParser(source protocol.LogCollection) (accessParser, error) {
 }
 
 func (p accessParser) parse(line string) (protocol.IngestEvent, string) {
-	var timeText, method, target, request, host, status, size, format string
+	var timeText, method, target, request, host, status, size, format, ua string
 	switch {
 	case strings.HasPrefix(line, "{"):
 		var fields map[string]json.RawMessage
@@ -100,6 +101,7 @@ func (p accessParser) parse(line string) (protocol.IngestEvent, string) {
 		host = get("host", "http_host", "host", "server_name")
 		status = get("status", "status", "status_code")
 		size = get("bytes", "body_bytes_sent", "bytes_sent", "response_bytes")
+		ua = get("userAgent", "http_user_agent", "user_agent")
 		format = "json"
 	case p.pattern != nil:
 		parts := p.pattern.FindStringSubmatch(line)
@@ -117,10 +119,14 @@ func (p accessParser) parse(line string) (protocol.IngestEvent, string) {
 		host = firstField(fields, "http_host", "host", "server_name")
 		status = fields["status"]
 		size = firstField(fields, "body_bytes_sent", "bytes_sent")
+		ua = fields["http_user_agent"]
 		format = "nginx"
 	default:
 		if parts := combinedAccess.FindStringSubmatch(line); parts != nil {
 			timeText, request, status, size = parts[1], parts[2], parts[3], parts[4]
+			if match := combinedUA.FindStringSubmatch(line[len(parts[0]):]); match != nil {
+				ua = match[1]
+			}
 			format = "combined"
 		} else if fields := strings.Fields(line); len(fields) == 6 && strings.HasPrefix(fields[4], "upstream=") && strings.HasPrefix(fields[5], "rt=") {
 			timeText, method, target, status = fields[0], fields[1], fields[2], fields[3]
@@ -163,7 +169,12 @@ func (p accessParser) parse(line string) (protocol.IngestEvent, string) {
 	code, _ := strconv.Atoi(status)
 	count, _ := strconv.ParseUint(size, 10, 31)
 
+	var quality *protocol.VisitQuality
+	if ua != "" {
+		quality = &protocol.VisitQuality{Family: protocol.ClientFamily(ua), Client: protocol.ClientType(ua)}
+	}
 	return protocol.IngestEvent{
+		Quality:    quality,
 		OccurredAt: occurredAt.UTC().Format(time.RFC3339Nano), Host: authority,
 		Method: method, RawPath: path, NormalizedPath: path, StatusCode: code, ResponseBytes: int(count),
 		AuthType: protocol.AuthTypeNone, Findings: []protocol.IngestFinding{},

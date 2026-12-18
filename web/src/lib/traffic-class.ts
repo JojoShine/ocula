@@ -1,0 +1,5 @@
+export const categories=["user","internal","partner","health","scheduled","automation","bot","scanner","unknown"] as const;
+export const trafficNames:Record<string,string>={user:"用户访问",internal:"内部调用",partner:"第三方调用",health:"健康检查",scheduled:"定时任务",automation:"自动化",bot:"机器人",scanner:"扫描特征",unknown:"无法识别"};
+export const clients:Record<string,string>={mini:"微信小程序",wechat:"微信内置浏览器",app:"原生 APP / WebView",browser:"浏览器",script:"脚本工具",scanner:"扫描工具",bot:"机器人",service:"服务客户端",scheduled:"调度器",probe:"探针",absent:"无客户端信息",unknown:"历史未记录",other:"其他客户端"};
+export const riskNames:Record<string,string>={surge:"外发量偏离基线",sequence:"读取后发送量升高",new:"首次观察到公网目标",port:"非常用端口",night:"非工作时段外联",large:"大量外发",period:"周期性短连接",long:"持续连接",cross:"跨接口读取",slow:"低频持续读取",offhours:"非工作时段读取",habit:"偏离历史习惯",linked:"敏感读取后外联",batch:"集中读取",paged:"分批读取",download:"重复下载"};
+export const isInternal=(ip:string)=>/^(?:10\.|127\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|169\.254\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|f[cd][a-f\d]{2}:|fe[89ab]\w:|::1$)/i.test(ip);

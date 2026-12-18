@@ -10,13 +10,14 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"ocula/agent/internal/detector"
 	"ocula/agent/internal/protocol"
 )
 
 const filtered = "[filtered]"
 
 var fieldName = regexp.MustCompile(`^[a-zA-Z_\p{Han}][a-zA-Z0-9_\p{Han}.\[\]-]{0,79}$`)
-var credentialName = regexp.MustCompile(`(?i)(pass(word|wd|code|phrase)?|pwd|token|session|cookie|auth|credential|secret|signature|ticket|key|csrf|xsrf|nonce|captcha|otp|pin|verify|verification|checkcode|code|sid|jwt|accessid|clientid|assertion|saml|login|cvv|cvc|salt|cert|sign|refresh|密[码钥]|口令|令牌|验证码)`)
+var credentialName = regexp.MustCompile(`(?i)(pass(word|wd|code|phrase)?|pwd|token|session|cookie|auth|credential|secret|signature|ticket|key|csrf|xsrf|nonce|captcha|otp|pin|verify|verification|checkcode|code|sid|jwt|accessid|clientid|openid|unionid|authorization|proof|passcode|assert|securityanswer|assertion|saml|login|cvv|cvc|salt|cert|sign|refresh|密[码钥]|口令|令牌|验证码)`)
 var credentialText = regexp.MustCompile(`(?i)(bearer\s|basic\s|digest\s|-----BEGIN|eyJ[A-Za-z0-9_-]*\.|[a-z0-9_+/=-]{32,}|(pwd|pass\w*|token|auth\w*|secret|cookie|session|key)["'\s]*[:=]|[a-z]+://[^/\s]+@)`)
 
 var fieldSeparators = strings.NewReplacer("_", "", "-", "", ".", "")
@@ -27,7 +28,39 @@ func protectedField(name string) bool {
 
 // Preserve ordinary JSON verbatim, including number precision. Never forward
 // opaque payloads, free-form text or partial/unparseable structured bodies.
+var passwordField = regexp.MustCompile(`(?i)^(?:(?:user|new|old|login|confirm)?pass(?:word|wd)?|pwd|密码|口令)$`)
+
+// Only a coarse result leaves the parser. A non-match does not certify strength.
+func assessPassword(result *string, name string, value any) {
+	if result == nil || *result == "common" || !passwordField.MatchString(fieldSeparators.Replace(name)) {
+		return
+	}
+	var text string
+	switch v := value.(type) {
+	case string:
+		text = v
+	case json.Number:
+		text = v.String()
+	}
+	switch {
+	case text == "" || unsafeValue(text) || text == filtered || strings.Trim(text, "*•") == "":
+		if *result == "" {
+			*result = "unknown"
+		}
+	case detector.IsWeakPassword(text):
+		*result = "common"
+	case utf8.RuneCountInString(text) < 8:
+		*result = "short"
+	case *result == "":
+		*result = "unflagged"
+	}
+}
+
 func packetFields(raw string, form bool) (string, bool) {
+	return checkedFields(raw, form, nil)
+}
+
+func checkedFields(raw string, form bool, assessment *string) (string, bool) {
 	if raw == "" {
 		return "", true
 	}
@@ -45,6 +78,7 @@ func packetFields(raw string, form bool) (string, bool) {
 				return "", false
 			}
 			for i, v := range vs {
+				assessPassword(assessment, k, v)
 				if protectedField(k) || unsafeValue(v) {
 					vs[i] = filtered
 					changed = true
@@ -86,6 +120,7 @@ func packetFields(raw string, form bool) (string, bool) {
 				if !fieldName.MatchString(k) || k == "__proto__" || k == "constructor" || k == "prototype" {
 					return false
 				}
+				assessPassword(assessment, k, v)
 				if protectedField(k) || unsafeValue(v) {
 					x[k] = filtered
 					changed = true
@@ -127,7 +162,7 @@ func unsafeValue(value any) bool {
 	return len(s) > 4096 || credentialText.MatchString(s) || strings.ContainsAny(s, "{}") || strings.Contains(s, "%")
 }
 
-func packetBody(raw string, headers http.Header) (string, bool) {
+func packetBody(raw string, headers http.Header, assessment *string) (string, bool) {
 	if raw == "" {
 		return "", true
 	}
@@ -136,17 +171,17 @@ func packetBody(raw string, headers http.Header) (string, bool) {
 		return "", false
 	}
 	if media == "application/x-www-form-urlencoded" {
-		return packetFields(raw, true)
+		return checkedFields(raw, true, assessment)
 	}
 	if media == "application/json" || strings.HasSuffix(media, "+json") {
-		return packetFields(raw, false)
+		return checkedFields(raw, false, assessment)
 	}
 	return "", false
 }
 
-func riskPacket(req *parsedHTTPReq, headers http.Header, body string, size int, truncated bool) *protocol.RiskPacket {
+func riskPacket(req *parsedHTTPReq, headers http.Header, body string, size int, truncated bool, check *string) *protocol.RiskPacket {
 	p := &protocol.RiskPacket{RequestHeaders: businessHeaders(req.headers), ResponseHeaders: businessHeaders(headers), Truncated: truncated || req.truncated}
-	q, qok := packetFields(req.rawQuery, true)
+	q, qok := checkedFields(req.rawQuery, true, check)
 	if len(q) <= 8192 {
 		p.QueryString = q
 	} else {
@@ -154,10 +189,10 @@ func riskPacket(req *parsedHTTPReq, headers http.Header, body string, size int, 
 	}
 	var aok, bok bool
 	if !req.truncated {
-		p.RequestBody, aok = packetBody(req.body, req.headers)
+		p.RequestBody, aok = packetBody(req.body, req.headers, check)
 	}
 	if !truncated {
-		p.ResponseBody, bok = packetBody(body, headers)
+		p.ResponseBody, bok = packetBody(body, headers, nil)
 	}
 	p.Truncated = p.Truncated || !qok || !aok || !bok || (req.hasBody && req.body == "") || (size > 0 && body == "")
 	// Bound the second delivery even when several rules share a single pair.

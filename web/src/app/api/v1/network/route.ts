@@ -71,14 +71,14 @@ export async function GET(req: Request) {
   if (!agentId) return NextResponse.json({ configured: false });
   if (!nodes.some(n=>n.id===agentId)) return jsonError("采集节点不可用",409);
   const agent=await prisma.agentNode.findUnique({where:{id:agentId,status:"active"},
-    select:{name:true,mode:true,lastHeartbeatAt:true,statsJson:true}});
+    select:{name:true,mode:true,lastHeartbeatAt:true,statsJson:true,flowEpoch:true,flowDNS:true,flowProcess:true}});
   if (!agent) return jsonError("采集节点不可用",409);
   const host=hostSnapshot({host:(agent.statsJson as Record<string,unknown>|null)?.host});
   const end = Date.now();
   const start = end - hours*3600000;
   const count = hours === 1 ? 60 : hours === 24 ? 96 : 84;
   const step = (end-start)/count;
-  const [net, traffic, top] = await Promise.all([
+  const [net, traffic, top, flows] = await Promise.all([
     agent.mode==="unified" ? agentNetwork(agentId,start,end,count).then(n=>({...n,device:host?.interface||null}))
       : localNetwork(start,end,count),
     prisma.$queryRaw<Traffic[]>`
@@ -86,16 +86,22 @@ export async function GET(req: Request) {
         count(*)::int AS requests, sum(bytes)::float8 AS bytes, count("httpStatus")::int AS known,
         count(*) FILTER (WHERE "httpStatus" BETWEEN 400 AND 499)::int AS client,
         count(*) FILTER (WHERE "httpStatus" BETWEEN 500 AND 599)::int AS server
-      FROM "ApiVisit" WHERE "agentId"=${agentId} AND "occurredAt" >= ${new Date(start)} AND "occurredAt" < ${new Date(end)}
+      FROM "ApiVisit" v JOIN "ApiEndpoint" e ON e.id=v."endpointId"
+      JOIN "Asset" a ON a.id=e."assetId" WHERE e."resourceKind"='api' AND NOT a."inventoryExcluded" AND v."agentId"=${agentId} AND "occurredAt" >= ${new Date(start)} AND "occurredAt" < ${new Date(end)}
       GROUP BY 1`,
     prisma.$queryRaw<{host:string;requests:number;bytes:number}[]>`
       SELECT a.host, count(*)::int AS requests, sum(v.bytes)::float8 AS bytes
       FROM "ApiVisit" v JOIN "ApiEndpoint" e ON e.id=v."endpointId" JOIN "Asset" a ON a.id=e."assetId"
       WHERE v."agentId"=${agentId} AND v."occurredAt" >= ${new Date(start)} AND v."occurredAt" < ${new Date(end)}
-      AND NOT a."inventoryExcluded" GROUP BY a.host ORDER BY bytes DESC, a.host LIMIT 5`,
+      AND NOT a."inventoryExcluded" AND e."resourceKind"='api' GROUP BY a.host ORDER BY bytes DESC, a.host LIMIT 5`,
+    prisma.flowWindow.aggregate({where:{agentId,at:{gt:new Date(start),lte:new Date(end)}},
+      _count:true,_sum:{tx:true,rx:true,skipped:true,omitted:true},_max:{at:true}}),
   ]);
   const byTime = new Map(traffic.map(t=>[t.bucket,t]));
   const points = net.points.map((p,i)=>({ ...p, ...(byTime.get(i) ?? {requests:0,bytes:0,known:0,client:0,server:0}) }));
   return NextResponse.json({ configured:true, name:agent.name, heartbeat:agent.lastHeartbeatAt, end, step,
-    agentId,nodes,...net, points, top }, { headers: { "Cache-Control":"private, no-store" } });
+    agentId,nodes,...net, points, top,
+    ...(agent.mode==="unified" && {flows:{enabled:!!agent.flowEpoch,flowDNS:agent.flowDNS,flowProcess:agent.flowProcess,windows:flows._count,
+      tx:flows._count?Number(flows._sum.tx):null,rx:flows._count?Number(flows._sum.rx):null,
+      skipped:Number(flows._sum.skipped),omitted:flows._sum.omitted??0,last:flows._max.at}}) }, { headers: { "Cache-Control":"private, no-store" } });
 }

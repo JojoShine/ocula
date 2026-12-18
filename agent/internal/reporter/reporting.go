@@ -49,6 +49,7 @@ func (r *Reporter) authorizedEvents(events []protocol.IngestEvent) []protocol.In
 		}
 		e.PassiveHTTP, e.Packet, e.Business = nil, nil, nil
 		e.HasBusiness, e.HasPacket = false, false
+		e.SampleReady, e.PasswordCheck = false, ""
 		copyEvents[i] = e
 	}
 	if copyEvents != nil {

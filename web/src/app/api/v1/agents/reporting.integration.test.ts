@@ -49,6 +49,10 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("authorizes each stream independe
     expect((await pulse()).reporting.passive).toBe(true);
     const packets={...await read(),passive:false,packets:true};
     expect((await PATCH(post(packets),ctx)).status).toBe(200);
+    expect((await PATCH(post({samplePackets:true}),ctx)).status).toBe(409);
+    await prisma.agentNode.update({where:{id:agent.id},data:{version:"0.5.5"}});
+    expect((await PATCH(post({samplePackets:true}),ctx)).status).toBe(200);
+    expect((await PATCH(post({samplePackets:false}),ctx)).status).toBe(200);
     expect((await pulse()).reporting).toMatchObject({passive:false,packets:true});
     await prisma.businessSystem.update({where:{id:system.id},data:{rules:[{host,path:"/other"}]}});
     expect((await pulse()).reporting).toMatchObject({passive:false,packets:false,scopes:[]});

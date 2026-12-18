@@ -22,7 +22,7 @@ export interface BuiltinRiskRuleSeed {
 }
 
 export const BUILTIN_RISK_RULES: BuiltinRiskRuleSeed[] = [
-  ...BEHAVIOR_RULES.map(rule => ({ ...rule, mode:rule.code==="BEHAVIOR_PAGED"?"observe" as const:"enforce" as const, cveId: null, enabled: true, isBuiltin: true, ruleConfigJson: {} })),
+  ...BEHAVIOR_RULES.map(rule => ({ ...rule, mode:["BEHAVIOR_PAGED","BEHAVIOR_DOWNLOAD"].includes(rule.code)?"observe" as const:"enforce" as const, cveId: null, enabled: true, isBuiltin: true, ruleConfigJson: {} })),
   {
     code: "UNAUTH_SENSITIVE_PLAINTEXT",
     name: "敏感字段返回，鉴权待核实",

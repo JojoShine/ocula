@@ -1,3 +1,4 @@
+import { attachSample } from "./endpoint-samples";
 import type { PrismaClient } from "@prisma/client";
 import { packetAgent,packetScope,riskPacket } from "./risk-packet";
 import type { BusinessRule } from "./business";
@@ -43,6 +44,10 @@ export async function attachBusinessEvidence(db:PrismaClient,agentId:string,item
     const packet="packet" in item?item.packet:undefined;
     const snapshot="snapshot" in item?item.snapshot:undefined;
     if(managed ? !packet || !managed.length : packet&&!packetAgent(agentId))continue;
+    if(id.startsWith("sample_")){
+      if(packet&&await attachSample(db,agentId,id,packet,managed))stored++;
+      continue;
+    }
     const ok=await db.$transaction(async tx=>{
       const evidence=await tx.factEvidence.findFirst({
         where:{id,agentId,...RISK_EVIDENCE_WHERE,fact:PENDING_FACT_WHERE,vault:null},

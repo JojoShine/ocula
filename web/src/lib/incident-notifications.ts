@@ -1,7 +1,7 @@
 import { addressesFor, mailConfig } from "./incident-mail";
 import type { Incident, Prisma } from "@prisma/client";
 import { getAdminCredentials } from "./auth";
-import { actions, webhookBody } from "./incident-workflow";
+import { actions, incidentLink, webhookBody } from "./incident-workflow";
 import prisma from "./prisma";
 
 export function team(tx:Prisma.TransactionClient,businessId:string) {
@@ -44,7 +44,9 @@ export async function flushNotifications() {
     const lease=await prisma.incidentActivity.updateMany({where:{id:row.id,nextTry:{lte:now},attempts:row.attempts},
       data:{nextTry:new Date(+now+60000),attempts:{increment:1}}});
     if (!lease.count) return;
-    const message=["Ocula",row.incident.businessName,actions[row.action],row.incidentId].join(" · ");
+    const summary=["Ocula",row.incident.businessName,actions[row.action],row.incidentId].join(" · ");
+    const link=incidentLink(process.env.OCULA_CONSOLE_URL,row.incidentId);
+    const message=link ? summary+"\n查看事件 "+link : summary;
     // URLs contain robot tokens. Persist delivery state without logging transport errors or response bodies.
     const sent=await deliver(process.env.OCULA_INCIDENT_CHANNEL??"wecom",message).catch(()=>false);
     const retry=!sent && row.attempts<4;

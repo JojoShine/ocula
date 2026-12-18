@@ -1,6 +1,8 @@
+import { visibleFields } from "@/lib/field-review";
 import { isIP } from "node:net";
 import { NextResponse } from "next/server";
 import { routeMap } from "@/lib/api-routing";
+import { packetCoverage } from "@/lib/packet-coverage";
 import { logicalPage } from "@/lib/api-inventory";
 import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
@@ -66,7 +68,7 @@ export async function GET(req: Request) {
     return NextResponse.json({ assets });
   }
   const details = {
-    sensitiveFields: {
+    sensitiveFields: { where:visibleFields,
       orderBy: [{ level: "desc" as const }, { hitCount: "desc" as const }],
       select: {
         id: true,
@@ -94,13 +96,20 @@ export async function GET(req: Request) {
     if (!assetId || assetId.length > 128 || !Object.hasOwn(resourceLabels, resourceKind)) {
       return jsonError("无效的资产或资源类别");
     }
-    if (resourceKind==="api" && searchParams.get("physical")!=="1") {
-      const map=await routeMap(prisma,assetId);
-      if (map) return NextResponse.json(await logicalPage(assetId,map,searchParams,page,pageSize));
+    const packetFilter=searchParams.get("packet");
+    if(packetFilter&&!["ready","logs","waiting","off","related"].includes(packetFilter))return jsonError("无效的报文筛选");
+    const api=resourceKind==="api";
+    const map=api&&searchParams.get("physical")!=="1"?await routeMap(prisma,assetId):null;
+    const coverage=api?await packetCoverage(assetId,!map,packetFilter):null;
+    if(map&&coverage){
+      const result=await logicalPage(assetId,map,searchParams,page,pageSize,coverage.ids);
+      return NextResponse.json({...result,coverage:coverage.counts,
+        rows:result.rows.map(row=>({...row,packet:coverage.states.get(row.id)}))});
     }
     const filter = {
+      ...(coverage?.ids&&{id:{in:coverage.ids}}),
       assetId, resourceKind, asset: { inventoryExcluded: false },
-      ...(resourceKind === "api" && searchParams.get("sensitive") === "1" ? { sensitiveFields: { some: {} } } : {}),
+      ...(resourceKind === "api" && searchParams.get("sensitive") === "1" ? { sensitiveFields: { some: visibleFields } } : {}),
       ...(resourceKind === "api" && searchParams.get("shadow") === "1" ? { isShadow: true } : {}),
     };
     const total = await prisma.apiEndpoint.count({ where: filter });
@@ -113,8 +122,8 @@ export async function GET(req: Request) {
         isShadow: true, hitCount: true, lastSeenAt: true, ...details,
       },
     }) : [];
-    return NextResponse.json({ pagination, rows: rows.map(({_count, ...row}) => ({
-      ...row, activeRiskFactsCount: _count.riskFacts,
+    return NextResponse.json({ pagination, coverage:coverage?.counts, rows: rows.map(({_count, ...row}) => ({
+      ...row, packet:coverage?.states.get(row.id), activeRiskFactsCount: _count.riskFacts,
     })) });
   }
 

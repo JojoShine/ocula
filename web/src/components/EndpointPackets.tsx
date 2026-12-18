@@ -1,0 +1,152 @@
+"use client";
+
+import {useEffect,useRef,useState} from "react";
+import {X} from "lucide-react";
+import {apiFetch,AUTH_TYPE_LABEL,formatDateTime,type RawHttpPacketDTO} from "@/lib/ui-types";
+import {RequestPacketView} from "./RequestPacketView";
+import {Pagination} from "./ui/Pagination";
+
+const tabs={packets:"留存报文",samples:"普通采样",evidence:"风险证据",visits:"访问记录"};
+const labels={packet:"脱敏报文",fields:"业务字段",expired:"快照已过期",summary:"仅有摘要"};
+type View=keyof typeof tabs;
+type Row={passwordCheck?:string|null;id:string;occurredAt:string;httpStatus:number|null;endpoint:{observedPort:number}}&(
+  {observedBy:string[];link?:{id:string;expiresAt:string|null;rule:string;authType:string;agent:{name:string}|null};bytes:number;sensitive:number;incomplete:boolean}|
+  {state:keyof typeof labels;authType:string;rule:string;agent:{name:string}|null;expiresAt?:string;
+   request:{headerKeys?:string[];queryKeys?:string[];bodyPreview?:{shape?:string}}});
+type Results={view:View;filtered?:number;linked?:boolean;page:number;counts:Record<View,number>;rows:Row[]};
+type Packet={packet:RawHttpPacketDTO;expiresAt:string|null};
+type Props={endpoint:{host?:string;reason?:string;id:string;method:string;normalizedPath:string};close:()=>void};
+const control="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium disabled:opacity-50 dark:border-slate-700 aria-pressed:border-cyan-500 aria-pressed:text-cyan-600 dark:aria-pressed:text-cyan-400";
+const muted="text-slate-500 dark:text-slate-400";
+
+function PasswordCheck({status}:{status?:string|null}){
+  const labels:Record<string,string>={common:"命中常见弱口令词典",short:"过短（少于 8 个字符）",
+    unknown:"字段为空、已遮蔽或格式无法判断",unflagged:"未命中词典和长度规则，强度仍需核实"};
+  if(!status||!Object.hasOwn(labels,status))return null;
+  return <p className="rounded-lg bg-amber-500/10 p-3 text-amber-700 dark:text-amber-400">
+    密码检查 · {labels[status]}。采集点看到了 HTTP 请求，无法据此推断外部 HTTPS、密码存储方式或注册是否成功。仅保留判断结果。
+  </p>;
+}
+
+function PacketDetail({row,url,endpoint}:{row:Row;url:string;endpoint:Props["endpoint"]}){
+  if("observedBy" in row && row.link){
+    row={...row.link,expiresAt:row.link.expiresAt??undefined,state:"packet",request:{},endpoint:row.endpoint,
+      passwordCheck:row.passwordCheck,occurredAt:row.occurredAt,httpStatus:row.httpStatus};
+  }
+  if("observedBy" in row)return <div className="space-y-2">
+    <p>{endpoint.method} {endpoint.normalizedPath} · HTTP {row.httpStatus??"—"} · 响应 {row.bytes.toLocaleString()} B</p>
+    <PasswordCheck status={row.passwordCheck}/>
+    <p>高敏字段命中 {row.sensitive} 次 · {row.incomplete?"采集不完整":"访问摘要"}</p>
+    <p className={muted}>{row.observedBy.includes("network")?"本次访问没有可关联的有效报文，可能未采样、未配对或已过期。":"本次仅有访问摘要，日志没有提供请求和响应正文。"}</p>
+  </div>;
+  return <Snapshot key={row.id} row={row} url={url} endpoint={endpoint}/>;
+}
+
+function Snapshot({row,url,endpoint}:{row:Extract<Row,{state:string}>;url:string;endpoint:Props["endpoint"]}){
+  const [plain,setPlain]=useState<Packet>(),[preview,remember]=useState<Packet>(),[busy,wait]=useState(false),[error,fail]=useState("");
+  const [mode,changeMode]=useState<"masked"|"business"|"personal">("masked");
+  const business=mode!=="masked";
+  const shown=business?plain:preview;
+  const paired=row.state==="packet";
+  useEffect(()=>{
+    if(!business&&(!paired||preview))return;
+    const c=new AbortController();
+    wait(true);fail("");
+    apiFetch<Packet>(url,{method:"POST",cache:"no-store",signal:c.signal,
+      body:JSON.stringify({evidenceId:row.id,mode})})
+      .then(p=>{if(!c.signal.aborted){wait(false);if(business)setPlain(p);else remember(p);}})
+      .catch(e=>{if(!c.signal.aborted)fail(e instanceof Error?e.message:"报文读取失败");})
+      .finally(()=>{if(!c.signal.aborted)wait(false);});
+    return ()=>c.abort();
+  },[url,row.id,paired,business,mode,preview]);
+  useEffect(()=>{
+    if(!business)return;
+    const hide=()=>{
+      setPlain(undefined);changeMode("masked");fail("");wait(false);
+    };
+    const hidden=()=>{if(document.hidden&&business)hide();};
+    const left=shown?.expiresAt?Date.parse(shown.expiresAt)-Date.now():Infinity;
+    const ms=Math.min(left,60000);
+    const timer=window.setTimeout(hide,Math.max(0,ms));
+    document.addEventListener("visibilitychange",hidden);
+    return ()=>{window.clearTimeout(timer);document.removeEventListener("visibilitychange",hidden);};
+  },[business,shown]);
+  const credential=/password|passwd|pwd|token|cookie|authorization|secret|session|api[-_]?key|openid|jwt/i;
+  const locations=[["请求头",row.request.headerKeys?.join(" ")],["查询参数",row.request.queryKeys?.join(" ")||preview?.packet.queryString],
+    ["请求体",row.request.bodyPreview?.shape||preview?.packet.requestBody]].filter(([,value])=>value&&credential.test(value)).map(([label])=>label);
+  const available=paired||row.state==="fields";
+  return <div className="space-y-3">
+    <p className="break-all">{row.rule} · {row.agent?.name??"历史节点"} · {AUTH_TYPE_LABEL[row.authType]??row.authType}</p>
+    <PasswordCheck status={row.passwordCheck}/>
+    {!!locations.length&&<p className={muted}>凭据相关字段名出现在{locations.join("、")}。仅凭字段名无法判断密码强度或是否加密。</p>}
+    {available?<div className="flex flex-wrap items-center gap-3">
+      <button className={control} aria-pressed={business} disabled={busy&&!business} onClick={()=>{
+        setPlain(undefined);fail("");wait(false);changeMode(business?"masked":"business");
+      }}>{business?"隐藏明文":"查看业务明文"}</button>
+      {paired&&!busy&&mode!=="personal"&&<button className={control} onClick={()=>{
+        if(!confirm("本次查看可能包含手机号、身份证号和订单编号。仅用于授权排查，操作将留下审计记录。"))return;
+        setPlain(undefined);fail("");changeMode("personal");
+      }}>查看敏感业务字段</button>}
+      <span className={muted}>仅显示允许的业务字段 · 查看留审计 · 60 秒后隐藏{row.expiresAt&&" · 保留至 "+formatDateTime(row.expiresAt)}</span>
+    </div>:<p className={muted}>{row.state==="expired"?"报文已过保留期。":"未留存可用快照。"}以下为已记录的脱敏结构。</p>}
+    {busy&&<p>正在读取报文…</p>}
+    {error&&<p role="alert" className="text-rose-500">{error}</p>}
+    <RequestPacketView method={endpoint.method} path={endpoint.normalizedPath} httpStatus={row.httpStatus??undefined}
+      request={row.request} rawPacket={paired?shown?.packet:null} maskedPacket={paired&&!business}
+      filteredPacket={paired&&business} businessPacket={!paired?shown?.packet:null}/>
+  </div>;
+}
+
+export function EndpointPackets({endpoint,close}:Props){
+  const dialog=useRef<HTMLDialogElement>(null);
+  const url="/api/v1/endpoints/"+encodeURIComponent(endpoint.id)+"/packets";
+  const [query,change]=useState(""),[data,set]=useState<Results>(),[selected,pick]=useState(""),[error,fail]=useState("");
+  useEffect(()=>{
+    const el=dialog.current!;
+    el.showModal();
+    return ()=>el.close();
+  },[]);
+  useEffect(()=>{
+    const c=new AbortController();
+    set(undefined);pick("");fail("");
+    apiFetch<Results>(url+query,{signal:c.signal,cache:"no-store"}).then(r=>{if(!c.signal.aborted)set(r);})
+      .catch(e=>{if(!c.signal.aborted)fail(e instanceof Error?e.message:"查询失败");});
+    return ()=>c.abort();
+  },[query,url]);
+  const load=(view:View,page=1,linked=false)=>{
+    pick("");
+    change("?view="+view+"&page="+page+(linked?"&linked=1":""));
+    dialog.current?.scrollTo(0,0);
+  };
+  return <dialog ref={dialog} aria-label="接口报文" onCancel={close}
+    className="m-auto max-h-[90dvh] w-full max-w-4xl overflow-auto rounded-xl border border-slate-200 bg-white p-0 text-sm text-slate-900 backdrop:bg-black/50 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100">
+    <div className="sticky top-0 z-10 space-y-3 border-b border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950">
+      <div className="flex items-center justify-between gap-3">
+        <strong className="break-all">接口报文 · {endpoint.host&&endpoint.host+" · "}{endpoint.method} {endpoint.normalizedPath}</strong>
+        <button aria-label="关闭报文" className={control} onClick={close}><X size={16}/></button>
+      </div>
+      {data&&<div className="flex flex-wrap gap-2">{(Object.keys(tabs) as View[]).map(v=>
+        <button key={v} className={control} aria-pressed={data.view===v} onClick={()=>load(v)}>{tabs[v]} {data.counts[v]}</button>)}</div>}
+    </div>
+    <div className="space-y-3 p-4 text-xs leading-relaxed">
+      {error?<p role="alert" className="text-rose-500">{error}</p>:!data?<p>正在读取记录…</p>:<>
+        <p className={muted}>{endpoint.reason&&data.counts.samples+data.counts.packets===0?endpoint.reason+" ":""}访问记录中标有「有报文」的行可直接展开。每个观测接口最多保留 3 条普通采样，凭据始终过滤。</p>
+        {data.view==="visits"&&<button type="button" className={control} aria-pressed={data.linked}
+          onClick={()=>load("visits",1,!data.linked)}>只看有报文的访问{data.linked?` · ${data.filtered} 条`:""}</button>}
+        {!data.rows.length&&<p>{data.view==="samples"?"需要在 Agent 报文上报中开启普通接口采样，并等待范围内出现可配对的新请求。":data.view==="packets"?"没有有效快照。请检查 Agent 的风险原文补传授权、命中情况和保留期限。":"暂无对应记录。历史命中次数不代表当前留存量。"}</p>}
+        {data.rows.map(row=><div key={row.id} className="rounded-xl border border-slate-200 dark:border-slate-800">
+          <button className="flex w-full flex-wrap items-center gap-3 p-4 text-left hover:text-cyan-600" aria-expanded={selected===row.id}
+            onClick={()=>pick(selected===row.id?"":row.id)}>
+            <span className="font-mono">{formatDateTime(row.occurredAt)}</span>
+            <span>HTTP {row.httpStatus??"—"}</span><span className={muted}>端口 {row.endpoint.observedPort||"未上报"}</span>
+            {(row.passwordCheck==="common"||row.passwordCheck==="short")&&<span className="text-amber-600 dark:text-amber-400">
+              {row.passwordCheck==="common"?"弱口令命中":"疑似过短"}</span>}
+            <span className="ml-auto text-cyan-700 dark:text-cyan-400">{"state" in row?labels[row.state]:row.link?"有报文 · "+row.link.rule:row.observedBy.includes("network")?"旁路访问摘要":row.observedBy.length?"日志摘要":"访问摘要"} · {selected===row.id?"收起":"展开"}</span>
+          </button>
+          {selected===row.id&&<div className="border-t border-slate-200 p-4 dark:border-slate-800"><PacketDetail row={row} url={url} endpoint={endpoint}/></div>}
+        </div>)}
+        <Pagination compact page={data.page} total={data.filtered??data.counts[data.view]} pageSize={8} onPageChange={page=>load(data.view,page,data.linked)}/>
+      </>}
+    </div>
+  </dialog>;
+}

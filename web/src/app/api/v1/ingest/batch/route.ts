@@ -121,7 +121,7 @@ export async function POST(req: Request) {
   const rules=managed ? (managed.packets?managed.scopes:[]) : unified && vaultReady && events.some(e=>e.hasPacket) && packetAgent(auth.agent.id)
     ? (await prisma.businessSystem.findMany({select:{rules:true}})).flatMap(s=>s.rules as BusinessRule[]) : [];
   const summary = await ingestEvents(parsed.data.events, {
-    ...(unified && vaultReady && (!managed||managed.packets) && {businessRequests:business}),
+    ...(unified && vaultReady && (!managed||managed.packets) && {businessRequests:business,samplePackets:auth.agent.samplePackets}),
     ...(rules.length>0 && {packetScope:(host:string,path:string,port:number)=>packetScope(rules,host,path,port)}),
     agentId: auth.agent.id,
     ...(unified ? { unifiedSource:"network", captureScope:scope, sniffTraffic:true } : {}),

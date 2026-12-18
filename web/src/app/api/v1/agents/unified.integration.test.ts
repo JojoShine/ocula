@@ -3,9 +3,13 @@ import { expect, it } from "vitest";
 import { createSessionToken, getAdminCredentials, SESSION_COOKIE_NAME } from "@/lib/auth";
 import { desiredPolicy } from "@/lib/agent-policy";
 import prisma from "@/lib/prisma";
-import { POST as create } from "./route";
+import {packetCoverage} from "@/lib/packet-coverage";
+import { GET as agents, POST as create } from "./route";
 import { PATCH as configure } from "./[id]/route";
 import { POST as probe, PATCH as confirm } from "./log-sources/route";
+import { PATCH as sessions } from "./[id]/sessions/route";
+import { GET as windows } from "../network/sessions/route";
+import { GET as reads } from "../behavior/reads/route";
 import { POST as heartbeat } from "./heartbeat/route";
 import { POST as ingest } from "../ingest/batch/route";
 import { GET as network } from "../network/route";
@@ -73,6 +77,7 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("merges observations in either or
   expect(endpoints.find(e=>e.normalizedPath===other)?.hitCount).toBe(1);
   const report=await network(new Request(base+"network?agentId="+agentId,{headers:{cookie}}));
   const data=await report.json();
+  expect(data.flows).toMatchObject({enabled:false,flowDNS:false,flowProcess:false,windows:0});
   expect(data.top[0]).toMatchObject({host,requests:3,bytes:963});
   expect(data.latest).toMatchObject({rxBps:960,txBps:1120});
   const concurrent=await Promise.all([
@@ -132,11 +137,82 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("merges observations in either or
   await batch([general(ambiguous)],"5");
   expect(await prisma.apiVisit.count({where:{agentId,endpoint:{normalizedPath:ambiguous}}})).toBe(3);
 
+  const domain=await prisma.asset.findUniqueOrThrow({where:{host}});
+  const fallbackAsset=await prisma.asset.findUniqueOrThrow({where:{host:ip}});
+  expect((await packetCoverage(fallbackAsset.id,false,"related")).ids).toEqual([]);
+  await prisma.$executeRaw`INSERT INTO "ApiRouteMap" ("assetId",entries,nodes,"includeUnknown",revision)
+    VALUES (${domain.id},ARRAY['https:443'],${JSON.stringify([{agentId,port:81}])}::jsonb,true,'test')`;
+  const related=await packetCoverage(fallbackAsset.id,false,"related");
+  expect(related.ids).toHaveLength(1);
+  expect(related.states.get(related.ids![0])).toMatchObject({status:"logs",related:{host}});
+  expect(related.counts.ready).toBe(0);
   await prisma.agentNode.update({where:{id:agentId},data:{
     statsJson:{modules:{ports:"81,82",iface:"eth0",networkState:"running",captured:0,applied:{...policy,network:true}}},
   }});
+  expect((await packetCoverage(fallbackAsset.id,false,"related")).ids).toEqual([]);
+  await prisma.$executeRaw`DELETE FROM "ApiRouteMap" WHERE "assetId"=${domain.id}`;
   const multi="/api/multi";
   await batch([wire(multi)]);
   await batch([log(multi)],"6");
   expect(await prisma.apiVisit.count({where:{agentId,endpoint:{normalizedPath:multi}}})).toBe(2);
+
+  const control=(enabled:boolean)=>sessions(new Request(req("agents/"+agentId+"/sessions",{enabled}),{method:"PATCH"}),{params:Promise.resolve({id:agentId})});
+  const enableAll=()=>sessions(new Request(req("agents/"+agentId+"/sessions",{enabled:true,dns:true,process:true}),{method:"PATCH"}),{params:Promise.resolve({id:agentId})});
+  const beat=async (flows?:object)=> (await heartbeat(req("agents/heartbeat",{
+    mode,version:"0.5.0",stats:{flowActive:!!flows},flows},token))).json();
+  expect((await control(true)).status).toBe(409);
+  expect((await beat()).flowEpoch).toBeUndefined();
+  expect((await enableAll()).status).toBe(409);
+  expect((await control(true)).status).toBe(200);
+  const flowSummary=async()=> (await (await network(new Request(base+"network?agentId="+agentId,{headers:{cookie}}))).json()).flows;
+  expect(await flowSummary()).toMatchObject({enabled:true,flowDNS:false,flowProcess:false,windows:0});
+  const epoch=(await beat()).flowEpoch;
+  expect(epoch).toBeTruthy();
+  const end=Date.now()-100;
+  const flow={epoch,id:"f".repeat(32),start:end-60000,end,tx:100,rx:50,skipped:0,omitted:0,
+    rows:[{local:"10.0.0.1",remote:"192.0.2.6",localPort:80,remotePort:4999,tx:100,rx:50,protocol:"TCP"}]};
+  expect((await beat(flow)).flowAck).toBe(flow.id);
+  expect((await beat(flow)).flowAck).toBe(flow.id);
+  const summary=await (await network(new Request(base+"network?agentId="+agentId,{headers:{cookie}}))).json();
+  expect(summary.flows).toMatchObject({tx:100,windows:1});
+  const url=base+"network/sessions?agentId="+agentId+"&hours=1&index=0&end="+Date.now();
+  expect((await windows(new Request(url))).status).toBe(401);
+  expect((await (await windows(new Request(url,{headers:{cookie}}))).json()).window.rows).toEqual(flow.rows);
+  const annotated=await (await windows(new Request(url+"&annotate=1",{headers:{cookie}}))).json();
+  expect(annotated.window.rows[0]).toMatchObject({...flow.rows[0],session:flow.id+":0",internal:false});
+  const stale={...flow,id:"a".repeat(32),start:end-750000,end:end-690000};
+  const rejected=await beat(stale);
+  expect(rejected.flowAck).toBeUndefined();
+  expect(rejected.flowReject).toBe(stale.id);
+  expect((await beat(stale)).flowReject).toBe(stale.id);
+  expect(await prisma.auditLog.count({where:{action:"agent.sessions.reject",targetId:agentId}})).toBe(1);
+  const watch=async()=> (await prisma.agentNode.findUniqueOrThrow({where:{id:agentId}})).statsJson;
+  expect(await watch()).toMatchObject({flowWatch:{error:"expired",last:end}});
+  const wrong=await beat({...flow,epoch:randomUUID()});
+  expect(wrong.flowReject).toBeUndefined();
+  expect(wrong.flowAck).toBeUndefined();
+  const mixed={...flow,id:"b".repeat(32),end:end+50,rows:[{...flow.rows[0],direction:"out",first:end-500,since:end-100,last:end}]};
+  expect((await beat(mixed)).flowAck).toBe(mixed.id);
+  expect(await watch()).toMatchObject({flowWatch:{last:end+50}});
+  expect(await watch()).not.toHaveProperty("flowWatch.error");
+  expect(await prisma.egressSample.count({where:{agentId,batchId:mixed.id}})).toBe(0);
+  expect(await prisma.flowWindow.count({where:{agentId}})).toBe(2);
+  expect((await control(false)).status).toBe(200);
+  expect(await flowSummary()).toMatchObject({enabled:false,windows:2});
+  expect((await beat({...flow,id:"e".repeat(32)})).flowAck).toBeUndefined();
+  expect(await prisma.flowWindow.count({where:{agentId}})).toBe(2);
+  expect((await beat()).policy.network).toBe(true);
+  const downloads=[1,2,3,4].map(i=>({...event("/api/export",100*i),trafficFingerprint:String(i+4).repeat(32),
+    authType:"bearer",actorHash:"act_"+"b".repeat(20),responseBytes:18*1048576,responseContentType:"text/csv"}));
+  expect((await batch(downloads)).ok).toBe(true);
+  const signals=(await (await reads(new Request(base+"behavior/reads",{headers:{cookie}}))).json()).rows;
+  expect(signals.filter((r:{host:string;code:string})=>r.host===host && r.code==="BEHAVIOR_DOWNLOAD")).toHaveLength(1);
+  await heartbeat(req("agents/heartbeat",{mode,version:"0.5.1",stats:{flowActive:false}},token));
+  expect((await enableAll()).status).toBe(200);
+  expect(await flowSummary()).toMatchObject({enabled:true,flowDNS:true,flowProcess:true,windows:2});
+  expect((await control(false)).status).toBe(200);
+  expect(await flowSummary()).toMatchObject({enabled:false,flowDNS:false,flowProcess:false,windows:2});
+  await create(req("agents",{name:host,mode}));
+  const focused=await agents(new Request(base+"agents?view=nodes&pageSize=1&focus="+agentId,{headers:{cookie}}));
+  expect((await focused.json()).agents[0].id).toBe(agentId);
 },20000);

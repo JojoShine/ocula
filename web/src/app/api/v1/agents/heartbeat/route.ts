@@ -1,6 +1,7 @@
+import { egressSamples, flowWindow, rejectedFlow } from "@/lib/flow-window";
 import { acceptsLogs, desiredPolicy, matchesMode } from "@/lib/agent-policy";
 import { reportingPolicy } from "@/lib/agent-reporting";
-import { heartbeatStats } from "@/lib/agent-management";
+import { flowWatch, heartbeatStats } from "@/lib/agent-management";
 import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -14,6 +15,7 @@ import { AgentModeSchema } from "@/lib/protocol";
 import { jsonError, parseJsonBody, requireAgentAuth } from "@/lib/api-auth";
 
 const HeartbeatBodySchema = z.object({
+  flows:z.unknown().optional(),
   version: z.string().trim().min(1).max(64).optional(),
   mode: AgentModeSchema.optional(),
   statsJson: z.record(z.unknown()).optional(),
@@ -67,10 +69,42 @@ export async function POST(req: Request) {
       ...(nextStats !== undefined ? { statsJson: nextStats as Prisma.InputJsonValue } : {}),
     },
   };
-  if (nextStats?.host && !parsed.data.logSourceResult) {
+  const capable=policy?.network && typeof stats?.flowActive==="boolean";
+  let flowEpoch=capable ? auth.agent.flowEpoch : null;
+  const window=flowEpoch && stats?.flowActive===true ? flowWindow(parsed.data.flows,flowEpoch,+at,auth.agent.flowDNS,auth.agent.flowProcess) : null;
+  const saveHost=parsed.data.logSourceResult ? undefined : nextStats?.host;
+  const rejected=flowEpoch && stats?.flowActive===true && parsed.data.flows && !window
+    ? rejectedFlow(parsed.data.flows,flowEpoch,+at) : null;
+  if(nextStats){
+    delete nextStats.flowWatch;
+    if(flowEpoch && stats?.flowActive===true){
+      const prior=z.object({flowWatch}).safeParse(auth.agent.statsJson).data?.flowWatch;
+      const watch=prior??{since:+at};
+      if(window){
+        watch.last=Math.max(watch.last??0,+window.at);
+        delete watch.error;
+      }else if(rejected)watch.error=rejected.reason;
+      nextStats.flowWatch=watch;
+    }
+  }
+  if (saveHost || window || rejected) {
     await prisma.$transaction(async tx => {
-      await tx.agentNode.update(update);
-      await recordHost(tx, {agentId:auth.agent.id}, at, nextStats.host);
+      const node=await tx.agentNode.update({...update,select:{flowEpoch:true,status:true}});
+      if (node.status!=="active" || node.flowEpoch!==flowEpoch) flowEpoch=null;
+      if (window && flowEpoch) {
+        const inserted=await tx.flowWindow.createMany({data:{agentId:auth.agent.id,...window},skipDuplicates:true});
+        if(inserted.count){
+          const data=egressSamples(auth.agent.id,window);
+          if(data.length)await tx.egressSample.createMany({data,skipDuplicates:true});
+        }
+      }
+      if(rejected && flowEpoch){
+        await tx.auditLog.createMany({skipDuplicates:true,data:{
+          id:"flow-reject-"+auth.agent.id+"-"+rejected.id,actor:"system",action:"agent.sessions.reject",
+          targetType:"agent",targetId:auth.agent.id,detailJson:{reason:rejected.reason},
+        }});
+      }
+      if (saveHost) await recordHost(tx, {agentId:auth.agent.id}, at, saveHost);
     });
   } else {
     await prisma.agentNode.update(update);
@@ -81,7 +115,7 @@ export async function POST(req: Request) {
   const smart=supportsSmartLogs(nextStats);
   const reporting=policy && await reportingPolicy(prisma,auth.agent.collectionPolicy);
   const desired = acceptsLogs(auth.agent.mode)
-    ? { ...(policy ? {policy} : {}), ...(reporting?{reporting}:{}), logCollection:config[0]??null, ...(smart || policy ?{logCollections:config}:{}) }
+    ? { ...(flowEpoch ? {flowEpoch,flowDNS:auth.agent.flowDNS,flowProcess:auth.agent.flowProcess,flowAck:window?.batchId,flowReject:rejected?.id}:{}), ...(policy ? {policy} : {}), ...(reporting?{reporting}:{}), logCollection:config[0]??null, ...(smart || policy ?{logCollections:config}:{}) }
     : {};
   if (result) {
     const match = {

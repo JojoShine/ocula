@@ -1,0 +1,171 @@
+import { randomUUID } from "node:crypto";
+import { it,expect } from "vitest";
+import { createSessionToken,getAdminCredentials,SESSION_COOKIE_NAME } from "@/lib/auth";
+import { analyzeBaselineWindow } from "@/lib/baseline-engine";
+import { analyzeObservations } from "@/lib/observation-analysis";
+import { windowReference } from "@/lib/behavior";
+import { recovery } from "@/lib/incident-recovery";
+import prisma from "@/lib/prisma";
+import { day,step } from "@/lib/baseline-rules";
+import { GET,PATCH } from "./route";
+
+it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("builds seven dimensions, isolates first sightings, reviews samples and hands off incidents",async()=>{
+  const db=new URL(process.env.DATABASE_URL!);
+  expect(db.hostname).toBe("127.0.0.1");expect(db.pathname).toBe("/unified");
+  const uid=randomUUID();
+  const agentId=(await prisma.agentNode.create({data:{name:uid,mode:"unified",tokenHash:uid,tokenPrefix:"test"}})).id;
+  const businessId=(await prisma.businessSystem.create({data:{name:"业务-"+uid,unit:"",owner:"",environment:"test",importance:"normal",rules:[]}})).id;
+  const asset=await prisma.asset.create({data:{host:uid+".test"}});
+  const ep=await prisma.apiEndpoint.create({data:{assetId:asset.id,businessId,method:"GET",normalizedPath:"/api/lookup"}});
+  const start=Date.parse("2026-12-18T10:00:00+08:00");
+  const sample={agentId,endpointId:ep.id,actor:"act_1234567890abcdef1234",fingerprint:uid,identitySeen:true,httpStatus:200,
+    sourceBasis:"peer",ip:"192.0.2.1",trafficClass:"user",classConfidence:"medium",classReason:"browser",uaSeen:true,learnable:true,
+    bytes:100,sensitive:0,hashes:[],incomplete:false,anonymous:false,resumed:false,alerts:[]};
+  for(const i of [1,2,3]){
+    await prisma.apiVisit.createMany({data:[0,1].map(m=>({...sample,id:randomUUID(),occurredAt:new Date(start-i*day+100+m*step)}))});
+  }
+  await prisma.apiVisit.createMany({data:Array.from({length:122},(_,i)=>({...sample,id:randomUUID(),occurredAt:new Date(start+100+i)}))});
+  const flow={local:"10.0.0.1",remote:"192.0.2.99",localPort:5012,remotePort:443,protocol:"TCP",tx:12,rx:5,direction:"out",
+    first:start+12000,since:start+12000,last:start+25000,process:"worker"};
+  const subject="TCP / 192.0.2.99 / 443";
+  await prisma.egressSample.create({data:{agentId,batchId:uid,subject,protocol:"TCP",remote:flow.remote,port:443,localPort:5012,
+    tx:12,rx:5,at:new Date(flow.last),first:new Date(flow.first),since:new Date(flow.since),groups:1}});
+  await analyzeObservations(start+45000);
+  expect((await prisma.observationRisk.findFirst({where:{agentId,subject}}))?.status).toBe("observed");
+  for(let i=0;i<5;i++){
+    const at=new Date(start+30000+i*60000);
+    await prisma.hostSample.create({data:{agentId,at,cpu:3.5,memory:60}});
+    await prisma.flowWindow.create({data:{agentId,at,start:new Date(+at-60000),batchId:randomUUID().replaceAll("-",""),rows:[flow],tx:12,rx:5,skipped:0,omitted:0}});
+  }
+  const analyze=(ms:number)=>prisma.$transaction(tx=>analyzeBaselineWindow(tx,ms));
+  for(const d of [3,2,1])for(let i=0;i<2;i++)await analyze(start-d*day+i*step);
+  await analyze(start);await analyze(start);
+  expect((await windowReference(prisma,[ep.id],new Date(start+step)))?.median).toBe(1);
+  const url="http://localhost/api/v1/baselines?agent="+agentId;
+  const cookie=SESSION_COOKIE_NAME+"="+createSessionToken(getAdminCredentials().username);
+  expect((await GET(new Request(url))).status).toBe(401);
+  const get=async(q="")=>(await GET(new Request(url+q,{headers:{cookie}}))).json();
+  const list=await get();
+  expect(list.counts[0].objects).toBe(7);
+  const obj=(await get("&kind=api&state=pending")).rows[0];
+  const detail=await get("&id="+obj.id);
+  expect(detail.total).toBe(7);
+  expect(detail.samples[0]).toMatchObject({decision:"pending",reference:{windows:6,days:3}});
+  const act=(action:string,revision:number,data:object={})=>PATCH(new Request(url,{method:"PATCH",
+    headers:{cookie,"content-type":"application/json"},body:JSON.stringify({action,revision,id:obj.id,note:"review",...data})}));
+  const fields={at:detail.samples[0].at,sampleRevision:0};
+  expect((await act("freeze",0)).ok).toBe(true);
+  expect((await act("normal",1,fields)).status).toBe(409);
+  expect((await act("resume",1)).ok).toBe(true);
+  expect((await act("normal",2,fields)).ok).toBe(true);
+  expect((await act("exclude",2,fields)).status).toBe(409);
+  expect((await act("exclude",3,{...fields,sampleRevision:1})).ok).toBe(true);
+  const item=await (await act("incident",4,{...fields,sampleRevision:2,businessId})).json();
+  const incident=await prisma.incident.findUniqueOrThrow({where:{id:item.incidentId},include:{signals:true}});
+  const now=Date.now(),watchAt=new Date(now-21*60000);
+  const watched={...incident,endedAt:watchAt,watchAt};
+  expect((await recovery(prisma,watched,new Date(now),new Map())).ok).toBe(false);
+  const recoveryRows=[2,1].map(n=>({objectId:obj.id,at:new Date(now-5*60000*n),priority:0,decision:"ready",
+    reference:detail.samples[0].reference,features:[],values:{requests:1},period:"test",reasons:[],blockers:[]}));
+  await prisma.baselineSample.createMany({data:recoveryRows});
+  expect((await recovery(prisma,watched,new Date(now),new Map())).ok).toBe(true);
+  await prisma.baselineSample.update({where:{objectId_at:{objectId:obj.id,at:recoveryRows[1].at}},data:{decision:"pending"}});
+  expect((await recovery(prisma,watched,new Date(now),new Map())).ok).toBe(false);
+  expect((await act("normal",5,{...fields,sampleRevision:3})).status).toBe(409);
+  expect((await act("rebuild",5)).ok).toBe(true);
+  expect((await get("&id="+obj.id)).audit.length).toBe(6);
+  expect((await act("watch",6,{days:0})).status).toBe(400);
+  expect((await act("watch",6,{days:3})).status).toBe(200);
+  expect((await act("activity",7,{name:"报名",days:7})).status).toBe(200);
+  const active=await get("&id="+obj.id);
+  expect(active.obj.control.until-active.obj.control.from).toBe(7*day);
+  expect((await act("clear",8)).ok).toBe(true);
+  expect((await act("hours",9,{start:8,end:8})).status).toBe(400);
+  expect((await act("hours",9,{start:20,end:6})).ok).toBe(true);
+  expect((await get("&id="+obj.id)).obj.control.mode).toBeUndefined();
+},30000);
+
+it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("rechecks corrected visits, preserves manual decisions and only clears resolved risks",async()=>{
+  const db=new URL(process.env.DATABASE_URL!);
+  expect([db.hostname,db.pathname]).toEqual(["127.0.0.1","/unified"]);
+  const {PATCH:correct}=await import("../observations/route");
+  const {replayBaselines}=await import("@/lib/baseline-engine");
+  const uid=randomUUID();
+  const agentId=(await prisma.agentNode.create({data:{name:uid,mode:"unified",tokenHash:uid,tokenPrefix:"test"}})).id;
+  const asset=await prisma.asset.create({data:{host:uid+".test"}});
+  const endpointId=(await prisma.apiEndpoint.create({data:{assetId:asset.id,method:"GET",normalizedPath:"/service"}})).id;
+  const at=new Date(Math.floor(Date.now()/step)*step-3*step);
+  const actor="act_0123456789abcdefabcd";
+  const visit={agentId,endpointId,actor,identitySeen:true,clientType:"other",sourceBasis:"peer",ip:"192.0.2.5",uaSeen:true,
+    classReason:"test",trafficClass:"unknown",predicted:"unknown",learningIssue:"clear",occurredAt:at,httpStatus:200,
+    bytes:30,sensitive:0,hashes:[],incomplete:false,anonymous:false,resumed:false,alerts:[],fingerprint:uid};
+  await prisma.apiVisit.create({data:{...visit,id:uid}});
+  const key={agentId,kind:"reading",subject:actor,firstAt:at,lastAt:at,codes:["cross"],evidence:{}};
+  const risk=await prisma.observationRisk.create({data:{...key,key:uid}});
+  await prisma.$transaction(tx=>analyzeBaselineWindow(tx,+at));
+  const lookup=(kind:string,cohort:string)=>prisma.baselineSample.findFirstOrThrow({where:{at,object:{agentId,kind,cohort}}});
+  const prior=await lookup("api","unknown");
+  expect(prior.decision).toBe("blocked");
+  const manual=await lookup("ip","unknown");
+  await prisma.baselineSample.update({where:{objectId_at:{objectId:manual.objectId,at}},data:{decision:"excluded",revision:1}});
+  const cookie=SESSION_COOKIE_NAME+"="+createSessionToken(getAdminCredentials().username);
+  const change=async(data:object)=>{
+    const res=await correct(new Request("http://localhost/api/v1/observations",{method:"PATCH",headers:{cookie,"content-type":"application/json"},
+      body:JSON.stringify({...data,note:"review"})}));
+    expect(res.status).toBe(200);
+    await replayBaselines(10);
+  };
+  await change({action:"correct",agentId,endpointId,clientType:"other",category:"user"});
+  expect((await lookup("api","unknown")).decision).toBe("moved");
+  const moved=await lookup("api","user");
+  expect(moved.blockers).toEqual(["风险或异常访问"]);
+  expect((await lookup("ip","unknown")).decision).toBe("excluded");
+  expect(await prisma.baselineSample.count({where:{at,object:{agentId,kind:"ip"}}})).toBe(1);
+  await change({action:"review",id:risk.id,status:"dismissed"});
+  expect(await lookup("api","user")).toMatchObject({decision:"ready",revision:1,blockers:[]});
+  await change({action:"correct",agentId,endpointId,clientType:"other",category:"user"});
+  expect((await lookup("api","user")).revision).toBe(1);
+  expect(await prisma.auditLog.count({where:{targetId:moved.objectId,action:"baseline.recheck"}})).toBe(2);
+  await prisma.apiVisit.update({where:{id:uid},data:{learningIssue:"signal"}});
+  await change({action:"correct",agentId,endpointId,clientType:"other",category:"user"});
+  expect((await lookup("api","user")).decision).toBe("blocked");
+},30000);
+
+it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("compares API, sensitive reads and egress only against admitted matching periods",async()=>{
+  const db=new URL(process.env.DATABASE_URL!);
+  expect([db.hostname,db.pathname]).toEqual(["127.0.0.1","/unified"]);
+  const {profiles}=await import("@/lib/observation-analysis");
+  const {outboundBases}=await import("@/lib/traffic-insights");
+  const uid=randomUUID(),actor="act_abc123456789abcdef12",subject="TCP / 192.0.2.43 / 443";
+  const agentId=(await prisma.agentNode.create({data:{name:uid,mode:"unified",tokenHash:uid,tokenPrefix:"test"}})).id;
+  const asset=await prisma.asset.create({data:{host:uid+".test"}});
+  const ep=await prisma.apiEndpoint.create({data:{assetId:asset.id,method:"GET",normalizedPath:"/report"}});
+  const now=Date.parse("2026-12-18T10:45:00+08:00");
+  const visit={agentId,actor,endpointId:ep.id,sourceBasis:"peer",ip:"192.0.2.1",identitySeen:true,httpStatus:200,
+    trafficClass:"user",classConfidence:"medium",classReason:"browser",uaSeen:true,bytes:20,learnable:true,
+    sensitive:1,incomplete:false,anonymous:false,resumed:false,alerts:[],fingerprint:uid};
+  const sample={period:"工作日",reference:{},features:[],reasons:[],blockers:[],decision:"ready",priority:0};
+  const objects=await Promise.all([["api",ep.id],["actor",actor],["network",subject]].map(([kind,key])=>
+    prisma.baselineObject.create({data:{id:randomUUID(),agentId,kind,subject:key,cohort:kind==="network"?"公网":"user",
+      label:key,zone:"",latest:new Date(now)}})));
+  for(const d of [1,2,3,5])for(const offset of [0,30,60,90]){
+    const at=new Date(now-d*day+(offset-45)*60000);
+    const n=offset>=60||d===5?99:2;
+    await prisma.baselineSample.createMany({data:objects.map(o=>({...sample,objectId:o.id,at,values:{tx:n}}))});
+    await prisma.apiVisit.createMany({data:Array.from({length:n},(_,i)=>({...visit,id:randomUUID(),occurredAt:at,hashes:["h"+i]}))});
+    await prisma.egressSample.create({data:{agentId,subject,at,batchId:randomUUID(),remote:"192.0.2.43",port:443,
+      protocol:"TCP",localPort:54321,first:at,since:at,tx:n,rx:1,groups:1}});
+  }
+  await prisma.apiVisit.create({data:{...visit,id:randomUUID(),occurredAt:new Date(now-1000),hashes:Array.from({length:25},(_,i)=>"v"+i)}});
+  const get=async()=>[(await windowReference(prisma,ep.id,new Date(now),agentId))?.median,
+    (await profiles(prisma,now,agentId))[0].baseline?.median,
+    (await outboundBases(prisma,now,agentId)).get(agentId+"/"+subject)?.median];
+  expect(await get()).toEqual([2,2,2]);
+  const where={agentId};
+  await prisma.baselineObject.updateMany({where,data:{control:{start:8,end:18}}});
+  expect(await get()).toEqual([50.5,50.5,50.5]);
+  await prisma.baselineObject.updateMany({where,data:{control:{since:now-day}}});
+  expect(await get()).toEqual([undefined,undefined,undefined]);
+  await prisma.baselineObject.updateMany({where,data:{control:{mode:"activity",from:now-1000,until:now+day,name:"临时活动"}}});
+  expect(await get()).toEqual([undefined,undefined,undefined]);
+},30000);

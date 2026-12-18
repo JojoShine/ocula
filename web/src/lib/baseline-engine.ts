@@ -1,0 +1,158 @@
+import type { Prisma } from "@prisma/client";
+import prisma from "./prisma";
+import { collect } from "./baseline-collect";
+import { activeMode,controlSchema,day,decisions,deviations,localDay,periodAt,reference,step,valuesSchema,type History } from "./baseline-rules";
+
+type DB=Prisma.TransactionClient;
+export const baselineLock=48151727;
+const netKinds=["network","process"];
+type Replay={agentId:string;scope:string};
+export async function analyzeBaselineWindow(db:DB,start:number,replay?:Replay){
+  const at=new Date(start);
+  const kinds=replay?.scope==="network"?netKinds:["api","business","actor","ip"];
+  const previous=replay?await db.baselineSample.findMany({where:{at,object:{agentId:replay.agentId,kind:{in:kinds}}},
+    include:{object:{select:{kind:true,subject:true,control:true}}}}):[];
+  if(replay&&!previous.length)return 0;
+  const byObject=new Map(previous.map(s=>[s.objectId,s]));
+  const protectedSubjects=new Set(previous.filter(s=>{
+    const c=controlSchema.parse(s.object.control);
+    return s.incidentId||!["ready","blocked","moved"].includes(s.decision)||s.period.startsWith("活动")
+      ||c.frozen||start<(c.since??0);
+  })
+    .map(s=>s.object.kind+"/"+s.object.subject));
+  const groups=(await collect(db,start,replay)).filter(g=>!replay||g.agentId===replay.agentId&&kinds.includes(g.kind)
+    &&!protectedSubjects.has(g.kind+"/"+g.subject));
+  if(replay&&!groups.length)return 0;
+  const audit:Prisma.AuditLogCreateManyInput[]=[];
+  if(replay){
+    const present=new Set(groups.map(g=>g.id));
+    const stale=previous.filter(s=>!present.has(s.objectId)&&s.decision!=="moved"&&!protectedSubjects.has(s.object.kind+"/"+s.object.subject));
+    if(stale.length){
+      await db.baselineSample.updateMany({where:{at,objectId:{in:stale.map(s=>s.objectId)}},
+        data:{decision:"moved",revision:{increment:1}}});
+      for(const s of stale)audit.push({actor:"system",targetType:"baseline",targetId:s.objectId,action:"baseline.recheck",
+        detailJson:{at:at.toISOString(),previous:s.decision,note:"归类已变化，原窗口保留但不再学习"}});
+    }
+  }
+  const changed=new Set((await db.baselineObject.findMany({where:{revision:{gt:0}},select:{id:true}})).map(o=>o.id));
+  for(let from=0;from<groups.length;){
+    const size=changed.has(groups[from].id)?1:120;
+    const page=groups.slice(from,from+size);
+    const custom=page.findIndex((g,i)=>i>0&&changed.has(g.id));
+    if(custom>0)page.length=custom;
+    from+=page.length;
+    const objects=page.map(({id,kind,agentId,subject,cohort,label,businessId,zone})=>({id,kind,agentId,subject,cohort,label,businessId,zone}));
+    await db.$executeRaw`INSERT INTO "BaselineObject" (id,kind,"agentId",subject,cohort,label,"businessId",zone,latest)
+      SELECT x.*,${at} FROM jsonb_to_recordset(${JSON.stringify(objects)}::jsonb)
+        AS x(id text,kind text,"agentId" text,subject text,cohort text,label text,"businessId" text,zone text)
+      ON CONFLICT (id) DO UPDATE SET latest=excluded.latest,label=excluded.label,"businessId"=excluded."businessId"
+      WHERE "BaselineObject".latest<excluded.latest`;
+    const ids=objects.map(o=>o.id);
+    const controls=new Map((await db.baselineObject.findMany({where:{id:{in:ids}},select:{id:true,control:true}}))
+      .map(o=>[o.id,controlSchema.parse(o.control)]));
+    const customized=ids.filter(id=>controls.get(id)?.start!==undefined);
+    const prior=await db.$queryRaw<{objectId:string;at:Date;decision:string;period:string;values:Prisma.JsonValue;features:string[]}[]>`
+      SELECT "objectId",at,decision,period,"values",features FROM "BaselineSample"
+      WHERE "objectId"=ANY(${ids}::text[]) AND NOT EXISTS (
+        SELECT FROM "BaselineRecheck" q JOIN "BaselineObject" b ON b."agentId"=q."agentId"
+        WHERE q.at="BaselineSample".at AND b.id="BaselineSample"."objectId"
+          AND q.scope=CASE WHEN b.kind IN ('network','process') THEN 'network' WHEN b.kind<>'host' THEN 'api' END)
+        AND at<${at} AND at>=${new Date(start-30*day)}
+        AND decision IN ('ready','normal') AND ("objectId"=ANY(${customized}::text[]) OR extract(hour FROM at)=extract(hour FROM ${at}::timestamp))
+      ORDER BY at`;
+    const byId=new Map<string,History[]>();
+    for(const s of prior){
+      const c=controls.get(s.objectId)!;
+      // A previous special event must never leak into the ordinary calendar after expiry.
+      if(s.period.startsWith("活动")&&periodAt(start,c)!==s.period)continue;
+      const rows=byId.get(s.objectId)??[];
+      rows.push({...s,values:valuesSchema.parse(s.values)});byId.set(s.objectId,rows);
+    }
+    const samples=page.map(g=>{
+      const c=controls.get(g.id)!;
+      const history=byId.get(g.id)??[];
+      const mode=activeMode(c,start);
+      const ref=reference(history,start,c,netKinds.includes(g.kind)?7:30);
+      if(!ref.windows&&!g.blocks.size)ref.state="learning";
+      const reasons=deviations(g.values,ref);
+      const features=[...g.features];
+      if(g.kind==="process"&&g.zone==="公网"&&ref.days>=3&&ref.windows>=6&&mode!=="known"){
+        const accepted=new Set(ref.recent);
+        const seen=new Set(history.filter(h=>accepted.has(+h.at)).flatMap(h=>h.features));
+        const fresh=features.filter(f=>!f.startsWith("域名 ")&&!seen.has(f));
+        if(fresh.length)reasons.push("该进程同期新增公网目标 "+fresh.length+" 个");
+      }
+      if(g.linked)reasons.unshift("同节点此前有敏感读取异常，仅时间关联");
+      const blockers=[...g.blocks];
+      const decision=reasons.length?"pending":blockers.length?"blocked":c.frozen?"frozen":mode==="watch"?"watch":"ready";
+      const priority=g.linked?3:reasons.length>1||reasons.length&&g.zone==="公网"&&g.values.tx>=5242880?2:reasons.length?1:0;
+      return {objectId:g.id,at,period:periodAt(start,c),values:g.values,features,reference:ref,reasons,blockers,decision,priority};
+    });
+    if(!replay){
+      await db.baselineSample.createMany({data:samples,skipDuplicates:true});
+      continue;
+    }
+    const updates=samples.filter(s=>{
+      const old=byObject.get(s.objectId),c=controls.get(s.objectId)!;
+      if(c.frozen||start<(c.since??0)||s.period.startsWith("活动"))return false;
+      if(old&&old.decision===s.decision&&JSON.stringify(old.blockers)===JSON.stringify(s.blockers)
+        &&JSON.stringify(old.features)===JSON.stringify(s.features)){
+        const values=valuesSchema.parse(old.values);
+        if(Object.keys(values).length===Object.keys(s.values).length&&Object.entries(s.values).every(([k,v])=>values[k]===v))return false;
+      }
+      audit.push({actor:"system",targetType:"baseline",targetId:s.objectId,action:"baseline.recheck",
+        detailJson:{at:at.toISOString(),previous:old?.decision??"new",before:old?.blockers??[],after:s.blockers,
+          note:"历史窗口重评 · "+(old?decisions[old.decision]:"新归类")+" → "+decisions[s.decision]}});
+      return true;
+    });
+    if(updates.length)await db.$executeRaw`INSERT INTO "BaselineSample"
+        ("objectId",at,period,"values",features,reference,reasons,blockers,decision,priority)
+      SELECT * FROM jsonb_to_recordset(${JSON.stringify(updates)}::jsonb) AS x("objectId" text,at timestamp,
+        period text,"values" jsonb,features text[],reference jsonb,reasons text[],blockers text[],decision text,priority int)
+      ON CONFLICT ("objectId",at) DO UPDATE SET
+        "values"=excluded."values",features=excluded.features,reference=excluded.reference,reasons=excluded.reasons,
+        blockers=excluded.blockers,decision=excluded.decision,priority=excluded.priority,revision="BaselineSample".revision+1
+      WHERE "BaselineSample".decision IN ('ready','blocked','moved') AND "BaselineSample"."incidentId" IS NULL`;
+  }
+  if(audit.length){
+    await db.auditLog.createMany({data:audit});
+    await db.$executeRaw`UPDATE "BaselineObject" b SET latest=s.latest FROM (
+      SELECT "objectId",max(at) latest FROM "BaselineSample" WHERE "objectId"=ANY(${audit.map(a=>a.targetId)}::text[])
+        AND decision<>'moved' GROUP BY "objectId") s WHERE b.id=s."objectId" AND b.latest<>s.latest`;
+  }
+  return groups.length;
+}
+
+export async function runBaselines(now=Date.now()){
+  // Allow two minutes for late heartbeats and observation analysis. Catch up in small slices.
+  const end=Math.floor((now-120000)/step)*step;
+  return prisma.$transaction(async db=>{
+    const [lock]=await db.$queryRaw<{ok:boolean}[]>`SELECT pg_try_advisory_xact_lock(${baselineLock}::bigint) AS ok`;
+    if(!lock.ok)return;
+    const last=(await db.baselineSample.aggregate({_max:{at:true}}))._max.at;
+    let start=Math.max(last?+last+step:end-6*step,end-24*step);
+    for(let i=0;i<3&&start<end;i++,start+=step)await analyzeBaselineWindow(db,start);
+    if(!last||localDay(+last)!==localDay(now)||+last<end-step){
+      await db.baselineSample.deleteMany({where:{incidentId:null,OR:[{at:{lt:new Date(now-30*day)}},
+        {at:{lt:new Date(now-7*day)},object:{kind:{in:netKinds}}}]}});
+      await db.baselineObject.deleteMany({where:{latest:{lt:new Date(now-7*day)},samples:{none:{}},revision:0}});
+    }
+  },{timeout:20000});
+}
+
+
+// Claim and replay atomically. A concurrent correction is queued again after commit.
+export async function replayBaselines(limit=3){
+  for(let i=0;i<limit;i++){
+    const done=await prisma.$transaction(async db=>{
+      const [lock]=await db.$queryRaw<{ok:boolean}[]>`SELECT pg_try_advisory_xact_lock(${baselineLock}::bigint) AS ok`;
+      if(!lock.ok)return false;
+      const next=await db.baselineRecheck.findFirst({orderBy:[{at:"asc"},{agentId:"asc"},{scope:"asc"}]});
+      if(!next)return false;
+      await db.baselineRecheck.delete({where:{at_agentId_scope:next}});
+      await analyzeBaselineWindow(db,+next.at,next);
+      return true;
+    },{timeout:15000});
+    if(!done)break;
+  }
+}

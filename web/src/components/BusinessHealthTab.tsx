@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Activity, ArrowUpRight, HeartPulse, Radio, Workflow, ArrowRight, ChartNoAxesColumn, ChevronDown, RefreshCw } from "lucide-react";
+import { LayoutDashboard, List, Minimize, Maximize, ArrowUpRight, HeartPulse, Radio, Workflow, ArrowRight, ChartNoAxesColumn, ChevronDown, RefreshCw } from "lucide-react";
 import { healthPage, type BusinessHealth, thresholds, windowCount, windowMs, type HealthPage, type HealthState } from "@/lib/business-health";
+import { WorkbenchBoard } from "./WorkbenchBoard";
+import styles from "./WorkbenchBoard.module.css";
 import { WorkbenchTasks, RecentChanges, type Brief } from "./WorkbenchTasks";
 import { BusinessCheckSetup } from "./BusinessCheckSetup";
 import { WorkbenchSignal } from "./WorkbenchSignal";
@@ -20,7 +22,7 @@ const tone:Record<HealthState,string> = {
   "业务空闲":"text-sky-700 dark:text-sky-300 bg-sky-500/10",
   "运行正常":"text-emerald-700 dark:text-emerald-300 bg-emerald-500/10",
 };
-const filters = ["全部业务","需处理","监控不完整","业务空闲","运行正常"] as const;
+const filters = ["全部业务","需处理","业务故障","运行异常","监控不完整","业务空闲","运行正常"] as const;
 type Row = HealthPage["systems"][number];
 const percent = (n:number|null)=>n===null ? "—" : n.toFixed(2)+"%";
 const count = (n:number)=>n.toLocaleString("zh-CN");
@@ -168,20 +170,53 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,sampl
 
   const hasSystems = !!data?.counts["全部业务"];
   const ready = loaded === request;
-  return <section className="min-w-0 space-y-4 text-sm tabular-nums">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 className="inline-flex items-center gap-2 font-medium"><Activity size={17} className="text-cyan-600 dark:text-cyan-400"/>运行概况</h2>
-      <div className={"flex items-center gap-3 "+muted}>
-        {data && <span>
-          <span className="hidden sm:inline">{error?"上次更新":"更新于"} </span>
-          {new Date(data.at).toLocaleTimeString("zh-CN")}
-          <span className="hidden sm:inline"> · 每分钟刷新</span>
-        </span>}
-        <button className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800" onClick={()=>{snapshot.current=0;refresh(n=>n+1);}}>
-          <RefreshCw size={14}/>刷新
-        </button>
+  const [detail,setDetail]=useState(false);
+  const root=useRef<HTMLElement>(null);
+  const [present,setPresent]=useState(false);
+  const [fullscreen,setFullscreen]=useState(false);
+  useEffect(()=>{
+    const element=root.current;
+    const sync=()=>setFullscreen(document.fullscreenElement===element);
+    const exit=(event:KeyboardEvent)=>{if(event.key==="Escape") setPresent(false);};
+    document.addEventListener("fullscreenchange",sync);
+    document.addEventListener("keydown",exit);
+    return ()=>{
+      document.removeEventListener("fullscreenchange",sync);
+      document.removeEventListener("keydown",exit);
+    };
+  },[]);
+  const board=hasSystems && !detail;
+  const showingDetails=hasSystems && detail;
+  const large=fullscreen || present;
+  useEffect(()=>{
+    if (visible && board) return;
+    setPresent(false);
+    if (document.fullscreenElement===root.current && document.fullscreenElement) void document.exitFullscreen();
+  },[visible,board]);
+  async function toggleSize() {
+    if (fullscreen) return document.exitFullscreen();
+    if (present || !root.current?.requestFullscreen) {setPresent(!present);return;}
+    try {await root.current.requestFullscreen();}
+    catch {setPresent(true);}
+  }
+  return <section ref={root} className={[styles.surface,board?styles.fit:"",present?styles.present:""].join(" ")}>
+    <div className={styles.toolbar}>
+      <div>
+        <h1>{showingDetails?"运行明细":"运行看板"}</h1>
+        {data && <time data-stale={error} dateTime={new Date(data.at).toISOString()}>
+          {error?"上次更新":"每分钟更新"} · {new Date(data.at).toLocaleTimeString("zh-CN",{hour12:false})}
+        </time>}
+      </div>
+      <div>
+        {hasSystems && <button onClick={()=>setDetail(!detail)}>
+          {detail?<><LayoutDashboard/>返回看板</>:<><List/>运行明细</>}
+        </button>}
+        <button title="刷新" aria-label="刷新" onClick={()=>{snapshot.current=0;refresh(n=>n+1);}}><RefreshCw/></button>
+        {board && <button title={large?"退出全屏":"全屏看板"} aria-label={large?"退出全屏":"全屏看板"}
+          onClick={toggleSize}>{large?<Minimize/>:<Maximize/>}</button>}
       </div>
     </div>
+
     {enabled && <div role="status" className="flex items-center justify-between gap-2 rounded-lg bg-emerald-500/10 p-3 text-emerald-700 dark:text-emerald-300">
       <span className="break-all">{enabled} 已关联可用性检查，下一轮采样后更新状态。</span>
       <button type="button" className="shrink-0 text-xs underline" onClick={()=>notify("")}>关闭</button>
@@ -189,12 +224,13 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,sampl
     {error && <p role="alert" className="text-rose-600 dark:text-rose-300">业务指标读取失败，{data?"当前显示上次结果。":"请刷新重试。"}</p>}
     {!data && !error && <div role="status" className={panel+" flex h-56 items-center justify-center motion-safe:animate-pulse "+muted}>正在读取业务指标…</div>}
     {failed && <p role="alert" className="text-amber-700 dark:text-amber-300">待办和近期变化读取失败，请刷新或前往 <button className={link} onClick={()=>onNavigateTab("incidents")}>事件中心</button> 核查。</p>}
-    {data && hasSystems && <div className={panel}><HealthSummary data={data} onOpen={onOpen} brief={brief}/></div>}
-    {brief && <WorkbenchTasks data={brief} open={onTask} go={onNavigateTab}/>}
+    {board && data ? <WorkbenchBoard demo={!!sample} data={data} brief={brief} go={onNavigateTab} open={onOpen} task={onTask}
+      filter={state=>{setFilter(state);turn(1);search("");expand("");setDetail(true);}}/> : data && <>
     {!brief && !failed && !sample && <p className={muted} role="status">正在读取未结事件…</p>}
-    {data && !hasSystems && <div className={panel}><HealthSummary data={data} onOpen={onOpen}/></div>}
+    <div className={panel}><HealthSummary data={data} onOpen={onOpen} brief={brief}/></div>
+    {brief && !hasSystems && <WorkbenchTasks data={brief} open={onTask} go={onNavigateTab}/>}
     {brief && !hasSystems && <RecentChanges demo={!!sample} data={brief} go={onNavigateTab}/>}
-    {data && !hasSystems && <section>
+    {!hasSystems && <section>
       <h2 className="mb-3 mt-6 font-semibold">常用入口</h2>
       <div className="grid gap-3 md:grid-cols-3">
         {shortcuts.map(({id,label,description,icon:Icon})=><button key={id} onClick={()=>onNavigateTab(id)}
@@ -208,7 +244,7 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,sampl
         </button>)}
       </div>
     </section>}
-    {data && hasSystems && <>
+    {hasSystems && <>
       <div className={panel+" overflow-hidden"}>
         <div className="flex flex-wrap items-center justify-between gap-3 p-4">
           <h2 className="font-semibold">业务运行</h2>
@@ -259,6 +295,7 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,sampl
         <Pagination className="px-4" page={data.pagination.page} total={data.pagination.total} pageSize={size} onPageChange={n=>{turn(n);expand("");}}
           onPageSizeChange={n=>{resize(n);turn(1);}}/>
       </div>
+      {brief && <WorkbenchTasks data={brief} open={onTask} go={onNavigateTab}/>}
       {brief && <RecentChanges demo={!!sample} data={brief} go={onNavigateTab}/>}
       <details className={muted+" leading-6"}>
         <summary className="cursor-pointer">统计口径与异常判定</summary>
@@ -269,6 +306,7 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,sampl
         <p>仅统计已归属且进入行为分析的实时 API 请求。每 {minutes} 分钟至少 {thresholds.known} 条已知状态码、{thresholds.failures} 次 5xx，且 5xx 占比达到 {thresholds.rate}% 或较前一窗口上升至少 {thresholds.increase} 个百分点时提示异常。比较时前窗也需满足样本量。最多回看 {windowCount} 个窗口。</p>
         <p>可用率和平均检查耗时取自启用的 HTTP(S) 检查，耗时仅计成功样本。资源异常需另行确认业务影响。缺少观测时显示“—”。</p>
       </details>
+    </>}
     </>}
   </section>;
 }

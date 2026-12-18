@@ -159,8 +159,11 @@ type PassiveHTTP struct {
 
 // IngestEvent aligns 1:1 with web/src/lib/protocol.ts IngestEventSchema.
 type IngestEvent struct {
+	Quality               *VisitQuality      `json:"quality,omitempty"`
 	ReportingRevision     string             `json:"-"`
 	Packet                *RiskPacket        `json:"-"`
+	SampleReady           bool               `json:"sampleReady,omitempty"`
+	PasswordCheck         string             `json:"passwordCheck,omitempty"`
 	HasPacket             bool               `json:"hasPacket,omitempty"`
 	PassiveHTTP           *PassiveHTTP       `json:"passiveHttp,omitempty"`
 	Business              *BusinessSnapshot  `json:"-"`
@@ -220,9 +223,11 @@ type ModuleStatus struct {
 
 // HeartbeatStats reports runtime health metrics of the capture agent.
 type HeartbeatStats struct {
-	Reporting *ReportingStats       `json:"reporting,omitempty"`
-	Modules   *ModuleStatus         `json:"modules,omitempty"`
-	Host      *hostmetrics.Snapshot `json:"host,omitempty"`
+	FlowActive *bool                 `json:"flowActive,omitempty"`
+	ClockMs    int64                 `json:"clockMs,omitempty"`
+	Reporting  *ReportingStats       `json:"reporting,omitempty"`
+	Modules    *ModuleStatus         `json:"modules,omitempty"`
+	Host       *hostmetrics.Snapshot `json:"host,omitempty"`
 
 	Queued         int                  `json:"queued"`
 	SentEvents     int64                `json:"sentEvents"`
@@ -238,6 +243,7 @@ type HeartbeatStats struct {
 
 // HeartbeatRequest is sent periodically to POST /api/v1/agents/heartbeat.
 type HeartbeatRequest struct {
+	Flows           *FlowBatch       `json:"flows,omitempty"`
 	AgentVersion    string           `json:"agentVersion,omitempty"`
 	Version         string           `json:"version,omitempty"`
 	Mode            string           `json:"mode,omitempty"`

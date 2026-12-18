@@ -17,6 +17,10 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
+import type { PacketStatus } from "@/lib/packet-coverage";
+import { EndpointPackets } from "./EndpointPackets";
+import { FieldReview } from "./FieldReview";
+import { IdentityPanel } from "./IdentityPanel";
 import { ApiRouting, MemberDetails } from "./ApiRouting";
 import type { ApiMemberInfo } from "@/lib/api-routing";
 import { MethodBadge } from "@/components/ui/MethodBadge";
@@ -39,6 +43,7 @@ import {
   type AssetExposure,
   type AssetItemDTO,
   type AssetEndpointDTO,
+  type AssetSensitiveFieldDTO,
   type PaginationMeta,
   type AssetsListResponse,
   type AssetStatus,
@@ -50,6 +55,7 @@ export interface AssetsTabProps {
   onInspectInGraph?: (assetId: string) => void;
 }
 
+const packetLabels={ready:"有报文",logs:"仅日志",waiting:"等待采样",off:"未开启或未授权",related:"关联域名"};
 const ASSET_STATUS_CLASS: Record<string, string> = {
   shadow:
     "bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-800",
@@ -86,16 +92,27 @@ const ASSET_STATUS_OPTIONS: SelectOption<AssetStatus>[] = [
 ];
 
 const DIRECTION_LABEL: Record<string, string> = {
-  response_body: "响应",
+  response_body: "响应体",
   response: "响应",
-  request_body: "请求",
+  request_body: "请求体",
   request: "请求",
-  query: "Query",
-  header: "Header",
+  query: "请求参数",
+  header: "请求头",
 };
 
 function getDirectionLabel(direction: string): string {
   return DIRECTION_LABEL[direction] ?? direction;
+}
+
+function fieldTags(fields:AssetSensitiveFieldDTO[]){
+  const tags=new Map<string,AssetSensitiveFieldDTO[]>();
+  for(const field of fields){
+    const key=JSON.stringify([field.direction,field.dataType,field.level]);
+    const group=tags.get(key)??[];
+    group.push(field);
+    tags.set(key,group);
+  }
+  return [...tags.values()];
 }
 
 export function AssetsTab({
@@ -117,6 +134,7 @@ export function AssetsTab({
   const [pageSize, setPageSize] = useState(20);
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
+  const [packetFilter,setPacketFilter]=useState<keyof typeof packetLabels|"">("");
   const [mismatch,setMismatch]=useState(false);
   const [endpointPage, setEndpointPage] = useState(1);
   const [endpointPageSize, setEndpointPageSize] = useState(10);
@@ -197,6 +215,7 @@ export function AssetsTab({
   useEffect(() => {
     setEndpointPage(1);
     setMismatch(false);
+    setPacketFilter("");
     setResourceKind("api");
     setSensitiveOnly(false);
   }, [selectedId]);
@@ -314,12 +333,15 @@ export function AssetsTab({
   type ResourcePage = {
     pagination: PaginationMeta;
     differences?:number;
-    rows: ({members?:ApiMemberInfo[];entries?:string[]} & Pick<AssetEndpointDTO, "id" | "method" | "normalizedPath" | "observedPort" | "authType" |
+    coverage?:Record<keyof typeof packetLabels|"total",number>;
+    rows: ({packet?:PacketStatus;members?:ApiMemberInfo[];entries?:string[]} & Pick<AssetEndpointDTO, "id" | "method" | "normalizedPath" | "observedPort" | "authType" |
       "isShadow" | "hitCount" | "lastSeenAt" | "sensitiveFields" | "activeRiskFactsCount">)[];
   };
+  const [packets,showPackets]=useState<Pick<AssetEndpointDTO,"id"|"method"|"normalizedPath">&{host?:string;reason?:string}>();
   const [resources, setResources] = useState<{ key: string; data?: ResourcePage; error?: string }>();
+  const [fieldRevision,updateFields]=useState(0);
   const resourceQuery = new URLSearchParams({
-    mismatch:mismatch?"1":"0",sensitive: sensitiveOnly ? "1" : "0", view: "resources", assetId: selectedAsset?.id ?? "", kind: resourceKind, shadow: endpointShadowOnly ? "1" : "0",
+    packet:resourceKind==="api"?packetFilter:"",mismatch:mismatch?"1":"0",sensitive: sensitiveOnly ? "1" : "0", view: "resources", assetId: selectedAsset?.id ?? "", kind: resourceKind, shadow: endpointShadowOnly ? "1" : "0",
     page: String(endpointPage), pageSize: String(endpointPageSize),
   }).toString();
   useEffect(() => {
@@ -337,10 +359,11 @@ export function AssetsTab({
         });
     }, 0);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [selectedAsset, resourceQuery, endpointPage]);
+  }, [selectedAsset, resourceQuery, endpointPage,fieldRevision]);
 
   const resourcePage = resources?.key === resourceQuery ? resources : undefined;
   const pagedEndpoints = resourcePage?.data?.rows ?? [];
+  const coverage=resourcePage?.data?.coverage;
   const endpointTotal = resourcePage?.data?.pagination.total ?? 0;
 
   return (
@@ -787,6 +810,8 @@ export function AssetsTab({
               </div>
             </div>
 
+            <IdentityPanel key={"identity"+selectedAsset.id} assetId={selectedAsset.id}/>
+            <FieldReview key={"review"+selectedAsset.id} assetId={selectedAsset.id} refresh={()=>{updateFields(x=>x+1);void loadAssets();}}/>
             <ApiRouting key={selectedAsset.id} id={selectedAsset.id} host={selectedAsset.host}
               onSave={()=>{setEndpointPage(1);setMismatch(false);setFeedback({type:"success",text:"已更新 API 映射"});void loadAssets();}}/>
             {/* Endpoints List under Asset */}
@@ -802,7 +827,7 @@ export function AssetsTab({
                   </h4>
                 </div>
                 <Select<ResourceKind> ariaLabel="资源类别" size="sm" className="w-44" value={resourceKind}
-                  onChange={kind => { setResourceKind(kind); setEndpointPage(1); setEndpointShadowOnly(false); setSensitiveOnly(false); }}
+                  onChange={kind => { setResourceKind(kind); setPacketFilter(""); setEndpointPage(1); setEndpointShadowOnly(false); setSensitiveOnly(false); }}
                   options={(Object.keys(resourceLabels) as ResourceKind[]).map(value => {
                     const count = selectedAsset.resourceCounts?.[value] ?? 0;
                     return { value, label: resourceLabels[value] + " (" + count + ")" };
@@ -833,6 +858,25 @@ export function AssetsTab({
               {sensitiveOnly && <p className="px-5 pt-3 text-xs text-slate-500 dark:text-slate-400">
                 字段命中表示观察到敏感数据流转，不能单独证明越权或泄露。
               </p>}
+              {coverage && resourceKind==="api" && <div className="space-y-2 border-b border-slate-200 px-5 py-4 text-xs dark:border-slate-800">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                  <span className="font-medium">报文覆盖率</span>
+                  <strong className="text-base tabular-nums text-cyan-700 dark:text-cyan-400">
+                    {coverage.total?(100*coverage.ready/coverage.total).toFixed(1)+"%":"—"}
+                  </strong>
+                  <span className="text-slate-500 dark:text-slate-400">当前资产 {coverage.ready} / {coverage.total} 个接口有可查看的报文</span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {(["","ready","logs","waiting","off","related"] as const).map(key=>
+                    key==="related"&&!coverage.related&&key!==packetFilter?null:
+                    <button key={key} type="button" aria-pressed={packetFilter===key}
+                      className="rounded-lg border border-slate-200 px-2.5 py-1.5 tabular-nums aria-pressed:border-cyan-500 aria-pressed:text-cyan-700 dark:border-slate-700 dark:aria-pressed:text-cyan-400"
+                      onClick={()=>{setPacketFilter(key);setEndpointPage(1);}}>
+                      {key?packetLabels[key]+" "+coverage[key]:"全部"}
+                    </button>)}
+                </div>
+                {coverage.related>0&&<p className="leading-5 text-slate-500 dark:text-slate-400">关联域名按节点、监听端口、方法和路径匹配。域名下的报文单独查看，不计入当前 IP 的覆盖率。</p>}
+              </div>}
               {resourceKind !== "api" && <p className="px-5 pt-3 text-xs text-slate-500 dark:text-slate-400">
                 {resourceKind === "missing" ? "仅记录到 404 或 410 响应，收到其他状态后会重新分类。" : "此类资源单独统计，保留风险检测和历史证据。"}
               </p>}
@@ -857,9 +901,10 @@ export function AssetsTab({
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-2">
                               <MethodBadge method={ep.method} />
-                              <span className="break-all font-mono text-sm font-medium text-slate-900 dark:text-slate-100">
+                              <button type="button" onClick={()=>showPackets({...ep,reason:ep.packet?.reason})} aria-haspopup="dialog"
+                                className="break-all text-left font-mono text-sm font-medium text-slate-900 hover:text-cyan-600 hover:underline dark:text-slate-100 dark:hover:text-cyan-400">
                                 {ep.normalizedPath}
-                              </span>
+                              </button>
                               <span className="text-xs text-slate-500 dark:text-slate-400">
                                 {ep.entries?.length ? ep.entries.join(" / ") : ep.observedPort ? `观测端口 ${ep.observedPort}` : "端口未上报"}
                               </span>
@@ -902,20 +947,35 @@ export function AssetsTab({
                                 <span>活跃事实 {ep.activeRiskFactsCount}</span>
                               </span>
 
+                              <button type="button" aria-haspopup="dialog" onClick={()=>showPackets({...ep,reason:ep.packet?.reason})}
+                                className="rounded border border-cyan-300 px-2 py-1 text-xs font-medium text-cyan-700 hover:bg-cyan-50 dark:border-cyan-900 dark:text-cyan-300 dark:hover:bg-cyan-950">
+                                {ep.packet&&ep.packet.status!=="ready"?"查看记录":"查看报文"}
+                              </button>
                               <span className="text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
                                 命中 {ep.hitCount} 次 · 最近{" "}
                                 {formatRelativeTime(ep.lastSeenAt)}
                               </span>
                             </div>
 
+                            {ep.packet&&<div className="mt-3 flex flex-wrap items-center gap-2 text-xs leading-5">
+                              <span className={ep.packet.status==="ready"?"font-semibold text-emerald-700 dark:text-emerald-400":"font-medium text-slate-700 dark:text-slate-300"}>
+                                {packetLabels[ep.packet.status]}
+                              </span>
+                              {ep.packet.status!=="ready"&&<span className="text-slate-500 dark:text-slate-400">{ep.packet.reason}</span>}
+                              {ep.packet.related&&<button type="button" aria-haspopup="dialog" className="break-all text-cyan-700 hover:underline dark:text-cyan-400"
+                                onClick={()=>{const link=ep.packet?.related;if(link)showPackets({...link,method:ep.method,normalizedPath:ep.normalizedPath});}}>
+                                查看关联域名 {ep.packet.related.host} →
+                              </button>}
+                            </div>}
                             {ep.members && <MemberDetails members={ep.members} entries={ep.entries??[]}/>}
                             {/* Sensitive Fields Tags */}
                             {ep.sensitiveFields.length > 0 && (
                               <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                                {ep.sensitiveFields.map((sf) => (
+                                {fieldTags(ep.sensitiveFields).map(([sf,...rest]) => (
                                   <span
                                     key={sf.id}
-                                    title={`${getDirectionLabel(sf.direction)} (${sf.direction}) · ${sf.jsonPath} · 单次最大 ${sf.maxBatchCount} 条 · 命中 ${sf.hitCount} 次${sf.dataType === "password" && sf.direction === "request_body" ? " · 采集点观察到密码字段，链路加密状态需单独核实" : ""}`}
+                                    title={[sf,...rest].map(f=>`${getDirectionLabel(f.direction)} · ${f.jsonPath} · 单次最大 ${f.maxBatchCount} 条 · 命中 ${f.hitCount} 次`).join("\n")+
+                                      (sf.dataType==="password" && sf.direction==="request_body"?" · 采集点观察到密码字段，链路加密状态需单独核实":"")}
                                     className={`inline-flex max-w-full flex-wrap items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium ${
                                       LEVEL_BADGE_CLASS[sf.level] ??
                                       LEVEL_BADGE_CLASS.L1
@@ -926,7 +986,8 @@ export function AssetsTab({
                                     <span className="font-mono text-[10px] opacity-80">
                                       ({getDirectionLabel(sf.direction)})
                                     </span>
-                                    {sensitiveOnly && <span className="break-all">{sf.jsonPath} · 单次最多 {sf.maxBatchCount} 条 · 命中 {sf.hitCount} 次</span>}
+                                    {!!rest.length && <span>{1+rest.length} 个字段</span>}
+                                    {sensitiveOnly && [sf,...rest].map(f=><span key={f.id} className="basis-full break-all">{f.jsonPath} · 单次最多 {f.maxBatchCount} 条 · 命中 {f.hitCount} 次</span>)}
                                   </span>
                                 ))}
                               </div>
@@ -972,6 +1033,7 @@ export function AssetsTab({
           </>
         )}
       </section>
+      {packets&&<EndpointPackets key={packets.id} endpoint={packets} close={()=>showPackets(undefined)}/>}
     </div>
   );
 }

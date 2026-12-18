@@ -8,7 +8,7 @@ import { BusinessHealthTab } from "@/components/BusinessHealthTab";
 import { MethodBadge } from "@/components/ui/MethodBadge";
 import { appPath } from "@/lib/app-path";
 import type { NavTabId } from "@/lib/ui-types";
-import { agents, behavior, findings, graphSample, health, inventory, network, overview, services } from "./samples";
+import { agents, behavior, demoSecurity, findings, graphSample, health, inventory, network, overview, services } from "./samples";
 
 const Overview = dynamic(() => import("@/components/OverviewTab").then(m=>m.OverviewTab));
 const Topology = dynamic(() => import("@/components/BusinessTopology").then(m=>m.BusinessTopology));
@@ -36,7 +36,7 @@ function DemoContent({tab,id}:{tab:Tab;id:string}) {
       sampleBrief={{tasks:findings.map(({service:s,rule})=>({id:s.id,businessName:s.name,importance:s.importance,
         severity:"high",stage:"working",assignee:s.owner,openedAt:new Date(Date.now()-600000).toISOString(),
         endedAt:null,uncertain:false,title:s.failures?"订单查询错误率升高":rule.name})).reverse(),
-        total:findings.length,unlinked:0,newApis:0,attacks:0,blocked:0,impacts:0}} onOpen={openAsset}
+        total:findings.length,unlinked:0,newApis:0,...demoSecurity()}} onOpen={openAsset}
       onNavigateTab={tab=>go(tab)} onIncidents={s=>go("incidents",s.id)}/>;
     case "overview": return <Overview sample={report} onSelectFact={openFact}
       onNavigateTab={(tab,context)=>go(tab,context?.assetId??context?.dataType??findings.find(f=>f.rule.code===context?.ruleCode)?.service.id)}/>;

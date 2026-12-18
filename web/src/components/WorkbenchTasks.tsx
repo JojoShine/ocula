@@ -8,6 +8,8 @@ type Task = {
   openedAt:string; endedAt:string|null; title:string; severity:string; uncertain:boolean;
 };
 export type Brief = {
+  attackHours?:{at:number;attempts:number;blocked:number;impacts:number}[];
+  risks?:number; urgent?:number;
   confirmed?:number; tasks:Task[]; total:number; unlinked:number; newApis:number; attacks:number; blocked:number; impacts:number;
 };
 const levels:Record<string,string>={critical:"严重",high:"高危",medium:"中危",low:"低危"};

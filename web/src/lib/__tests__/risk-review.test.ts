@@ -7,10 +7,10 @@ const flag = { direction:"response_body", dataType:"password", level:"L4", match
 const phone = {...flag, dataType:"cn_phone", jsonPath:"$.rows[*].phone"};
 const id = {...flag, dataType:"china_id_card", jsonPath:"$.rows[*].idNumber"};
 it("recognizes flag and policy keys without matching real credential fields or query parameters", () => {
-  for (const key of ["isPassword","password_enabled","passwordPolicy","pwdStatus","requirePassword","passwordMinLength"]) {
+  for (const key of ["isPass","is_pass","is-pass","isPassword","password_enabled","passwordPolicy","pwdStatus","requirePassword","passwordMinLength"]) {
     expect(isMetadataField({...flag,jsonPath:"$.rows[*]."+key})).toBe(true);
   }
-  for (const key of ["password","dbPassword","user_password","isPasswordHash","passwordPolicy.secret"]) {
+  for (const key of ["isPass.password","isPassHash","pass","password","dbPassword","user_password","isPasswordHash","passwordPolicy.secret"]) {
     expect(isMetadataField({...flag,jsonPath:"$."+key})).toBe(false);
   }
   expect(isMetadataField({...flag,direction:"query"})).toBe(false);

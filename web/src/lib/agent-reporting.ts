@@ -51,14 +51,14 @@ export function approval(options:ReturnType<typeof reportingOptions>,ids:string[
   return {scopes,fingerprint};
 }
 
-export async function reportingPolicy(db:Prisma.TransactionClient,collection:unknown) {
+export async function reportingPolicy(db:Prisma.TransactionClient,collection:unknown,catalog?:ReturnType<typeof reportingOptions>) {
   const config=reportingConfig(collection);
   if(!config)return null;
   const {passive,packets,revision,businessIds}=config;
   const disabled={passive:false,packets:false,scopes:[],revision};
   if(!passive&&!packets)return disabled;
   if(process.env.OCULA_VAULT_KEY?.trim() && desiredPolicy(collection).network){
-    const match=approval(await reportingCatalog(db,businessIds),businessIds);
+    const match=approval(catalog??await reportingCatalog(db,businessIds),businessIds);
     if(match && match.fingerprint===config.fingerprint)return {passive,packets,revision,scopes:match.scopes};
   }
   return {...disabled,revision:"paused"};

@@ -23,7 +23,7 @@ export const agents = [
 ];
 
 export const inventory: Inventory = {
-  systems:services.map(s=>({...s, unit:s.owner, environment:"生产", apis:1, alerts:0, accessUrl:null,
+  systems:services.map((s,i)=>({...s, collectors:[{key:"agent:"+i%3,name:agents[i%3].name,source:agents[i%3].source,state:"正常",reason:"采集中"}], unit:s.owner, environment:"生产", apis:1, alerts:0, accessUrl:null,
     resources:[s.id], rules:[{host:s.host}], state:"正常", success:100, total:100})),
   resources:services.map(s=>({key:s.id,name:s.name+" · HTTPS",type:"HTTPS",host:s.host,
     state:"正常",alerts:0,total:100,success:100,successMs:s.ms*100})),
@@ -36,7 +36,20 @@ export const inventory: Inventory = {
   monitorHosts:[], unassigned:0, conflicts:0, rows:[], count:services.length, page:1, total:services.length,
 };
 
+const recentRequests = [1830,2174,2493,2064,1910,2080,2580,2220,2470,2350];
+const recentErrors = [22,37,49,35,27,30,35,57,48,43];
 export const health = {
+  agents:{healthy:agents.length,total:agents.length},
+  trend:Array.from({length:60},(_,i)=>{
+    const requests=recentRequests[i-50] ?? Math.round(1510 + i*10 + 380*Math.sin(i/3) + 150*Math.cos(i*1.8)
+      + 980*Math.exp(-(((i-17)/2)**2)) + 690*Math.exp(-(((i-40)/2)**2)));
+    const failures=recentErrors[i-50] ?? 0;
+    const redirect=Math.round(requests*.045);
+    const clientErrors=Math.round(requests*(.03+.015*Math.sin(i*.5)));
+    return {requests,known:requests,failures,redirect,clientErrors,success:requests-redirect-clientErrors-failures,
+      bytes:requests*Math.round(3600+1300*Math.sin(i/4)),sensitive:Math.round(requests*(.011+.007*Math.cos(i/3)))};
+
+  }),
   at:0, systems:businessHealth(inventory.systems, inventory.resources,
     new Map(services.map(s=>[s.id,{businessId:s.id,host:s.host,observedPort:443,method:s.method,normalizedPath:s.path}])),
     services.flatMap(s=>[s.failures,Math.floor(s.failures*.8),0].map((failures,index)=>({
@@ -54,6 +67,16 @@ export const findings = [
   {service:services[0], rule:BEHAVIOR_RULES[0], dataType:"email", label:"电子邮箱", field:"buyer.email",
     reason:"5 分钟内请求 2,840 次，达到同期中位数 355 次的 8 倍。", evidence:"a***@example.com", count:12, score:78},
 ];
+
+export function demoSecurity() {
+  const start=Date.now()-DAY;
+  const attackHours=[2,4,7,3,0,1,1,5,11,8,4,3,7,15,18,8,6,5,9,14,24,12,7,5].map((n,i)=>{
+    const blocked=Math.round(n*(.45+.27*Math.sin(i)));
+    return {at:start+i*3600000,attempts:n-blocked,blocked,impacts:0};
+  });
+  return {attackHours,attacks:attackHours.reduce((sum,h)=>sum+h.attempts+h.blocked,0),
+    blocked:attackHours.reduce((sum,h)=>sum+h.blocked,0),impacts:0,risks:findings.length,urgent:1};
+}
 
 export function overview(): OverviewResponse {
   const now = Date.now();

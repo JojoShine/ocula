@@ -29,6 +29,7 @@ const (
 
 // SniffConfig configures passive AF_PACKET HTTP sniffing.
 type SniffConfig struct {
+	Flows               *FlowMeter
 	Iface               string
 	Ports               string
 	OculaBasePath       string
@@ -450,8 +451,9 @@ func (r *HTTPStreamReassembler) tryParseFlowLocked(flow *tcpFlow, now time.Time)
 		ev.ReportingRevision = revision
 		if passive || packets {
 			if packets {
-				ev.Packet = riskPacket(headReq, resHeaders, resBody, resBytes, resTruncated)
+				ev.Packet = riskPacket(headReq, resHeaders, resBody, resBytes, resTruncated, &ev.PasswordCheck)
 				ev.HasPacket = ev.Packet != nil
+				ev.SampleReady = ev.HasPacket && (ev.Packet.RequestBody != "" || ev.Packet.ResponseBody != "" || ev.Packet.QueryString != "" || !ev.Packet.Truncated)
 				// The ordinary receipt must never carry query values or a free-form
 				// response preview alongside the separately requested evidence.
 				ev.MaskedRequest.MaskedQuery = ""

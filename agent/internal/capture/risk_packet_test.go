@@ -52,3 +52,23 @@ func TestPacketRejectsOpaqueAndPartialBodies(t *testing.T) {
 		}
 	}
 }
+
+func TestScopedChecksDoNotRetainSecrets(t *testing.T) {
+	for _, tt := range []struct {
+		input string
+		form  bool
+		want  string
+	}{
+		{`{"password":"123456","openid":"opaque","cookie":"secret"}`, false, "common"},
+		{`new_password=Z5v39&token=secret`, true, "short"},
+		{`{"nested":{"pwd":"Z5v39Lz+Q!!"}}`, false, "unflagged"},
+		{`{"password":"******"}`, false, "unknown"},
+		{`{"passwordPolicy":true}`, false, ""},
+	} {
+		check := ""
+		out, ok := checkedFields(tt.input, tt.form, &check)
+		if !ok || check != tt.want || strings.Contains(out, "123456") || strings.Contains(out, "Z5v39") || strings.Contains(out, "secret") || strings.Contains(out, "opaque") {
+			t.Fatal("unsafe assessment")
+		}
+	}
+}

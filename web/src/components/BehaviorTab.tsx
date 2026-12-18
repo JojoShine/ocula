@@ -106,7 +106,7 @@ export function BehaviorDetail({ endpointId, endpoint, range, onSelectFact, samp
     </details>}
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="font-semibold">访问趋势</h3>{!range && <Range days={days} change={setLocal} />}
-      <span className={muted}>{!d.mature ? "观察期 · 未满 7 天" : !d.ref ? "同期样本不足 3 天" : "已建立同期基线"}</span>
+      <span className={muted}>{!d.mature ? "观察期 · 未满 7 天" : !d.ref ? "同期需满 3 天、6 个有效窗口" : "已建立同期基线"}</span>
     </div>
     <div className="grid grid-cols-2 gap-3 rounded-lg bg-slate-50 p-3 sm:grid-cols-3 xl:grid-cols-5 dark:bg-slate-800/40">
       {[
@@ -122,10 +122,10 @@ export function BehaviorDetail({ endpointId, endpoint, range, onSelectFact, samp
         </div>
       ))}
     </div>
-    <p className={accent}>最近 5 分钟 {d.current} 次{d.ref && ` · 近 ${d.ref.days} 天同期中位数 ${d.ref.median} 次（${d.ref.samples} 天） · ${(d.current / d.ref.median).toFixed(1)} 倍`}</p>
+    <p className={accent}>最近 5 分钟可比用户请求 {d.current} 次{d.ref && ` · 近 ${d.ref.days} 天同期中位数 ${d.ref.median} 次（${d.ref.samples} 天） · ${(d.current / d.ref.median).toFixed(1)} 倍`}</p>
     <div className={muted}>
       <div className="flex flex-wrap justify-between gap-2"><span>每 {days === 1 ? "小时" : days === 7 ? "6 小时" : "天"}请求数 · 上限 {max}</span>
-        <span><b className={accent}>■ 实际</b>　<b className="text-amber-600 dark:text-amber-300">━ 同期中位数</b>　<b className="text-rose-500">■ 异常</b></span>
+        <span><b className={accent}>■ 可比用户请求</b>　<b className="text-amber-600 dark:text-amber-300">━ 同期中位数</b>　<b className="text-rose-500">■ 异常</b></span>
       </div>
       <div className="my-2 flex h-32 items-end gap-1 border-y border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950/50">
         {d.trend.map(t => <div key={t.time} className="relative flex h-full flex-1 items-end hover:bg-slate-400/15"
@@ -150,6 +150,7 @@ export function BehaviorDetail({ endpointId, endpoint, range, onSelectFact, samp
 }
 
 export function BehaviorTab({ onSelectFact, sample, initialEndpoint }: { initialEndpoint?: string; sample?: BehaviorSample; onSelectFact: (id: string) => void }) {
+  const [reads,toggle]=useState(false);
   const [days, setDays] = useState(1);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
@@ -165,9 +166,11 @@ export function BehaviorTab({ onSelectFact, sample, initialEndpoint }: { initial
         <Input value={search} placeholder="搜索域名或接口路径" aria-label="搜索域名或接口路径"
           leftIcon={<Search size={16} />} containerClassName="sm:w-72" maxLength={128}
           onChange={e => { setSearch(e.target.value); setPage(1); }} />
+        {!sample && <button aria-expanded={reads} className={"rounded-lg border px-3 py-2 text-xs "+accent} onClick={()=>toggle(!reads)}>{reads?"收起":"查看"}集中读取、分批读取与下载</button>}
         <Range days={days} change={n => { setDays(n); setPage(1); }} />
       </div>
-      <p className={muted + " shrink-0 px-1 leading-5"}>统计实时探针采集的公网及暴露范围未知接口，排除日志和回放。按工作日、周末分组，优先比较近 7 天同时段，样本不足时扩至 30 天。匿名主体按 IP 统计。</p>
+      {reads && !sample && <Reads key={days} days={days} select={q=>{setSearch(q);setSelected("");setPage(1);toggle(false);}}/>}
+      <p className={muted + " shrink-0 px-1 leading-5"}>统计公网及暴露范围未知接口，包含统一 Agent 合并的访问日志，排除回放。按工作日、周末分组，优先比较近 7 天同时段，样本不足时扩至 30 天。匿名主体按 IP 统计。</p>
       {!rows || !current ? (
         <div role="status" className={panel + " border-dashed p-8 text-center " + muted}>
           {state?.error || (!rows ? "加载接口中…" : "所选时段暂无匹配的实时流量。")}
@@ -210,4 +213,32 @@ export function BehaviorTab({ onSelectFact, sample, initialEndpoint }: { initial
       )}
     </section>
   );
+}
+
+type ReadSignal={occurredAt:string;host:string;method:string;normalizedPath:string;resourceKind:string;name:string|null;code:string;reason:string;total:number};
+function Reads({days,select}:{days:number;select:(q:string)=>void}){
+  const [page,change]=useState(1);
+  const [rows,set]=useState<ReadSignal[]>();
+  const [error,fail]=useState("");
+  useEffect(()=>{
+    const c=new AbortController();
+    set(undefined);fail("");
+    apiFetch<{rows:ReadSignal[]}>("/api/v1/behavior/reads?days="+days+"&page="+page+"&pageSize=10",{signal:c.signal})
+      .then(r=>{if(!c.signal.aborted)set(r.rows);})
+      .catch(e=>{if(!c.signal.aborted)fail(e instanceof Error?e.message:"读取失败");});
+    return ()=>c.abort();
+  },[days,page]);
+  return <section className={panel+" shrink-0 space-y-4 p-4"}>
+    <h3 className="font-semibold">全部接口与文件 · 近 {days} 天的读取线索</h3>
+    <p className={muted+" leading-5"}>同一节点和接口的 5 分钟窗口内，集中读取超过 100 个不同高敏值，分批读取至少 5 批且去重达到 30 个，重复下载至少 3 次且合计达到 50 MiB。后两项要求同一凭据，默认仅观察。</p>
+    {!rows?.length ? <p role="status">{error || (rows?"暂无读取线索":"加载中…")}</p> :
+      <div className="max-h-64 divide-y divide-slate-200 overflow-auto dark:divide-slate-800">{rows.map((r,i)=>
+        <article key={i} className="space-y-2 py-3">
+          <p className={muted}>{formatDateTime(r.occurredAt)} · {r.name} · {BEHAVIOR_RULES.find(rule=>rule.code===r.code)?.name}</p>
+          {r.resourceKind==="api"?<button className={accent+" break-all text-left"} onClick={()=>select(r.method+" "+r.host+r.normalizedPath)}>{r.method} {r.host}{r.normalizedPath}</button>
+            :<p className="break-all">{r.method} {r.host}{r.normalizedPath}</p>}
+          <p>{r.reason}</p>
+        </article>)}</div>}
+    {!!rows?.length && <Pagination compact page={page} pageSize={10} total={rows[0].total} onPageChange={change}/>}
+  </section>;
 }

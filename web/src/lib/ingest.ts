@@ -1,4 +1,6 @@
-import { KEY_LABEL, keyReview, QUERY_RULE, queryAssessment, AUTH_REVIEW, PII_REVIEW, authClue, businessIdentifier, passiveReview, ambiguousNumber, credentialContext, distinctResponseCount, isMetadataField, RESPONSE_RULES, reviewHit, SHADOW_FLOW, type RiskReview } from "./risk-review";
+import { visitSource } from "./attack-trace";
+import { changeField, detectorVersion, fieldConcern, signalRank } from "./field-review";
+import { KEY_LABEL, keyReview, QUERY_RULE, queryAssessment, AUTH_REVIEW, PII_REVIEW, authClue, businessIdentifier, passiveReview, ambiguousNumber, credentialContext, distinctResponseCount, passwordMetadata, isMetadataField, RESPONSE_RULES, reviewHit, SHADOW_FLOW, type RiskReview } from "./risk-review";
 import { runtimeRules, matchThresholds } from "./runtime-rules";
 import type { BehaviorRuleCode } from "./behavior-rules";
 import { classify, responseKind } from "./endpoint-kind";
@@ -36,6 +38,7 @@ import {
   sanitizeText,
 } from "./detector";
 import { BASIC_AUTH_MASK, WEAK_PASSWORD_MASK } from "./websec";
+import { reserveSamples, type SampleCandidate } from "./endpoint-samples";
 import { CLEARTEXT_PASSWORD_RULE, isCredentialSubmission } from "./credential-evidence";
 import { sanitizeRequestBodyPreview } from "./request-packet";
 import {
@@ -861,8 +864,8 @@ function evaluateBuiltinRules(
     LOGIN_AUTH_PATH_REGEX.test(event.rawPath);
   if (isLoginAuthPath && enabled.has("LOGIN_BRUTE_FORCE_BURST")) {
     const hasPasswordKey =
-      (event.requestKeys ?? []).some((k) => LOGIN_PASSWORD_KEY_REGEX.test(k)) ||
-      (event.maskedRequest?.queryKeys ?? []).some((k) => LOGIN_PASSWORD_KEY_REGEX.test(k)) ||
+      (event.requestKeys ?? []).some((k) => !passwordMetadata(k) && LOGIN_PASSWORD_KEY_REGEX.test(k)) ||
+      (event.maskedRequest?.queryKeys ?? []).some((k) => !passwordMetadata(k) && LOGIN_PASSWORD_KEY_REGEX.test(k)) ||
       findings.some((f) => f.dataType === "password") ||
       groupedSignals.has("weak_password");
     const isAuthFailureOrPasswordSubmit =
@@ -1150,6 +1153,7 @@ export class PrismaIngestStore implements IngestStore {
 }
 
 export interface IngestOptions {
+  samplePackets?:boolean;
   businessRequests?: {index:number;id:string;packet?:boolean}[];
   packetScope?:(host:string,path:string,port:number)=>boolean;
   liveTraffic?: boolean;
@@ -1211,7 +1215,10 @@ export async function ingestEvents(
   })) as WhitelistRecord[];
   const nowMs = options.nowMs ?? Date.now();
 
-  for (const [index,event] of events.entries()) {
+  const candidatesForSampling=new Map<string,SampleCandidate>();
+  for (const [index,input] of events.entries()) {
+    const ip=agentId && (input.quality?.peerIp || input.attackTrace?.peerIp) ? visitSource(input,agentId).sourceIp : null;
+    const event=ip && ip!==input.sourceIp ? {...input,sourceIp:ip,...(input.authType==="none" && {actorHash:""})} : input;
     const occurredAt = new Date(event.occurredAt);
     const occurredAtMs = Number.isNaN(occurredAt.getTime()) ? Date.now() : occurredAt.getTime();
     const safeOccurredAt = Number.isNaN(occurredAt.getTime()) ? new Date(occurredAtMs) : occurredAt;
@@ -1277,7 +1284,9 @@ export async function ingestEvents(
     // A visible non-policy value on a monitored configuration route still warrants review.
     const policyText = raw?.responseBody || raw?.responseSnippet || event.maskedResponseSnippet;
     const unexpectedPolicy = policyText && /"password_policy"\s*:\s*"(?!basic"|strict"|standard"|\[REDACTED)[^"]+"/i.test(policyText);
-    const sanitizedFindings = sanitizeFindings(findings.filter(f => !isMetadataField(f) ||
+    const pending:IngestFinding[]=[];
+    const sanitizedFindings: IngestFinding[]=[];
+    const candidates = sanitizeFindings(findings.filter(f => !isMetadataField(f) ||
       (unexpectedPolicy && isPasswordPolicyFinding(f))));
     const sanitizedSignals = sanitizeSecuritySignals(event.securitySignals);
 
@@ -1393,11 +1402,79 @@ export async function ingestEvents(
               lastSeenAt: safeOccurredAt,
             },
           });
+      // 3. Upsert SensitiveField & FLOWS_DATA edges
+      if (snapshot) for (const finding of candidates) {
+        const concern=unexpectedPolicy && isPasswordPolicyFinding(finding) ? null : fieldConcern(finding,resourceKind,normalizedPath);
+        const rank=signalRank(finding,concern);
+        const existingField = await db.sensitiveField.findUnique({
+          where: {
+            endpointId_direction_jsonPath_dataType: {
+              endpointId: endpoint.id,
+              direction: finding.direction,
+              jsonPath: finding.jsonPath,
+              dataType: finding.dataType,
+            },
+          },
+        });
+        const sensitiveField = existingField
+          ? await db.sensitiveField.update({
+              where: { id: existingField.id },
+              data: {
+                ...(safeOccurredAt >= existingField.lastSeenAt && {lastAgentId:agentId,detectorVersion}),
+                signalRank: Math.max(rank,existingField.signalRank),
+                level: higherLevel(existingField.level, finding.level),
+                maxBatchCount: Math.max(existingField.maxBatchCount, finding.matchedCount),
+                hitCount: existingField.hitCount + 1,
+                lastSeenAt: maxDate(existingField.lastSeenAt, safeOccurredAt),
+              },
+            })
+          : await db.sensitiveField.create({
+              data: {
+                endpointId: endpoint.id,
+                direction: finding.direction,
+                jsonPath: finding.jsonPath,
+                dataType: finding.dataType,
+                detectorVersion,lastAgentId:agentId,signalRank:rank,
+                reviewState:concern?"pending":"active",reviewReason:concern,
+                level: finding.level,
+                maxBatchCount: finding.matchedCount,
+                hitCount: 1,
+                lastSeenAt: safeOccurredAt,
+              },
+            });
+        result.sensitiveFieldsUpserted += 1;
+        if (existingField && sensitiveField.reviewState==="excluded" && rank>=2 &&
+            rank>existingField.signalRank && safeOccurredAt>existingField.lastSeenAt) {
+          await changeField(db,sensitiveField,{state:"pending",reason:"出现更强的独立识别信号",actor:"system"});
+        }
+        if (sensitiveField.reviewState==="excluded") continue;
+        if (sensitiveField.reviewState==="pending") {
+          pending.push(finding);
+          continue;
+        }
+        sanitizedFindings.push(finding);
+        await upsertGraphEdge(
+          db,
+          "endpoint",
+          endpoint.id,
+          "FLOWS_DATA",
+          "sensitive_field",
+          sensitiveField.id,
+          safeOccurredAt,
+          {
+            direction: finding.direction,
+            dataType: finding.dataType,
+            level: sensitiveField.level,
+          }
+        );
+        result.edgesUpserted += 1;
+      }
+      let visitId:string|undefined;
       const visits = eligible ? await recordVisit({
         endpointId:endpoint.id, agentId, event, findings:sanitizedFindings, path:normalizedPath,
         host:observedPort ? host+":"+observedPort : host, anonymous:eventAuthType==="none", now:nowMs,
-        enabled:code=>resourceKind==="api" && !!snapshot?.rules.has(code),
-        unified:{tx:db,source,match},
+        enabled:code=>(resourceKind==="api" || (resourceKind==="file" && code==="BEHAVIOR_DOWNLOAD")) && !!snapshot?.rules.has(code),
+        unified:{tx:db,source,match,saved:id=>{visitId=id;}},
       }) : [];
       if (!counted) {
         await upsertGraphEdge(db, "asset", asset.id, "EXPOSES", "endpoint", endpoint.id, safeOccurredAt, {
@@ -1405,12 +1482,12 @@ export async function ingestEvents(
         });
         result.edgesUpserted += 1;
       }
-      return {asset, endpoint, resourceKind, visits};
+      return {asset, endpoint, resourceKind, visits, visitId};
     };
     const observed = options.unifiedSource && !options.db
       ? await prisma.$transaction(observe) : await observe(db);
     if (!observed) continue;
-    const {asset,endpoint,resourceKind,visits} = observed;
+    const {asset,endpoint,resourceKind,visits,visitId} = observed;
     result.endpointsUpserted += 1;
 
     if (!snapshot) continue;
@@ -1439,65 +1516,13 @@ export async function ingestEvents(
       result.edgesUpserted += 1;
     }
 
-    // 3. Upsert SensitiveField & FLOWS_DATA edges
-    for (const finding of sanitizedFindings) {
-      const existingField = await db.sensitiveField.findUnique({
-        where: {
-          endpointId_direction_jsonPath_dataType: {
-            endpointId: endpoint.id,
-            direction: finding.direction,
-            jsonPath: finding.jsonPath,
-            dataType: finding.dataType,
-          },
-        },
-      });
-
-      const sensitiveField = existingField
-        ? await db.sensitiveField.update({
-            where: { id: existingField.id },
-            data: {
-              level: higherLevel(existingField.level, finding.level),
-              maxBatchCount: Math.max(existingField.maxBatchCount, finding.matchedCount),
-              hitCount: existingField.hitCount + 1,
-              lastSeenAt: maxDate(existingField.lastSeenAt, safeOccurredAt),
-            },
-          })
-        : await db.sensitiveField.create({
-            data: {
-              endpointId: endpoint.id,
-              direction: finding.direction,
-              jsonPath: finding.jsonPath,
-              dataType: finding.dataType,
-              level: finding.level,
-              maxBatchCount: finding.matchedCount,
-              hitCount: 1,
-              lastSeenAt: safeOccurredAt,
-            },
-          });
-      result.sensitiveFieldsUpserted += 1;
-
-      await upsertGraphEdge(
-        db,
-        "endpoint",
-        endpoint.id,
-        "FLOWS_DATA",
-        "sensitive_field",
-        sensitiveField.id,
-        safeOccurredAt,
-        {
-          direction: finding.direction,
-          dataType: finding.dataType,
-          level: sensitiveField.level,
-        }
-      );
-      result.edgesUpserted += 1;
-    }
-
     // 4. Evaluate built-in rules
     const plaintextHttp = options.sniffTraffic ? event.plaintextHttp : undefined;
+    // Weak candidates can provide observation-only hints, never increase a trusted hit's count.
+    const hintsOnly=!sanitizedFindings.length && pending.length>0;
     const ruleHits = evaluateBuiltinRules(
       { ...event, authType: eventAuthType, plaintextHttp },
-      sanitizedFindings,
+      hintsOnly?pending:sanitizedFindings,
       sanitizedSignals,
       {
         id: endpoint.id,
@@ -1515,7 +1540,7 @@ export async function ingestEvents(
       ruleHits.push(...await recordVisit({
         endpointId: endpoint.id, agentId, event, findings: sanitizedFindings, path: normalizedPath,
         host: observedPort ? host + ":" + observedPort : host, anonymous: eventAuthType === "none", now: nowMs,
-        enabled: code => resourceKind === "api" && ruleMap.has(code),
+        enabled: code => (resourceKind==="api" || (resourceKind==="file" && code==="BEHAVIOR_DOWNLOAD")) && ruleMap.has(code),
       }));
     }
     if (options.attackAuditTrusted && event.attackRequestId && event.traversalAudit?.length &&
@@ -1635,7 +1660,12 @@ export async function ingestEvents(
         hit.severityOverride = "low";
         hit.titleOverride = `凭证使用场景待核实 (${method} ${normalizedPath})`;
       }
-      const observeOnly = (automatic && (query?.review.confidence==="watch" || shadow || ambiguous || hit.review?.confidence==="watch")) || !!linked;
+      const pendingOnly=hintsOnly && hit.matchedFindings.length>0 && !hit.matchedSignals?.length;
+      if(pendingOnly){
+        review={confidence:"watch",reason:"字段识别依据不足，请先在资产详情复核。"};
+        hit.severityOverride="low";
+      }
+      const observeOnly = pendingOnly || (automatic && (query?.review.confidence==="watch" || shadow || ambiguous || hit.review?.confidence==="watch")) || !!linked;
       const persist = async (db: PrismaClientLike, scoped: boolean) => {
         const traversalImpact = scoped ? await recordTraversalObservation(db, event, {
           assetId: asset.id, agentId, service: `${asset.id}:${observedPort}`, method, path: normalizedPath,
@@ -1715,6 +1745,7 @@ export async function ingestEvents(
         const createdEvidence = await db.factEvidence.create({
           data: {
             factId: fact.id,
+            ...(requestBusiness && requestPacket && visitId && {visitId}),
             occurredAt,
             agentId,
             sourceIp: event.sourceIp ? sanitizeText(event.sourceIp) : null,
@@ -1726,6 +1757,8 @@ export async function ingestEvents(
             matchedCount: scoped ? 1 : hit.affectedRecords,
             maskedRequestJson: hit.behavior ? { behavior: hit.behavior } : traversalImpact ? { attackOutcome: traversalImpact.reason } : {
               ...evidencePayload.maskedRequestJson,
+              ...(source==="network" && event.hasPacket && event.passwordCheck && {passwordCheck:event.passwordCheck}),
+              fieldRefs: hit.matchedFindings.map(({dataType,direction,jsonPath})=>({dataType,direction,jsonPath})),
               ...(artifactSha256 && {artifactSha256}),
               ...(hit.code === CLEARTEXT_PASSWORD_RULE.code && plaintextHttp ? { plaintextHttp } : review && { riskReview: review }),
               ...(requestBusiness && { businessPendingUntil: Date.now() + 60000, ...(requestPacket && {packetPending:true}) }),
@@ -1772,7 +1805,27 @@ export async function ingestEvents(
         await persist(db, hit.code === TRAVERSAL_RULE);
       }
     }
+
+    // Watch-only hits do not request evidence. Only skip an ordinary sample if
+    // this exchange already has a packet receipt, not merely a rule match.
+    if(options.samplePackets && options.businessRequests && visitId && !candidatesForSampling.has(endpoint.id) &&
+      source==="network" && agentId && event.hasPacket && event.sampleReady && resourceKind==="api" &&
+      !options.businessRequests.some(r=>r.index===index && r.packet) &&
+      !asset.inventoryExcluded && asset.exposure!=="internal" &&
+      options.packetScope?.(host,normalizedPath,observedPort)){
+      candidatesForSampling.set(endpoint.id,{index,visitId,agentId,endpointId:endpoint.id,occurredAt:safeOccurredAt,
+        authType:eventAuthType,httpStatus:event.statusCode,passwordCheck:event.passwordCheck});
+    }
   }
 
+  if(candidatesForSampling.size && options.businessRequests && options.businessRequests.length<100){
+    try{
+      const samples=await reserveSamples(prisma,[...candidatesForSampling.values()],100-options.businessRequests.length);
+      options.businessRequests.push(...samples);
+    }catch{
+      // A failed sample transaction must not replay an accepted visit.
+      console.warn("[ocula] endpoint sample reservation failed");
+    }
+  }
   return result;
 }

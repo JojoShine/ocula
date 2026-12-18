@@ -1,0 +1,13 @@
+[Unit]
+Description=Ocula local socket ownership queries
+
+[Socket]
+ListenStream=/run/ocula-flow-owner.sock
+SocketUser=ocula-agent
+SocketGroup=ocula-agent
+SocketMode=0600
+RemoveOnStop=yes
+Backlog=4
+
+[Install]
+WantedBy=sockets.target

@@ -30,6 +30,8 @@ const FactsTab = dynamic(() => import("@/components/FactsTab").then(m => m.Facts
 const DevicesTab = dynamic(() => import("@/components/DevicesTab").then(m => m.DevicesTab), { loading: TabLoading });
 const MonitorsTab = dynamic(() => import("@/components/MonitorsTab").then(m => m.MonitorsTab), { loading: TabLoading });
 const NetworkTab = dynamic(() => import("@/components/NetworkTab").then(m => m.NetworkTab), { loading: TabLoading });
+const BaselinesTab = dynamic(() => import("@/components/BaselinesTab"), { loading: TabLoading });
+const ObservationsTab = dynamic(() => import("@/components/ObservationsTab"), { loading: TabLoading });
 const BehaviorTab = dynamic(() => import("@/components/BehaviorTab").then(m => m.BehaviorTab), { loading: TabLoading });
 const AttackEventsTab = dynamic(() => import("@/components/AttackEventsTab").then(m => m.AttackEventsTab), { loading: TabLoading });
 const GraphExplorerTab = dynamic(() => import("@/components/GraphExplorerTab"), { loading: TabLoading });
@@ -52,6 +54,7 @@ export default function HomePage() {
   const [fromHome, setFromHome] = useState(false);
   const [unlinked, setUnlinked] = useState(false);
   const [fromBusiness, setFromBusiness] = useState(false);
+  const [sessionAgent,setSessionAgent] = useState<string>();
   const [businessId, setBusinessId] = useState("");
   const [incidentScope, setIncidentScope] = useState<{id:string;name:string}>();
   const [monitorId, setMonitorId] = useState("");
@@ -94,6 +97,21 @@ export default function HomePage() {
   useEffect(() => {
     void checkAuth();
   }, [checkAuth]);
+
+  useEffect(()=>{
+    if (!authenticated) return;
+    const open=()=>{
+      const id=/^#incident=([a-zA-Z0-9_-]{1,100})$/.exec(window.location.hash)?.[1];
+      if (!id) return;
+      setIncidentScope(undefined);
+      setIncidentId(id);
+      setActiveTab("incidents");
+      window.history.replaceState(window.history.state,"",window.location.pathname+window.location.search);
+    };
+    open();
+    window.addEventListener("hashchange",open);
+    return ()=>window.removeEventListener("hashchange",open);
+  },[authenticated]);
 
   const viewingInbox = activeTab === "inbox";
   useEffect(()=>{
@@ -173,6 +191,7 @@ export default function HomePage() {
   }, [activeTab, deviceView]);
 
   const handleSidebarTabChange = useCallback((tab: NavTabId) => {
+    setSessionAgent(undefined);
     setFromHome(false);
     setUnlinked(false);
     setFromBusiness(false);
@@ -189,6 +208,11 @@ export default function HomePage() {
     }
     navigateDevice(tab);
   }, [navigateDevice]);
+
+  function configureSessions(id?:string) {
+    handleSidebarTabChange("agents");
+    setSessionAgent(id);
+  }
 
   const handleSelectFact = useCallback(
     (factId: string, options?: { focusFromGraph?: boolean }) => {
@@ -339,9 +363,12 @@ export default function HomePage() {
       {activeTab === "alerts" && <AlertsTab key={refreshKey+"-"+unlinked} unlinked={unlinked} onFact={handleSelectFact}
         onService={id=>{setFromBusiness(false);setMonitorId(id);setActiveTab("monitors");}}
         onDevice={id=>navigateDevice("devices",{id,fromAlerts:true})} />}
+      {activeTab === "baselines" && <BaselinesTab key={refreshKey} />}
+      {activeTab === "observations" && <ObservationsTab key={refreshKey} onConfigure={configureSessions} />}
       {activeTab === "behavior" && <BehaviorTab key={refreshKey} onSelectFact={handleSelectFact} />}
       {activeTab === "devices" && <DevicesTab key={refreshKey} view={deviceView} navigate={navigateDevice} />}
-      {activeTab === "network" && <NetworkTab key={refreshKey} />}
+      {activeTab === "network" && <NetworkTab key={refreshKey} username={username}
+        onConfigure={configureSessions} />}
       {activeTab === "attack-events" && <AttackEventsTab initialImpact={priorityView} key={refreshKey} onFact={handleSelectFact}
         onIncident={id=>{setIncidentScope(undefined);setIncidentId(id);setActiveTab("incidents");}}/>}
       {activeTab === "scans" && (
@@ -351,7 +378,7 @@ export default function HomePage() {
           onScanCompleted={handleDataImported}
         />
       )}
-      {activeTab==="agents" && !role && <CollectorsTab management/>}
+      {activeTab==="agents" && !role && <CollectorsTab management sessionAgent={sessionAgent}/>}
       {activeTab === "collectors" && (
         <CollectorsTab onAgents={()=>handleSidebarTabChange("agents")} onDataImported={handleDataImported} onAttacks={()=>handleSidebarTabChange("attack-events")} onFact={id=>handleSelectFact(id,{focusFromGraph:true})} />
       )}

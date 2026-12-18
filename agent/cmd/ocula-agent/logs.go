@@ -8,6 +8,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -63,6 +65,9 @@ func runLogs(cfg AgentConfig, logger *log.Logger) error {
 		config.Modules = modules.status
 		if !cfg.DryRun {
 			config.Reporting = &modules.reporting
+			if runtime.GOOS == "linux" && strings.HasPrefix(cfg.Server, "https://") {
+				config.Flows = &modules.flows
+			}
 		}
 		config.OnPolicy = modules.apply
 		config.BatchSize = cfg.BatchSize

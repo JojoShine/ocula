@@ -15,7 +15,7 @@ const panel = "rounded-xl border border-slate-200 bg-white dark:border-slate-800
 const muted = "text-xs leading-5 text-slate-500 dark:text-slate-400";
 const button = "inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 hover:border-cyan-500 dark:border-slate-700";
 const link = "inline-flex items-center gap-1 text-cyan-700 hover:underline dark:text-cyan-300";
-const kinds:Record<string,string> = {traffic:"5xx 异常",risk:"API 风险",host:"主机告警",service:"服务与 SNMP"};
+const kinds:Record<string,string> = {observation:"流量研判",traffic:"5xx 异常",risk:"API 风险",host:"主机告警",service:"服务与 SNMP"};
 const levels:Record<string,string> = {critical:"严重",high:"高",medium:"中",low:"低"};
 const statuses = {open:"未结案",mine:"我负责的",active:"信号活跃",ended:"信号已结束",closed:"已结案",feedback:"误报反馈",all:"全部"};
 type Props = {initialScope?:{id:string;name:string};initialId?:string;onFact?:(id:string)=>void};
@@ -135,6 +135,7 @@ function Workflow({item,refresh}:{item:IncidentDetail;refresh:()=>void}) {
       <button disabled={busy} className={primary}>提交复盘并结案</button>
     </form>}
     {error && <p role="alert" className="text-rose-600 dark:text-rose-300">{error}</p>}
+    {item.wecom && <p className={muted}>企业微信 · {!item.wecom.configured?"未配置群机器人":item.wecom.link?"已配置群机器人与事件链接":"已配置群机器人，未配置有效的控制台 HTTPS 地址"}</p>}
     {!!item.activities.length && <ol className="max-h-80 space-y-3 overflow-auto border-t border-slate-200 pt-3 dark:border-slate-800">
       {[...item.activities].reverse().map(a=><li key={a.id}>
         <p className={muted+" break-all"}>{formatDateTime(a.at)} · {a.actor} · {actions[a.action]}{a.delivery && " · 群通知"+deliveries[a.delivery]}

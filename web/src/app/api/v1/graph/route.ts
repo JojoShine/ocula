@@ -1,3 +1,4 @@
+import { visibleFields } from "@/lib/field-review";
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
@@ -256,7 +257,7 @@ export async function GET(req: Request) {
 
   // Mode 1: Reverse lineage by dataType (SensitiveField -> ApiEndpoint -> Asset + RiskFact -> RiskRule)
   if (dataType) {
-    const sfWhere: Prisma.SensitiveFieldWhereInput = {
+    const sfWhere: Prisma.SensitiveFieldWhereInput = { ...visibleFields,
       dataType,
       endpoint: {
         asset: { inventoryExcluded: false },
@@ -348,7 +349,7 @@ export async function GET(req: Request) {
         rule: true,
         endpoint: {
           include: {
-            sensitiveFields: {
+            sensitiveFields: { where:visibleFields,
               orderBy: [{ level: "desc" }, { hitCount: "desc" }],
               take: 8,
             },
@@ -416,7 +417,7 @@ export async function GET(req: Request) {
     take: Math.min(limit, 80),
     include: {
       asset: true,
-      sensitiveFields: {
+      sensitiveFields: { where:visibleFields,
         orderBy: [{ level: "desc" }, { hitCount: "desc" }],
         take: 10,
       },

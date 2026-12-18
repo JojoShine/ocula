@@ -1,3 +1,4 @@
+import { affectsEvidence, changeField, FieldConflict, fieldSelection, matchesField, visibleFields } from "@/lib/field-review";
 import { factKnowledge } from "@/lib/knowledge";
 import { computePriorityScore } from "@/lib/ingest";
 import { factReview, evidenceReview } from "@/lib/risk-review";
@@ -26,6 +27,8 @@ const PatchFactSchema = z.object({
     .optional(),
   assignee: z.string().trim().max(120).nullable().optional(),
   resolutionNote: z.string().trim().max(2000).nullable().optional(),
+  correction: fieldSelection.optional(),
+  legalAccess: z.boolean().optional(),
   addWhitelist: z.boolean().optional(),
   whitelistScope: z.enum(["global", "asset", "endpoint", "rule"]).optional(),
   whitelistJsonPath: z.string().trim().max(512).nullable().optional(),
@@ -114,8 +117,12 @@ export async function GET(
     const reason = z.object({reason:z.string()}).safeParse(audit?.detailJson);
     if (reason.success) review.reason = reason.data.reason;
   }
+  const disputed=fact.endpoint.sensitiveFields.filter(f=>!visibleFields.reviewState.in.includes(f.reviewState));
+  fact.endpoint.sensitiveFields=fact.endpoint.sensitiveFields.filter(f=>visibleFields.reviewState.in.includes(f.reviewState));
   const factWithEphemeralFlags = {
+    disputedEvidence:fact.evidences.filter(ev=>disputed.some(f=>affectsEvidence(f,ev))).map(ev=>ev.id),
     ...factData,
+    reviewFields:fact.endpoint.sensitiveFields.filter(f=>fact.evidences.some(ev=>matchesField(f,ev))),
     verifications,
     knowledge,
     review,
@@ -206,7 +213,7 @@ export async function PATCH(
       rule: { select: { code: true } },
       endpoint: {
         include: {
-          sensitiveFields: {
+          sensitiveFields: { where:visibleFields,
             select: {
               dataType: true,
               level: true,
@@ -245,6 +252,28 @@ export async function PATCH(
   }
 
   const data = parsed.data;
+  if(data.correction){
+    const field=data.correction;
+    const reason=data.resolutionNote?.trim();
+    if(!reason || reason.length>300 || data.status || data.legalAccess || data.addWhitelist || data.verification)
+      return jsonError("字段纠错需单独操作并填写 1 到 300 字理由");
+    try{
+      await prisma.$transaction(async tx=>{
+        const f=await tx.sensitiveField.findFirst({where:{id:field.id,reviewRevision:field.revision,endpointId:existing.endpointId,...visibleFields}});
+        if(!f)throw new FieldConflict();
+        const ev=await tx.factEvidence.findMany({where:{factId:id,...RISK_EVIDENCE_WHERE,matchedDataTypes:{has:f.dataType},matchedPaths:{has:f.jsonPath}},
+          select:{matchedDataTypes:true,matchedPaths:true,maskedRequestJson:true}});
+        if(!ev.some(e=>matchesField(f,e)))throw new FieldConflict();
+        await changeField(tx,f,{state:"excluded",reason,actor:auth.username});
+        await tx.auditLog.create({data:{actor:auth.username,action:"fact.field_correction",targetType:"risk_fact",targetId:id,detailJson:{fieldId:f.id,reason}}});
+      });
+      return NextResponse.json({ok:true});
+    }catch(error){
+      if(error instanceof FieldConflict)return jsonError("字段已变化或证据无法对应，请在资产详情复核",409);
+      throw error;
+    }
+  }
+  if(data.legalAccess && (data.status!=="false_positive" || !data.resolutionNote))return jsonError("请说明访问合法的依据");
   const check = data.verification;
   if (check && (data.status !== (check.step === "passed" ? "fixed" : "confirmed") || data.addWhitelist)) {
     return jsonError("核验记录与处置动作不一致", 400);
@@ -293,6 +322,11 @@ export async function PATCH(
         },
       });
 
+      if(markingFalsePositive)await tx.$executeRaw`INSERT INTO "BaselineRecheck" ("agentId",at,scope)
+        SELECT DISTINCT f."agentId",date_bin('5 minutes',f."occurredAt",timestamp '2000-01-01'),'api'
+        FROM "FactEvidence" f WHERE f."factId"=${id} AND f."agentId" IS NOT NULL
+          AND f."occurredAt">now()-interval '30 days' AND f."occurredAt"<(SELECT max(at)+interval '5 minutes' FROM "BaselineSample")
+        ON CONFLICT DO NOTHING`;
       let whitelist = null;
       if (data.addWhitelist) {
         const scope = data.whitelistScope ?? "endpoint";
@@ -348,6 +382,7 @@ export async function PATCH(
     targetType: "risk_fact",
     targetId: id,
     detailJson: {
+      legalAccess:!!data.legalAccess,
       previousStatus: existing.status,
       nextStatus: updatedFact.status,
       assignee: updatedFact.assignee,

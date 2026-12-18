@@ -1,0 +1,29 @@
+[Unit]
+Description=Ocula local socket ownership resolver
+Requires=ocula-flow-owner.socket
+After=ocula-flow-owner.socket
+
+[Service]
+Type=simple
+User=ocula-agent
+Group=ocula-agent
+ExecStart=/usr/local/bin/ocula-flow-owner /usr/local/bin/ocula-agent-unified
+Environment=GOMAXPROCS=1 GOMEMLIMIT=16MiB
+SecureBits=keep-caps
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE
+Capabilities=cap_dac_read_search,cap_sys_ptrace+eip
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=full
+ProtectHome=yes
+ReadOnlyDirectories=/
+InaccessibleDirectories=-/etc/ocula -/var/log -/usr/local/nginx/logs
+UMask=0077
+LimitNOFILE=64
+Nice=10
+CPUQuota=5%
+MemoryLimit=32M
+Restart=on-failure
+RestartSec=5

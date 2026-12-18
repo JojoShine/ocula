@@ -94,6 +94,8 @@ export type EphemeralRaw = z.infer<typeof EphemeralRawSchema>;
 export const IngestEventSchema = z.object({
   hasBusiness: z.boolean().optional(),
   hasPacket: z.boolean().optional(),
+  sampleReady: z.boolean().optional(),
+  passwordCheck: z.enum(["common","short","unflagged","unknown"]).optional(),
   occurredAt: z
     .string()
     .min(1)
@@ -128,6 +130,11 @@ export const IngestEventSchema = z.object({
   findings: z.array(IngestFindingSchema).max(500).default([]),
   securitySignals: z.array(SecuritySignalSchema).max(50).optional().default([]),
   attackRequestId: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/).optional(),
+  quality:z.object({
+    peerIp:z.string().ip().optional(),forwarded:z.array(z.string().ip()).max(16).optional(),invalid:z.boolean().optional(),
+    client:z.enum(["mini","wechat","scanner","bot","app","script","service","browser","probe","scheduled","other","absent"]).optional(),
+    family:z.enum(["browser","scheduled","probe","service","other","absent"]),
+  }).optional(),
   attackTrace: z.object({
     peerIp:z.string().max(64).optional(), targetIp:z.string().max(64).optional(),
     targetPort:z.number().int().min(1).max(65535).optional(),

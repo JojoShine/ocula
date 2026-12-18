@@ -1,3 +1,5 @@
+import { runBaselines,replayBaselines } from "./baseline-engine";
+import { analyzeObservations } from "./observation-analysis";
 import prisma from "./prisma";
 import { staleMs } from "./host-history";
 
@@ -25,6 +27,13 @@ async function checkHosts() {
     }))});
   });
   if (now >= cleanupAt) {
+    await prisma.egressSample.deleteMany({where:{at:{lt:new Date(now-7*86400000)}}});
+    await prisma.egressAllow.deleteMany({where:{until:{lt:new Date(now)}}});
+    const retained=await prisma.incidentSignal.findMany({where:{kind:"observation",incident:{stage:{not:"closed"}}},select:{sourceId:true}});
+    const id={notIn:retained.map(r=>r.sourceId)};
+    await prisma.observationRisk.deleteMany({where:{id,kind:"egress",lastAt:{lt:new Date(now-7*86400000)}}});
+    await prisma.observationRisk.deleteMany({where:{id,kind:"reading",lastAt:{lt:new Date(now-30*86400000)}}});
+    await prisma.flowWindow.deleteMany({where:{at:{lt:new Date(now-7*86400000)}}});
     await prisma.hostSample.deleteMany({where:{at:{lt:new Date(now-30*86400000)}}});
     cleanupAt = now+3600000;
   }
@@ -32,11 +41,23 @@ async function checkHosts() {
 
 export function startHostMonitor() {
   if (state.oculaHostTimer) return;
-  let running = false;
+  let running = false,nextAnalysis=0;
   const run = async () => {
     if (running) return;
     running = true;
-    try { await checkHosts(); }
+    try {
+      await checkHosts();
+      if(Date.now()>=nextAnalysis){
+        nextAnalysis=Date.now()+60000;
+        try {
+          await analyzeObservations();
+          await runBaselines();
+          await replayBaselines();
+        } catch(e) {
+          console.warn("[ocula] observation or baseline analysis unavailable",e instanceof Error?e.name:"unknown");
+        }
+      }
+    }
     catch { console.warn("[ocula] host monitoring unavailable"); }
     finally { running = false; }
   };

@@ -21,6 +21,7 @@ export async function ingestLogBatch(
     host: event.host === "unknown.invalid" ? `${agentId}.unattributed.invalid` : event.host,
     method: event.method, rawPath: event.normalizedPath, normalizedPath: event.normalizedPath,
     statusCode: event.statusCode, responseBytes: event.responseBytes,
+    ...(event.quality && {quality:{family:event.quality.family,client:event.quality.client}}),
     authType: "none", sourceIp: "", actorHash: "", findings: [], securitySignals: [],
     maskedRequest: { queryKeys: [], headerKeys: [], maskedQuery: "", contentType: "" },
     maskedResponseSnippet: "", requestKeys: [], responseKeys: [],

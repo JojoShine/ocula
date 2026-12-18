@@ -314,12 +314,12 @@ describe("Ocula V1.1 Web Security Rules & Signals", () => {
     windowStore = new SlidingWindowStore();
   });
 
-  it("exposes 32 built-in risk rules and valid protocol schemas", () => {
-    expect(BUILTIN_RISK_RULES).toHaveLength(32);
+  it("exposes 33 built-in risk rules and valid protocol schemas", () => {
+    expect(BUILTIN_RISK_RULES).toHaveLength(33);
     expect(WEAK_PASSWORD_SET.size).toBeGreaterThanOrEqual(100);
 
     const expectedNewCodes = [
-      "BEHAVIOR_SURGE", "BEHAVIOR_RATE", "BEHAVIOR_DISTINCT", "BEHAVIOR_DORMANT", "BEHAVIOR_ANON", "BEHAVIOR_PAGED",
+      "BEHAVIOR_SURGE", "BEHAVIOR_RATE", "BEHAVIOR_DISTINCT", "BEHAVIOR_DORMANT", "BEHAVIOR_ANON", "BEHAVIOR_PAGED", "BEHAVIOR_DOWNLOAD",
       "WEAK_PASSWORD_LOGIN",
       "CLEARTEXT_BASIC_AUTH",
       "CLEARTEXT_PASSWORD_TRANSPORT",

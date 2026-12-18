@@ -19,7 +19,11 @@ describe("built-in guide", () => {
   it("keeps daily follow-ups linked from the daily overview", async () => {
     const chapters: { value: string; content: string }[] = await (await GET()).json();
     const daily = chapters.filter(c => c.value.startsWith("Quick-Start.md#"));
-    expect(daily).toHaveLength(5);
+    expect(daily.map(c => c.value)).toEqual(expect.arrayContaining([
+      "Quick-Start.md#怎样查看网络会话？", "Quick-Start.md#有访问记录为什么没有正文？",
+    ]));
+    expect(daily.find(c => c.value.includes("网络会话"))?.content).toContain("一键开启三项");
+    expect(daily.find(c => c.value.includes("正文"))?.content).toContain("只看有报文的访问");
     for (const { value } of daily.slice(1)) {
       expect(daily[0].content).toContain("(#" + value.split("#")[1] + ")");
     }

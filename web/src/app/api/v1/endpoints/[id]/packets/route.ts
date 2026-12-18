@@ -1,0 +1,172 @@
+import {z} from "zod";
+import type {Prisma} from "@prisma/client";
+import {requireAdminSession,jsonError,parseJsonBody} from "@/lib/api-auth";
+import {apiPeers} from "@/lib/api-routing";
+import {desiredPolicy} from "@/lib/agent-policy";
+import {reportingPolicy,reportingCatalog} from "@/lib/agent-reporting";
+import {fields,requestHeaders,validBusinessValue} from "@/lib/business-evidence";
+import {decryptRawPayload,type EphemeralRawPayload} from "@/lib/ephemeral-vault";
+import {ELIGIBLE_FACT_WHERE,RISK_EVIDENCE_WHERE} from "@/lib/fact-eligibility";
+import {sanitizeRequestBodyPreview} from "@/lib/request-packet";
+import {displayPacket,packetAgent,packetScope,riskPacket} from "@/lib/risk-packet";
+import prisma from "@/lib/prisma";
+
+type Context={params:Promise<{id:string}>};
+const query=z.object({page:z.coerce.number().int().min(1).max(100000).default(1),
+  linked:z.literal("1").optional(),view:z.enum(["packets","samples","evidence","visits"]).optional()});
+const send=(data:unknown)=>Response.json(data,{headers:{"Cache-Control":"private, no-store"}});
+async function scope(id:string){
+  const endpoint=await prisma.apiEndpoint.findFirst({where:{id,asset:{inventoryExcluded:false}},select:{assetId:true}});
+  if(!endpoint)return;
+  const endpointId={in:await apiPeers(prisma,id)};
+  const evidence:Prisma.FactEvidenceWhereInput={...RISK_EVIDENCE_WHERE,
+    fact:{...ELIGIBLE_FACT_WHERE,assetId:endpoint.assetId,endpointId,source:{in:["passive_traffic","both"]}}};
+  return {endpointId,evidence};
+}
+function summary(meta:Prisma.JsonValue){
+  if(!meta||typeof meta!=="object"||Array.isArray(meta))return {};
+  const names=(value:Prisma.JsonValue|undefined)=>Array.isArray(value)?value.filter(k=>typeof k==="string"&&/^[\w.-]{1,80}$/.test(k)).slice(0,100):[];
+  return {headerKeys:names(meta.headerKeys),queryKeys:names(meta.queryKeys),
+    bodyPreview:sanitizeRequestBodyPreview(meta.bodyPreview)};
+}
+export async function GET(req:Request,context:Context){
+  const auth=requireAdminSession(req);
+  if(!auth.ok)return auth.response;
+  const params=query.safeParse(Object.fromEntries(new URL(req.url).searchParams)).data;
+  if(!params)return jsonError("请检查分页和查看方式");
+  const group=await scope((await context.params).id);
+  if(!group)return jsonError("接口不可用",404);
+  const visits:Prisma.ApiVisitWhereInput={endpointId:group.endpointId};
+  const packets:Prisma.FactEvidenceWhereInput={...group.evidence,maskedRequestJson:{path:["businessSnapshot"],equals:true},
+    vault:{is:{OR:[{expiresAt:null},{expiresAt:{gt:new Date()}}]}}};
+  const samples={endpointId:group.endpointId,ciphertext:{not:null},expiresAt:{gt:new Date()},agent:{samplePackets:true,status:"active"}};
+  const paired:Prisma.FactEvidenceWhereInput={...packets,AND:{maskedRequestJson:{path:["packetSnapshot"],equals:true}}};
+  const [available,total,requests,sampled]=await Promise.all([prisma.factEvidence.count({where:packets}),
+    prisma.factEvidence.count({where:group.evidence}),prisma.apiVisit.count({where:visits}),prisma.endpointSample.count({where:samples})]);
+  const counts={samples:sampled,packets:available,evidence:total,visits:requests};
+  const view=params.view??(available?"packets":sampled?"samples":total?"evidence":"visits");
+  let filtered=counts[view];
+  if(view==="visits" && params.linked){
+    const [ordinary,risk]=await Promise.all([
+      prisma.endpointSample.findMany({where:{...samples,visitId:{not:null}},select:{visitId:true}}),
+      prisma.factEvidence.findMany({where:{...paired,visitId:{not:null}},select:{visitId:true},distinct:["visitId"]}),
+    ]);
+    visits.id={in:[...ordinary,...risk].flatMap(v=>v.visitId?[v.visitId]:[])};
+    filtered=await prisma.apiVisit.count({where:visits});
+  }
+  const take=8,page=Math.min(params.page,Math.max(1,Math.ceil(filtered/take))),skip=(page-1)*take;
+  const orderBy=[{occurredAt:"desc"},{id:"desc"}] as const;
+  const base={view,counts,page};
+  if(view==="samples"){
+    const items=await prisma.endpointSample.findMany({where:samples,take,skip,orderBy:[...orderBy],
+      select:{id:true,occurredAt:true,httpStatus:true,authType:true,passwordCheck:true,expiresAt:true,
+        agent:{select:{name:true}},endpoint:{select:{observedPort:true}}}});
+    return send({...base,rows:items.map(item=>({...item,state:"packet",rule:"普通采样",request:{}}))});
+  }
+  if(view==="visits"){
+    const rows=await prisma.apiVisit.findMany({where:visits,take,skip,orderBy:[...orderBy],
+      select:{id:true,occurredAt:true,httpStatus:true,bytes:true,incomplete:true,sensitive:true,passwordCheck:true,
+        observedBy:true,endpoint:{select:{observedPort:true}}}});
+    const visitId={in:rows.map(r=>r.id)};
+    const [ordinary,risk]=await Promise.all([
+      prisma.endpointSample.findMany({where:{...samples,visitId},select:{id:true,visitId:true,expiresAt:true,authType:true,agent:{select:{name:true}}}}),
+      prisma.factEvidence.findMany({where:{...paired,visitId},
+        select:{id:true,visitId:true,authType:true,agent:{select:{name:true}},vault:{select:{expiresAt:true}}},orderBy:{id:"asc"}})
+    ]);
+    const links=new Map<string|null,{id:string;expiresAt:Date|null;rule:string;authType:string;agent:{name:string}|null}>(ordinary.map(s=>[s.visitId,{id:s.id,agent:s.agent,authType:s.authType,expiresAt:s.expiresAt,rule:"普通采样"}]));
+    for(const ev of risk)if(ev.vault)links.set(ev.visitId,{id:ev.id,agent:ev.agent,authType:ev.authType,expiresAt:ev.vault.expiresAt,rule:"风险证据"});
+    return send({...base,filtered,linked:!!params.linked,rows:rows.map(row=>({...row,link:links.get(row.id)}))});
+  }
+  const items=await prisma.factEvidence.findMany({where:view==="packets"?packets:group.evidence,take,skip,orderBy:[...orderBy],
+    select:{id:true,occurredAt:true,httpStatus:true,authType:true,maskedRequestJson:true,
+      agent:{select:{name:true}},vault:{select:{expiresAt:true}},
+      fact:{select:{rule:{select:{name:true}},endpoint:{select:{observedPort:true}}}}}});
+  return send({...base,rows:items.map(({maskedRequestJson:meta,vault,fact,...row})=>{
+    const snapshot=meta&&typeof meta==="object"&&!Array.isArray(meta)&&meta.businessSnapshot===true;
+    const state=vault?.expiresAt&&+vault.expiresAt<=Date.now()?"expired":!snapshot||!vault?"summary":
+      meta.packetSnapshot===true?"packet":"fields";
+    const passwordCheck=meta&&typeof meta==="object"&&!Array.isArray(meta)&&typeof meta.passwordCheck==="string"?meta.passwordCheck:null;
+    return {...row,state,passwordCheck,endpoint:fact.endpoint,rule:fact.rule.name,request:summary(meta),expiresAt:vault?.expiresAt};
+  })});
+}
+
+const action=z.object({evidenceId:z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/),mode:z.enum(["masked","business","personal"])}).strict();
+
+// Rebuild the response from validated fields. Never return a stored snippet or a credential value.
+function allowedDetail(path:string,value:string|number|boolean){
+  if(validBusinessValue(path,value))return true;
+  if(/password|passwd|pwd|token|cookie|session|secret|auth|key|credential|otp|signature|openid|unionid|密码|口令|密钥|验证码/i.test(path))return false;
+  const key=path.split(".").pop()?.replace(/[_-]/g,"")??"";
+  if(/^(?:mobile|mobilephone|phonenumber|phone|tel|telephone|手机号|联系电话)$/i.test(key))
+    return /^(?:\+?86[- ]?)?1[3-9]\d{9}$/.test(String(value));
+  if(/^(?:idcard|idcardno|idcardnumber|identityno|identitycard|身份证号|身份证号码)$/i.test(key))
+    return typeof value==="string"&&/^\d{17}[\dxX]$/.test(value);
+  if(/^(?:orderid|orderno|productid|recordid|itemid|businessid|categoryid|totalprice|amount|price|quantity)$/i.test(key))
+    return /^[A-Za-z0-9-]{1,24}$/.test(String(value));
+  return false;
+}
+function projection(raw:EphemeralRawPayload,packet:boolean,mode:z.infer<typeof action>["mode"],host:string,status:number){
+  if(packet){
+    if(!raw.maskedOnly||!raw.requestHeaders)return;
+    const {host:stored,...headers}=raw.requestHeaders;
+    if(stored!==host)return;
+    const data=riskPacket.safeParse({requestHeaders:headers,responseHeaders:raw.responseHeaders??{},
+      queryString:raw.queryString,requestBody:raw.requestBody,responseBody:raw.responseBody,truncated:raw.truncated}).data;
+    if(!data)return;
+    return displayPacket({...data,requestHeaders:{host,...headers},maskedOnly:true,responseStatus:status},
+      mode==="personal"?allowedDetail:mode==="business"?validBusinessValue:undefined);
+  }
+  if(raw.maskedOnly||mode!=="business")return;
+  const body=(s?:string)=>s?JSON.stringify(fields.parse(JSON.parse(s))):undefined;
+  return {requestBody:body(raw.requestBody),responseBody:body(raw.responseBody),responseStatus:status,
+    requestHeaders:requestHeaders.optional().parse(raw.requestHeaders)};
+}
+
+export async function POST(req:Request,context:Context){
+  const auth=requireAdminSession(req);
+  if(!auth.ok)return auth.response;
+  if(req.headers.get("sec-fetch-site")==="cross-site"||!/^application\/json(;|$)/i.test(req.headers.get("content-type")??""))
+    return jsonError("仅接受控制台请求",403);
+  const body=await parseJsonBody(req);
+  if(!body.ok)return body.response;
+  const input=action.safeParse(body.data).data;
+  if(!input)return jsonError("请选择单条报文");
+  const {id}=await context.params,group=await scope(id);
+  if(!group)return jsonError("接口不可用",404);
+  const sample=input.evidenceId.startsWith("sample_");
+  const agentFields={id:true,status:true,mode:true,collectionPolicy:true} as const;
+  const record=sample?await prisma.endpointSample.findFirst({where:{id:input.evidenceId,endpointId:group.endpointId,
+    agent:{samplePackets:true},endpoint:{asset:{inventoryExcluded:false,exposure:{not:"internal"}}}},
+    select:{id:true,endpointId:true,httpStatus:true,iv:true,authTag:true,ciphertext:true,expiresAt:true,agent:{select:agentFields},
+      endpoint:{select:{asset:{select:{host:true}},normalizedPath:true,observedPort:true}}}}):null;
+  const ev=sample?record&&{id:record.id,agent:record.agent,httpStatus:record.httpStatus,maskedRequestJson:{packetSnapshot:true},
+    vault:record.iv&&record.authTag&&record.ciphertext?{iv:record.iv,authTag:record.authTag,ciphertext:record.ciphertext,expiresAt:record.expiresAt}:null,
+    fact:{endpointId:record.endpointId,asset:record.endpoint.asset,endpoint:record.endpoint}}:await prisma.factEvidence.findFirst({where:{...group.evidence,id:input.evidenceId,
+    maskedRequestJson:{path:["businessSnapshot"],equals:true}},select:{
+    id:true,httpStatus:true,maskedRequestJson:true,vault:true,agent:{select:agentFields},
+    fact:{select:{endpointId:true,asset:{select:{host:true}},endpoint:{select:{normalizedPath:true,observedPort:true}}}}}});
+  const vault=ev?.vault;
+  if(!ev||!vault||(vault.expiresAt&&+vault.expiresAt<=Date.now()))return jsonError("快照不存在、已过期或已销毁",404);
+  const agent=ev.agent,meta=ev.maskedRequestJson;
+  if(!agent||agent.status!=="active"||agent.mode!=="unified"||!desiredPolicy(agent.collectionPolicy).network||
+    !process.env.OCULA_VAULT_KEY?.trim()||!meta||typeof meta!=="object"||Array.isArray(meta))
+    return jsonError("当前节点未授权查看报文",403);
+  const packet=meta.packetSnapshot===true,{asset,endpoint}=ev.fact;
+  const policy=await reportingPolicy(prisma,agent.collectionPolicy);
+  if(packet){
+    const rules=policy?(policy.packets?policy.scopes:[]):packetAgent(agent.id)?
+      (await reportingCatalog(prisma)).flatMap(o=>o.scopes):[];
+    if(!packetScope(rules,asset.host,endpoint.normalizedPath,endpoint.observedPort))return jsonError("该接口不在当前报文授权范围",403);
+  }else if(policy&&!policy.packets)return jsonError("该节点已关闭报文授权",403);
+  let result;
+  try{
+    result=projection(decryptRawPayload(vault),packet,input.mode,asset.host,ev.httpStatus);
+  }catch{
+    return jsonError("快照无法解密或校验失败",422);
+  }
+  if(!result)return jsonError("快照格式不支持此查看方式",422);
+  await prisma.auditLog.create({data:{actor:auth.username,action:"endpoint.packet."+input.mode,
+    targetType:sample?"endpoint_sample":"fact_evidence",targetId:ev.id,detailJson:{endpointId:ev.fact.endpointId,agentId:agent.id}}});
+  if(vault.expiresAt&&+vault.expiresAt<=Date.now())return jsonError("快照已过期",404);
+  return send({packet:result,expiresAt:vault.expiresAt});
+}

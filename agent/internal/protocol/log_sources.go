@@ -61,5 +61,7 @@ type LogCollectionStats struct {
 	State          string `json:"state"`
 	ConfirmedLines int64  `json:"confirmedLines"`
 	SkippedLines   int64  `json:"skippedLines"`
+	ParseFailures  int64  `json:"parseFailures"`
+	OversizedLines int64  `json:"oversizedLines"`
 	Retries        int64  `json:"retries"`
 }

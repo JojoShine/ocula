@@ -19,7 +19,7 @@ function leaf(path: string) {
 // Old Agents split camelCase and classify any nonempty isPassword as a password.
 // Only match the full metadata key. Never exempt nested values or other detectors.
 export function passwordMetadata(path: string) {
-  return /^(?:(?:is|has|need|needs|require|requires|enable|disable|allow|use)(?:password|pwd|passwd)|(?:password|passwd|pwd)(?:policy|policyid|enabled|disabled|required|status|flag|switch|set|isset|minlength|maxlength|length|strength|expired|expiresat|updatedat|changedat|retrycount|errorcount))$/.test(leaf(path));
+  return /^(?:ispass|(?:is|has|need|needs|require|requires|enable|disable|allow|use)(?:password|pwd|passwd)|(?:password|passwd|pwd)(?:policy|policyid|enabled|disabled|required|status|flag|switch|set|isset|minlength|maxlength|length|strength|expired|expiresat|updatedat|changedat|retrycount|errorcount))$/.test(leaf(path));
 }
 
 export function isMetadataField(f: IngestFinding) {

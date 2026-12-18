@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Business, Resource } from "../business";
-import { businessHealth, healthPage, summarizeTraffic, type VisitBucket } from "../business-health";
+import { businessHealth, healthPage, hourlyTraffic, summarizeTraffic, type VisitBucket } from "../business-health";
 
 const system: Business = {
   id:"orders", name:"订单", importance:"一般", environment:"生产", owner:"", unit:"", accessUrl:null,
@@ -159,4 +159,26 @@ it("offers setup only for businesses without an enabled web check",()=>{
   const health = (paused:boolean)=>businessHealth([app],[{...monitor,paused}],endpoints,[])[0];
   expect(health(true)).toMatchObject({needsCheck:true,checkSuggestion:{url:app.accessUrl,inferred:false}});
   expect(health(false)).toMatchObject({needsCheck:false,checkSuggestion:null});
+});
+
+it("keeps the hour chart, 5-minute totals and ranking aligned across filters and pages",()=>{
+  const {trend,windows}=hourlyTraffic(endpoints,[
+    bucket("a",59,8,0),bucket("a",5,17,2),bucket("a",4,5,1),bucket("a",0,4,2),
+    {...bucket("b",0,3,1),success:1,redirect:1,clientErrors:0,bytes:500,sensitive:1},
+    {...bucket("unassigned",0,88,1),success:87,redirect:0,clientErrors:0,bytes:2000,sensitive:3},
+  ]);
+  expect(trend).toHaveLength(60);
+  expect(trend[0].requests).toBe(8);
+  expect(trend[1].requests).toBe(0);
+  expect(trend[59]).toMatchObject({requests:7,known:7,failures:3,bytes:500,sensitive:1,redirect:1});
+  expect(trend[58].sensitive).toBe(0);
+  const systems=businessHealth([{...system,risks:1}],[],endpoints,windows);
+  expect(systems[0].paths[0]).toMatchObject({known:9,failures:3});
+  const page=healthPage({at:1,systems,trend},1,10,"全部业务","missing");
+  expect(page.systems).toHaveLength(0);
+  expect(page.top).toEqual([{id:"orders",name:"订单",requests:12}]);
+  expect(page.risks).toBe(1);
+  expect(page.errors).toEqual([{id:"orders",name:"订单",failures:4}]);
+  expect(page.traffic.requests).toBe(12);
+  expect(page.trend).toEqual(trend);
 });

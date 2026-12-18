@@ -8,6 +8,7 @@ datasource db {
 }
 
 model Asset {
+  identitySources IdentitySource[]
   id          String            @id @default(cuid())
   host        String            @unique
   serviceName String?
@@ -45,6 +46,7 @@ model ApiRouteMap {
 }
 
 model ApiEndpoint {
+  packetSamples EndpointSample[]
   resourceKind      String            @default("api")
   responseKind      String?
   businessId       String?
@@ -81,6 +83,19 @@ model ApiEndpoint {
 }
 
 model ApiVisit {
+  passwordCheck String?
+  clientType String @default("unknown")
+  classReason String @default("")
+  classConfidence String @default("low")
+  predicted String @default("unknown")
+  download Boolean @default(false)
+  peerIp String?
+  sourceBasis String @default("unknown")
+  trafficClass String @default("unknown")
+  uaSeen Boolean?
+  identitySeen Boolean?
+  learnable Boolean @default(false)
+  learningIssue String?
   id           String   @id
   endpointId   String
   endpoint     ApiEndpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
@@ -104,6 +119,13 @@ model ApiVisit {
 }
 
 model SensitiveField {
+  reviewState String @default("active")
+  reviewRevision Int @default(0)
+  reviewReason String?
+  reviewBatch String?
+  detectorVersion String?
+  lastAgentId String?
+  signalRank Int @default(0)
   id            String      @id @default(cuid())
   endpointId    String
   direction     String // query|header|request_body|response_body
@@ -117,6 +139,7 @@ model SensitiveField {
   endpoint      ApiEndpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
 
   @@unique([endpointId, direction, jsonPath, dataType])
+  @@index([reviewState, endpointId])
   @@index([endpointId, level])
   @@index([dataType, level])
 }
@@ -244,6 +267,8 @@ model RiskFact {
 }
 
 model FactEvidence {
+  visitId String?
+  @@index([visitId])
   id                    String     @id @default(cuid())
   factId                String
   occurredAt            DateTime
@@ -334,6 +359,8 @@ model GraphEdge {
 }
 
 model AgentNode {
+  samplePackets Boolean @default(false)
+  packetSamples EndpointSample[]
   id              String         @id @default(cuid())
   name            String
   tokenHash       String         @unique
@@ -350,12 +377,100 @@ model AgentNode {
   logCollection   Json?
   logDiscovery    Json?
   collectionPolicy Json?
+  flowEpoch String?
+  flowDNS Boolean @default(false)
+  flowProcess Boolean @default(false)
+  flowWindows FlowWindow[]
   logStreams      AgentLogStream[]
 
   @@index([status])
   samples HostSample[]
   alerts  HostAlert[]
   businesses BusinessSystem[]
+}
+
+model TrafficMark {
+  id String @id @default(cuid())
+  agentId String
+  spec Json
+  enabled Boolean @default(true)
+  revision Int @default(1)
+  startsAt DateTime
+  until DateTime?
+  updatedAt DateTime @updatedAt
+  @@index([agentId,enabled])
+}
+
+model TrafficOverride {
+  agentId String
+  endpointId String
+  clientType String
+  category String
+  note String
+  updatedAt DateTime @updatedAt
+  @@id([agentId,endpointId,clientType])
+}
+
+model ObservationRisk {
+  id String @id @default(cuid())
+  key String @unique
+  agentId String
+  kind String
+  subject String
+  codes String[]
+  evidence Json
+  firstAt DateTime
+  lastAt DateTime
+  status String @default("open")
+  note String @default("")
+  @@index([kind,lastAt])
+  @@index([agentId,subject,lastAt])
+}
+
+model EgressAllow {
+  agentId String
+  subject String
+  until DateTime
+  reason String
+  @@id([agentId,subject])
+}
+
+model EgressSample {
+  agentId String
+  batchId String
+  subject String
+  remote String
+  port Int
+  protocol String
+  at DateTime
+  first DateTime
+  since DateTime
+  domain String?
+  process String?
+  tx BigInt
+  rx BigInt
+  localPort Int
+  groups Int
+  @@id([agentId,batchId,subject])
+  @@index([agentId,subject,at])
+  @@index([at])
+}
+
+model FlowWindow {
+  agentId String
+  agent AgentNode @relation(fields:[agentId], references:[id], onDelete:Cascade)
+  batchId String
+  start DateTime
+  at DateTime
+  tx BigInt
+  rx BigInt
+  skipped BigInt
+  omitted Int
+  rows Json
+
+  @@id([agentId, batchId])
+  @@index([agentId, at])
+  @@index([at])
 }
 
 model AgentLogSourceProbe {
@@ -754,4 +869,105 @@ model EngineInstallation {
   snapshot    Json
   checkedAt   DateTime @default(now())
   @@unique([host, port, engine])
+}
+
+model BaselineObject {
+  id String @id
+  kind String
+  agentId String
+  subject String
+  label String
+  cohort String
+  businessId String?
+  zone String
+  latest DateTime
+  control Json @default("{}")
+  revision Int @default(0)
+  samples BaselineSample[]
+  @@index([kind,agentId,latest])
+  @@index([agentId,subject,kind])
+}
+
+model BaselineSample {
+  objectId String
+  object BaselineObject @relation(fields:[objectId],references:[id],onDelete:Cascade)
+  at DateTime
+  period String
+  values Json
+  features String[]
+  reference Json
+  reasons String[]
+  blockers String[]
+  decision String
+  priority Int
+  revision Int @default(0)
+  incidentId String?
+  @@id([objectId,at])
+  @@index([decision,at])
+  @@index([at])
+}
+
+model BaselineRecheck {
+  agentId String
+  at DateTime
+  scope String
+  @@id([at,agentId,scope])
+}
+
+model IdentitySource {
+  id String @id @default(cuid())
+  assetId String
+  asset Asset @relation(fields:[assetId],references:[id],onDelete:Cascade)
+  issuer String
+  kind String
+  tokenHash String? @unique
+  tokenUntil DateTime?
+  createdAt DateTime @default(now())
+  bindings IdentityBinding[]
+  @@unique([assetId,issuer])
+}
+
+model IdentityBinding {
+  id String @id @default(cuid())
+  sourceId String
+  source IdentitySource @relation(fields:[sourceId],references:[id],onDelete:Cascade)
+  agentId String
+  actor String
+  subject String
+  organization String
+  department String
+  position String
+  evidence String
+  channel String
+  startsAt DateTime
+  expiresAt DateTime
+  allowed String[]
+  denied String[]
+  createdAt DateTime @default(now())
+  revokedAt DateTime?
+  @@unique([sourceId,evidence])
+  @@index([sourceId,expiresAt])
+  @@index([agentId,actor,expiresAt])
+}
+
+model EndpointSample {
+  visitId String?
+  @@index([visitId])
+  id String @id
+  endpointId String
+  endpoint ApiEndpoint @relation(fields:[endpointId],references:[id],onDelete:Cascade)
+  agentId String
+  agent AgentNode @relation(fields:[agentId],references:[id],onDelete:Cascade)
+  authType String
+  httpStatus Int
+  occurredAt DateTime
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+  passwordCheck String?
+  ciphertext String?
+  iv String?
+  authTag String?
+
+  @@index([endpointId,createdAt])
+  @@index([expiresAt])
 }

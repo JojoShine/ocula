@@ -140,7 +140,7 @@ func IsWeakPassword(value string) bool {
 }
 
 func isWeakPasswordFieldKey(key string) bool {
-	if key == "" {
+	if key == "" || passStatus(strings.TrimSpace(key)) {
 		return false
 	}
 	lower := strings.ToLower(strings.TrimSpace(key))

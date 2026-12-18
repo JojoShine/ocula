@@ -20,11 +20,17 @@ export function businessEndpoints(db:Prisma.TransactionClient, sourcesAt?:number
       ORDER BY e."lastSeenAt" DESC,e.id`;
 }
 
-export function visitBuckets(db:Prisma.TransactionClient,at:number,count=windowCount) {
+export function visitBuckets(db:Prisma.TransactionClient,at:number,count=windowCount,step=windowMs) {
+  // Only the minute chart needs response details. Keep the scheduler query unchanged.
+  const details = step===60000 ? Prisma.sql`,
+        count(*) FILTER (WHERE "httpStatus" BETWEEN 200 AND 299)::int AS success,
+        count(*) FILTER (WHERE "httpStatus" BETWEEN 300 AND 399)::int AS redirect,
+        count(*) FILTER (WHERE "httpStatus" BETWEEN 400 AND 499)::int AS "clientErrors",
+        sum(bytes)::float8 AS bytes, count(*) FILTER (WHERE sensitive>0)::int AS sensitive` : Prisma.empty;
   return db.$queryRaw<VisitBucket[]>`
-      SELECT "endpointId", floor(extract(epoch FROM (${new Date(at)}::timestamp - "occurredAt")) / ${windowMs/1000})::int AS "index",
+      SELECT "endpointId", floor(extract(epoch FROM (${new Date(at)}::timestamp - "occurredAt")) / ${step/1000})::int AS "index",
         count(*)::int AS requests, count("httpStatus")::int AS known,
-        count(*) FILTER (WHERE "httpStatus" BETWEEN 500 AND 599)::int AS failures
-      FROM "ApiVisit" WHERE "occurredAt" > ${new Date(at-windowMs*count)} AND "occurredAt" <= ${new Date(at)}
+        count(*) FILTER (WHERE "httpStatus" BETWEEN 500 AND 599)::int AS failures${details}
+      FROM "ApiVisit" WHERE "occurredAt" > ${new Date(at-step*count)} AND "occurredAt" <= ${new Date(at)}
       GROUP BY 1,2`;
 }

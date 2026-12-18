@@ -1,12 +1,20 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { ArrowDownLeft, ArrowUpRight, Radio, RefreshCw } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ArrowDownLeft, ArrowUpRight, Radio, RefreshCw, ArrowUpDown, ArrowUp, ArrowDown } from "lucide-react";
+import { MarkButton,Labels } from "./TrafficMarks";
+import { SessionSetupHint } from "./SessionSetupHint";
+import { Pagination } from "./ui/Pagination";
 import { Select } from "./ui/Select";
 import { apiFetch, formatTraffic as format } from "@/lib/ui-types";
 
+import { defaultPreference,directions,identityLabel,readPreference,riskLabel,sessionColumns,
+  type SessionRow,type SessionSort,type SortPreference,type SessionFilter } from "@/lib/network-sessions";
+import { Input } from "./ui/Input";
+
 type Point = { time:number; rxBps:number|null; txBps:number|null; requests:number; bytes:number; known:number; client:number; server:number };
 export type Report = { configured:true; name:string; device:string|null; end:number; step:number; lastSeen:number|null; heartbeat:string|null;
+  flows?:{enabled:boolean;flowDNS:boolean;flowProcess:boolean;windows:number;tx:number|null;rx:number|null;omitted:number;skipped:number;last:string|null};
   agentId?:string; nodes?:{id:string;name:string;mode:string}[];
   seconds:number; rx:number; tx:number; drops:number|null; errors:number|null; latest:{rxBps:number;txBps:number;at:number}|null;
   points:Point[]; top:{host:string;bytes:number;requests:number}[] };
@@ -53,22 +61,24 @@ function Timeline({ data }: { data: Report }) {
   </section>;
 }
 
-export function NetworkTab({sample}: {sample?: (hours:number)=>Report}) {
+export function NetworkTab({sample,username="",onConfigure}: {onConfigure?:(id?:string)=>void;username?:string;sample?: (hours:number)=>Report}) {
   const [agent,setAgent]=useState("");
   const [hours,setHours]=useState(1);
   const [update,refresh]=useState(0);
   const [data,setData]=useState<Report|null>(null);
   const [message,setMessage]=useState("");
+  const [unconfigured,setUnconfigured]=useState(false);
   useEffect(()=>{
     const controller=new AbortController();
     async function load(){
       try {
         const r=sample ? sample(hours) : await apiFetch<Report|{configured:false}>(`/api/v1/network?hours=${hours}&agentId=${encodeURIComponent(agent)}`,{signal:controller.signal});
         if (controller.signal.aborted) return;
+        setUnconfigured(!r.configured);
         setData(r.configured?r:null);
         setMessage(r.configured?"":"请部署统一 Agent 或绑定本机网卡采集器。");
       } catch {
-        if(!controller.signal.aborted){setData(null);setMessage("读取网络指标失败，请稍后刷新。");}
+        if(!controller.signal.aborted){setUnconfigured(false);setData(null);setMessage("读取网络指标失败，请稍后刷新。");}
       }
     }
     void load();
@@ -95,6 +105,11 @@ export function NetworkTab({sample}: {sample?: (hours:number)=>Report}) {
         <button className="px-2" aria-label="刷新流量" onClick={()=>refresh(v=>v+1)}><RefreshCw className="h-4 w-4"/></button>
       </div>
     </div>
+    {!sample && (unconfigured || (data && !data.flows)) && <details className={panel+" p-4"}>
+      <summary className="cursor-pointer text-cyan-700 dark:text-cyan-300">查看网络会话</summary>
+      <p className="mt-3">网络会话需要 Linux 统一 Agent 0.5.0 或更高版本。请选择已部署的统一节点，或在 Agent 管理中完成部署并授权采集。</p>
+      {onConfigure && <button className="mt-3 rounded-lg border px-3 py-2 text-xs" onClick={()=>onConfigure()}>前往 Agent 管理</button>}
+    </details>}
     {!data?<p role="status" className={panel+" p-6"}>{message||"正在加载采样…"}</p>:<>
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {([["最新入站",format(data.latest?.rxBps??null,true),"累计接收 "+format(data.seconds?data.rx:null)],
@@ -106,6 +121,9 @@ export function NetworkTab({sample}: {sample?: (hours:number)=>Report}) {
           <strong className="block text-2xl tabular-nums">{n}</strong><p className={muted}>{note}</p>
         </section>)}
       </div>
+      {data.flows && data.agentId && !sample && <Sessions username={username} key={data.agentId+":"+hours} agentId={data.agentId} hours={hours} end={data.end}
+        online={online} onConfigure={onConfigure} refresh={()=>refresh(v=>v+1)}
+        api={sum("requests")?sum("bytes"):null} nic={data.seconds?data.tx:null} flows={data.flows}/>}
       <Timeline key={hours} data={data}/>
       <div className="grid gap-4 xl:grid-cols-[3fr_2fr]">
         <section className={panel+" flex min-w-0 flex-col gap-5 p-4 sm:p-5"}>
@@ -133,4 +151,155 @@ export function NetworkTab({sample}: {sample?: (hours:number)=>Report}) {
       </div>
     </>}
   </div>;
+}
+
+const quickSorts=[
+  ["risk","风险优先"],["tx","外发量优先"],["total","总流量优先"],["last","最新通信优先"],["unknown","未知通信优先"],
+] as const;
+const emptyFilter:SessionFilter={zone:"all",process:"",domain:"",businessId:""};
+const columns=Object.keys(sessionColumns) as SessionSort[];
+const clock=new Intl.DateTimeFormat("zh-CN",{timeZone:"Asia/Shanghai",hour:"2-digit",minute:"2-digit",second:"2-digit"});
+const address=(ip:string,port:number)=>(ip.includes(":")?"["+ip+"]":ip)+":"+port;
+type SessionWindow={total:number;unfiltered:number;start:string;at:string;rows:SessionRow[];businesses:{id:string;name:string}[]};
+function Sessions({username,agentId,hours,end,api,nic,flows,online,onConfigure,refresh}:{
+  online:boolean;onConfigure?:(id:string)=>void;refresh:()=>void;username:string;agentId:string;hours:number;end:number;api:number|null;nic:number|null;flows:NonNullable<Report["flows"]>}){
+  const storageKey="ocula.network.sort."+username;
+  const [preference,choose]=useState(defaultPreference);
+  const [storageError,setStorageError]=useState(false);
+  const [filters,filter]=useState(emptyFilter);
+  const [search,setSearch]=useState({process:"",domain:""});
+  const table=useRef<HTMLDivElement>(null);
+  const [loading,setLoading]=useState(false);
+  const [view,set]=useState<{index:number;end:number;count:number;page:number}>();
+  const [current,show]=useState<SessionWindow|null>();
+  const [error,fail]=useState("");
+  useEffect(()=>{
+    try{choose(readPreference(localStorage.getItem(storageKey)));}
+    catch{setStorageError(true);}
+  },[storageKey]);
+  function reorder(next:SortPreference){
+    choose(next);
+    set(v=>v&&{...v,page:1});
+    try{localStorage.setItem(storageKey,next.sort+":"+next.order);setStorageError(false);}
+    catch{setStorageError(true);}
+  }
+  function changeFilter(next:Partial<SessionFilter>){
+    filter(f=>({...f,...next}));
+    set(v=>v&&{...v,page:1});
+  }
+  useEffect(()=>{
+    if(search.process===filters.process&&search.domain===filters.domain)return;
+    const timer=setTimeout(()=>changeFilter(search),300);
+    return ()=>clearTimeout(timer);
+  },[search,filters.process,filters.domain]);
+  useEffect(()=>{
+    if (view?.count===0 && flows.windows>0) set({index:0,end,count:flows.windows,page:1});
+  },[view?.count,flows.windows,end]);
+  useEffect(()=>{
+    if (!view?.count) return;
+    const c=new AbortController();
+    setLoading(true);fail("");
+    const q=new URLSearchParams({annotate:"1",agentId,hours:String(hours),end:String(view.end),index:String(view.index),page:String(view.page),...filters,...preference});
+    apiFetch<{window:SessionWindow|null}>("/api/v1/network/sessions?"+q,{signal:c.signal})
+      .then(r=>{
+        if(c.signal.aborted)return;
+        show(r.window);
+        if(table.current)table.current.scrollTop=0;
+      })
+      .catch(e=>{if(!c.signal.aborted){show(undefined);fail(e instanceof Error?e.message:"读取会话失败");}})
+      .finally(()=>{if(!c.signal.aborted)setLoading(false);});
+    return ()=>c.abort();
+  },[view,agentId,hours,filters,preference]);
+  function cell(r:SessionRow,key:SessionSort){
+    switch(key){
+      case "risk":return r.risk?<span className={r.risk==="confirmed"?"text-rose-600 dark:text-rose-400":"text-amber-700 dark:text-amber-400"}>{riskLabel[r.risk]}</span>:"—";
+      case "last":return r.last?clock.format(r.last):"—";
+      case "remote":return address(r.remote,r.remotePort);
+      case "local":return address(r.local,r.localPort);
+      case "zone":return r.internal?"内网":"公网";
+      case "direction":return directions[r.direction??"unknown"];
+      case "tx":case "rx":return format(r[key]);
+      case "total":return format(r.tx+r.rx);
+      case "domain":return r.domain??(r.shared?"多个域名":r.domainHint?"候选 "+r.domainHint:"未知");
+      case "process":return r.process??(r.processHint?"同连接 "+r.processHint:"未知");
+      case "business":return r.business??"未关联";
+      case "unknown":return identityLabel(r);
+      case "mark":return <span className="inline-flex items-center gap-2"><Labels row={r}/><MarkButton target={{...r,agentId,port:r.remotePort}} refresh={()=>set(v=>v&&{...v,page:1})}/></span>;
+      case "protocol":return r.protocol;
+    }
+  }
+  const button="rounded-lg border px-3 py-2 text-xs hover:border-cyan-600 disabled:opacity-40";
+  return <section className={panel+" space-y-4 p-4 sm:p-5"}>
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <h3 className="font-semibold">同一节点的流量对照</h3>
+      <button className={button} aria-expanded={!!view} onClick={()=>{show(undefined);set(view?undefined:{index:0,end,count:flows.windows,page:1});}}>{view?"收起会话":"查看网络会话"}</button>
+    </div>
+    <div className="grid gap-4 sm:grid-cols-3">
+      {([["API 响应量",api,"接口返回的业务字节"],["网卡发送总量",nic,"按有效采样时长估算"],
+        ["会话外发量",flows.tx,flows.windows+" 个时间窗 · 入站 "+format(flows.rx)]] as const).map(([title,value,note])=>
+        <div className="space-y-2 rounded-lg bg-slate-50 p-4 dark:bg-slate-950" key={title}>
+          <p>{title}</p><strong className="block text-xl tabular-nums">{format(value)}</strong><p className={muted}>{note}</p>
+        </div>)}
+    </div>
+    {onConfigure && <SessionSetupHint settings={flows} onConfigure={()=>onConfigure(agentId)}/>}
+    <p className={muted+" leading-5"}>{flows.enabled && (!flows.last?"已授权，等待首个会话窗口。":"最近窗口结束于 "+stamp(Date.parse(flows.last))+"。")}
+      按窗口结束时间统计，含内网与正常响应。仅凭流量增长无法判断外泄。0.5.1 起每窗最多保留 2,048 组明细，另有 {flows.omitted} 组仅计入总量，容量限制跳过 {flows.skipped} 个包。</p>
+    {view && (!flows.enabled || !view.count) && <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-slate-50 p-4 dark:bg-slate-950">
+      <p role="status">{!flows.enabled
+        ? view.count?"采集已关闭，仍可查看所选时段的历史会话。":"当前节点未开启会话采集。请在采集设置中启用 HTTP 旁路并保存，再按需授权。"
+        : online?"所选时段暂无会话。新开启后通常需等待 1 至 2 分钟，数据到达后会自动显示。也可扩大时间范围。":"节点离线，所选时段暂无会话。请检查 Agent 心跳，或扩大时间范围查看历史会话。"}</p>
+      <div className="flex flex-wrap gap-2">
+        {flows.enabled && <button className={button} onClick={refresh}>立即刷新</button>}
+        {onConfigure && flows.enabled && flows.flowDNS && flows.flowProcess && <button className={button+" text-cyan-700 dark:text-cyan-300"} onClick={()=>onConfigure(agentId)}>前往采集设置</button>}
+      </div>
+    </div>}
+    {view && view.count>0 && <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-3">
+        <button className={button} disabled={!view.index} onClick={()=>set({...view,page:1,index:view.index-1})}>较新</button>
+        <span>{view.index+1} / {view.count}</span>
+        <button className={button} disabled={view.index+1>=view.count} onClick={()=>set({...view,page:1,index:view.index+1})}>较早</button>
+        <button className={button} disabled={!flows.windows} onClick={()=>set({index:0,end,count:flows.windows,page:1})}>回到最新窗口</button>
+        <span role="status" className={muted}>{error || (loading?"正在读取…":current?stamp(Date.parse(current.start))+" 至 "+stamp(Date.parse(current.at))+" · 匹配 "+current.total+" / "+current.unfiltered+" 组通信":current===null?"该时间窗已过期":"")}</span>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {quickSorts.map(([sort,label])=>{
+          const selected=preference.sort===sort&&preference.order==="desc";
+          return <button key={sort} aria-pressed={selected} className={button+(selected?" border-cyan-600 bg-cyan-600/10 text-cyan-800 dark:text-cyan-300":"")}
+            onClick={()=>reorder({sort,order:"desc"})}>{label}</button>;
+        })}
+        <span className={muted}>当前窗口 · {sessionColumns[preference.sort]}{preference.order==="desc"?"降序":"升序"}</span>
+        {storageError&&<span className={muted}>浏览器未允许保存排序</span>}
+      </div>
+      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-[1fr_2fr_2fr_2fr_auto]">
+        <Select size="sm" ariaLabel="通信范围" value={filters.zone} onChange={zone=>changeFilter({zone})}
+          options={[{value:"all",label:"全部范围"},{value:"internal",label:"内网"},{value:"public",label:"公网"}]}/>
+        <Input size="sm" type="search" aria-label="筛选进程" placeholder="搜索进程名" maxLength={32} value={search.process} onChange={e=>setSearch({...search,process:e.target.value})}/>
+        <Input size="sm" type="search" aria-label="筛选域名" placeholder="搜索关联域名" maxLength={253} value={search.domain} onChange={e=>setSearch({...search,domain:e.target.value})}/>
+        <Select size="sm" ariaLabel="筛选业务系统" value={filters.businessId} onChange={businessId=>changeFilter({businessId})}
+          options={[{value:"",label:"全部业务系统"},{value:"__none__",label:"未关联业务"},...(current?.businesses??[]).map(b=>({value:b.id,label:b.name}))]}/>
+        <button className={button} onClick={()=>{setSearch({process:"",domain:""});changeFilter(emptyFilter);}}>清空筛选</button>
+      </div>
+      <p className={muted+" leading-5"}>仅筛选和排序当前窗口，点击表头切换升降序。业务取自生效标记，搜索包含域名候选和同连接进程提示。
+        {preference.sort==="risk"&&" 外联按同节点、对端、协议、端口和重叠时间关联，已确认、待核实、人工关注依次优先。"}
+        {preference.sort==="unknown"&&" 未标记或归属待查的通信优先，同组内优先显示缺少进程或域名的会话。"}</p>
+      {current&&!current.total&&!loading&&<p className={muted+" py-6 text-center"}>当前窗口没有匹配的会话，可清空筛选或切换时间窗口。</p>}
+      {!!current?.rows.length && <div ref={table} aria-busy={loading} className={"max-h-96 overflow-auto"+(loading?" opacity-50":"")}>
+        <table className="w-full whitespace-nowrap text-left text-xs tabular-nums">
+          <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-950"><tr>{columns.map(key=>{
+            const active=preference.sort===key;
+            const Icon=active?(preference.order==="asc"?ArrowUp:ArrowDown):ArrowUpDown;
+            const order=active?(preference.order==="asc"?"desc":"asc"):["tx","rx","total","last","risk","unknown"].includes(key)?"desc":"asc";
+            return <th key={key} aria-sort={active?(preference.order==="asc"?"ascending":"descending"):undefined}>
+              <button className={"flex items-center gap-1 px-3 py-3 hover:text-cyan-600"+(active?" text-cyan-700 dark:text-cyan-300":"")}
+                onClick={()=>reorder({sort:key,order})}>{sessionColumns[key]}<Icon size={13} aria-hidden/></button>
+            </th>;
+          })}</tr></thead>
+          <tbody inert={loading}>{current.rows.map(r=><tr className="border-t border-slate-200 hover:bg-slate-400/5 dark:border-slate-800" key={r.session}>
+            {columns.map(key=><td key={key} className="px-3 py-3">{cell(r,key)}</td>)}
+          </tr>)}</tbody>
+        </table>
+      </div>}
+      {current && current.total>50 && <Pagination compact page={view.page} total={current.total} pageSize={50} onPageChange={page=>set({...view,page})}/>}
+    </div>}
+  </section>;
 }

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { jsonError, parseJsonBody, requireAdminSession, writeAuditLog } from "@/lib/api-auth";
 import { assignEndpoint, businessRule, type ApiGroup, type Business, type BusinessRule, type Inventory, type Resource } from "@/lib/business";
 import { ACTIONABLE_FACT_WHERE } from "@/lib/fact-eligibility";
-import { businessHealth, healthPage, windowCount, windowMs, type BusinessHealth, type HealthEndpoint } from "@/lib/business-health";
+import { businessHealth, healthPage, hourlyTraffic, windowCount, windowMs, type BusinessHealth, type HealthEndpoint } from "@/lib/business-health";
 import { callEdges } from "@/lib/incident-diagnosis";
 import { businessEndpoints, visitBuckets } from "@/lib/business-traffic";
 import { suggestPrefixes } from "@/lib/business-prefixes";
@@ -80,7 +80,7 @@ export async function GET(req:Request) {
     inventory(at,health),
     businessEndpoints(prisma,at),
     prisma.riskFact.groupBy({by:["endpointId"],where:ACTIONABLE_FACT_WHERE,_count:{id:true}}),
-    visitBuckets(prisma,at,2),
+    pagedHealth ? visitBuckets(prisma,at,windowCount*windowMs/60000,60000) : visitBuckets(prisma,at,2),
     topology ? callEdges(new Date(at-86400000),new Date(at)) : undefined,
   ]);
   const byKey = new Map(resources.map(r=>[r.key,r]));
@@ -140,18 +140,20 @@ export async function GET(req:Request) {
     matches.push(e);
   }
   linkCollectors(systems,collectors,assigned.values());
-  let rows = businessHealth(systems, resources, assigned, visits);
+  const hourly = pagedHealth ? hourlyTraffic(assigned,visits) : undefined;
+  let rows = businessHealth(systems, resources, assigned, hourly?.windows ?? visits);
   if (health) {
     // Only a currently abnormal window can have a consecutive history to display.
-    if (rows.some(row => row.abnormalWindows > 0)) {
+    if (!hourly && rows.some(row => row.abnormalWindows > 0)) {
       const history = await visitBuckets(prisma, at - 2 * windowMs, windowCount - 2);
       if (history.length) {
         const older = history.map(bucket => ({...bucket, index: bucket.index + 2}));
         rows = businessHealth(systems, resources, assigned, [...visits, ...older]);
       }
     }
-    const snapshot = {at, systems: rows};
+    const snapshot:BusinessHealth = {at, systems: rows, trend:hourly?.trend};
     if (!pagedHealth) return respond(snapshot);
+    snapshot.agents = {healthy:collectors.filter(c=>c.state==="正常").length,total:collectors.length};
     lastHealth = snapshot;
     return respond(healthPage(snapshot, page, pageSize, filter, search));
   }

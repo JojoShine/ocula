@@ -46,6 +46,7 @@ export function summarize(signals:Evidence[]) {
 type Serialized<T> = { [K in keyof T]: T[K] extends Date ? string : T[K] extends Date|null ? string|null : T[K] };
 export type IncidentRow = Serialized<Incident> & ReturnType<typeof summarize> & { count:number; uncertain:boolean };
 export type IncidentDetail = IncidentRow & {
+  wecom?:{configured:boolean;link:boolean};
   allowed:string[];
   members:{username:string;role:string}[];
   activities:(Serialized<Pick<IncidentActivity,"id"|"at"|"actor"|"action"|"body"|"delivery">> & {emails:{delivery:string}[]})[];

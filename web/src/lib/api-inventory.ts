@@ -1,18 +1,20 @@
+import { visibleFields } from "./field-review";
 import { Prisma } from "@prisma/client";
 import prisma from "./prisma";
 import { ACTIONABLE_FACT_WHERE } from "./fact-eligibility";
 import { buildPaginationMeta } from "./pagination";
 import { nodeLabels, type RouteMap } from "./api-routing";
 
-export async function logicalPage(assetId:string,map:RouteMap,params:URLSearchParams,page:number,pageSize:number) {
+export async function logicalPage(assetId:string,map:RouteMap,params:URLSearchParams,page:number,pageSize:number,packetIds?:string[]) {
   const groups=Prisma.sql`SELECT i."logicalId" id, array_agg(i.id ORDER BY i."observedPort") ids,
     max(e."lastSeenAt") latest, bool_or(i.scope=-1) mapped,
     count(DISTINCT e."authType")>1 AS mismatch
     FROM "ApiIdentity" i JOIN "ApiEndpoint" e ON e.id=i.id JOIN "Asset" a ON a.id=i."assetId"
     WHERE i."assetId"=${assetId} AND NOT a."inventoryExcluded"
+    ${packetIds?Prisma.sql`AND i."logicalId"=ANY(${packetIds}::text[])`:Prisma.empty}
     GROUP BY 1 HAVING true
     ${params.get("shadow")==="1"?Prisma.sql`AND bool_or(e."isShadow")`:Prisma.empty}
-    ${params.get("sensitive")==="1"?Prisma.sql`AND bool_or(EXISTS(SELECT FROM "SensitiveField" s WHERE s."endpointId"=i.id))`:Prisma.empty}
+    ${params.get("sensitive")==="1"?Prisma.sql`AND bool_or(EXISTS(SELECT FROM "SensitiveField" s WHERE s."endpointId"=i.id AND s."reviewState" IN ('active','confirmed')))`:Prisma.empty}
     ${params.get("mismatch")==="1"?Prisma.sql`AND count(DISTINCT e."authType")>1`:Prisma.empty}`;
   const [result]=await prisma.$queryRaw<{total:number;differences:number}[]>`
     SELECT count(*)::int total,count(*) FILTER (WHERE mismatch)::int differences FROM (${groups}) g`;
@@ -23,7 +25,7 @@ export async function logicalPage(assetId:string,map:RouteMap,params:URLSearchPa
   const [items,agents,sources]=await Promise.all([
     prisma.apiEndpoint.findMany({where:{id:{in:ids},assetId,asset:{inventoryExcluded:false}},select:{
       id:true,method:true,normalizedPath:true,observedPort:true,authType:true,isShadow:true,hitCount:true,lastSeenAt:true,
-      sensitiveFields:true,riskFacts:{where:ACTIONABLE_FACT_WHERE,select:{ruleId:true,status:true,severity:true}},
+      sensitiveFields:{where:visibleFields},riskFacts:{where:ACTIONABLE_FACT_WHERE,select:{ruleId:true,status:true,severity:true}},
     }}),
     prisma.agentNode.findMany({where:{id:{in:map.nodes.map(n=>n.agentId)}},select:{id:true,name:true}}),
     prisma.apiVisit.groupBy({by:["endpointId","agentId"],where:{endpointId:{in:ids}}}),

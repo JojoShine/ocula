@@ -1,3 +1,4 @@
+import { affectsEvidence } from "@/lib/field-review";
 import { factKnowledge } from "@/lib/knowledge";
 import { routeMap, nodeLabels } from "@/lib/api-routing";
 import { createHash } from "node:crypto";
@@ -30,6 +31,14 @@ export async function POST(req: Request, {params}: {params: Promise<{id:string}>
   if (!confirmation && fact.status==="fixed") return jsonError("该修复记录没有关联的风险确认",409);
   const proof = confirmation?.proof ?? await captureProof(prisma,id);
   if (!proof) return jsonError("缺少可用证据",409);
+  if (proof.types.length) {
+    const affected=await prisma.sensitiveField.findMany({where:{endpointId:fact.endpointId,
+      reviewState:{in:["excluded","pending"]},dataType:{in:proof.types}},
+      select:{dataType:true,direction:true,jsonPath:true}});
+    const original=affected.length?await prisma.factEvidence.findFirst({where:{id:proof.id,factId:id},
+      select:{matchedDataTypes:true,matchedPaths:true,maskedRequestJson:true}}):null;
+    if(affected.some(f=>!original || affectsEvidence(f,original)))return jsonError("该证据涉及待复核或已排除的字段，请复核字段与风险证据后重新出具报告",409);
+  }
   const latest = history[0];
   const generated = new Date();
   const mapping=await routeMap(prisma,fact.assetId);

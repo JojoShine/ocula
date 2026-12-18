@@ -23,6 +23,7 @@ import {
 
 export interface CollectorsTabProps {
   management?:boolean;
+  sessionAgent?:string;
   onAgents?:()=>void;
   onAttacks?:()=>void;
   onFact?:(id:string)=>void;
@@ -51,7 +52,7 @@ const AGENT_MODE_OPTIONS: SelectOption<ManualAgentMode>[] = [
   { value: "logs", label: "logs（只读访问日志）" },
 ];
 
-export function CollectorsTab({ onDataImported,onFact,onAttacks,onAgents, management=false }: CollectorsTabProps) {
+export function CollectorsTab({ onDataImported,onFact,onAttacks,onAgents, sessionAgent, management=false }: CollectorsTabProps) {
   const [reference,setReference]=useState<{source:string;topic:string}>();
   const [subTab, setSubTab] = useState<SubTab>(management?"agents":"log-sources");
   const [error, setError] = useState<string | null>(null);
@@ -79,6 +80,7 @@ export function CollectorsTab({ onDataImported,onFact,onAttacks,onAgents, manage
   const [uploading, setUploading] = useState(false);
 
   const nodeQuery = subTab==="agents" ? "?" + new URLSearchParams({
+    ...(sessionAgent ? {focus:sessionAgent} : {}),
     view:"nodes", filter:params.filter, q:params.query, page:String(params.page), pageSize:String(params.size),
   }) : "";
   const loadAgents = useCallback(async () => {
@@ -187,7 +189,7 @@ export function CollectorsTab({ onDataImported,onFact,onAttacks,onAgents, manage
         </div>
       )}
 
-      {subTab==="agents" && <AgentNodes params={params} change={setParams} summary={summary} agents={summary?agents:[]} loading={loading} release={release} refresh={loadAgents}
+      {subTab==="agents" && <AgentNodes sessionAgent={sessionAgent} params={params} change={setParams} summary={summary} agents={summary?agents:[]} loading={loading} release={release} refresh={loadAgents}
         logs={id=>{setLogTarget(id);setSubTab("log-sources");}} revoke={handleRevokeAgent} download={()=>setSubTab("packages")} manage={(id,update)=>{
           clearTarget();
           if (id && update && release) setUpgrade({id,release});
@@ -197,6 +199,9 @@ export function CollectorsTab({ onDataImported,onFact,onAttacks,onAgents, manage
       {subTab==="packages" && <AgentPackagesCard serverUrl={serverUrl} unified={createdMode==="unified"} token={createdToken??undefined}/>}
       {subTab === "deploy" && (
         <div className="min-w-0 space-y-4">
+          {!upgrade && !uninstallTargetId && <p className="text-sm leading-6 text-slate-600 dark:text-slate-300">
+            统一 Agent 上线后，可在「节点与健康 → 采集设置」开启网络会话采集、DNS 域名关联和进程名称关联。三项默认关闭，无需登录服务器修改配置。
+          </p>}
           <div className="grid min-w-0 gap-4 xl:grid-cols-2">
             <SshDeployPanel
               agents={agents}

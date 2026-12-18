@@ -14,18 +14,19 @@ function safe(value:string, limit=128) {
     .replace(/\b(?:bearer|basic)\s+\S+|(?:token|password|passwd|secret|key|cookie|session|authorization)\s*[:=]\s*[^;]+/ig,"[已遮蔽]"));
 }
 
-export function attackTrace(event:IngestEvent, agentId:string|null,
+export function visitSource(event:IngestEvent, agentId:string|null,
   trusted=(process.env.OCULA_TRUSTED_PROXY_HOPS??"").split(",").map(v=>v.trim())) {
   const t=event.attackTrace;
   const headers=event.ephemeralRaw?.requestHeaders??{};
   const header=(key:string)=>Object.entries(headers).find(([k])=>k.toLowerCase()===key)?.[1]??"";
-  const peerIp=agentId ? ip(t?.peerIp) : null;
+  const peerIp=agentId ? ip(event.quality?.peerIp??t?.peerIp) : null;
   const realIp=ip(t?.realIp??header("x-real-ip"));
-  const xff=t?.xff??header("x-forwarded-for");
+  const xff=event.quality?.peerIp ? (event.quality.invalid?"invalid":event.quality.forwarded?.join(",")??"") :
+    t?.xff??header("x-forwarded-for");
   const chain=xff ? xff.split(",").map(ip) : [];
   const invalid=chain.length>16 || chain.includes(null) || xff.length>=1024;
   const forwarded=invalid?[]:chain as string[];
-  const hops=xff ? forwarded : realIp?[realIp]:[];
+  const hops=xff || event.quality?.peerIp ? forwarded : realIp?[realIp]:[];
   let sourceIp=peerIp || (agentId ? ip(event.sourceIp) : null);
   let sourceBasis=peerIp?"peer":sourceIp?"reported":"unknown";
   if (peerIp && agentId) {
@@ -35,6 +36,14 @@ export function attackTrace(event:IngestEvent, agentId:string|null,
       sourceBasis="proxy";
     }
   }
+  return {sourceIp,sourceBasis,peerIp,forwarded,realIp,invalid};
+}
+
+export function attackTrace(event:IngestEvent,agentId:string|null,trusted?:string[]) {
+  const {sourceIp,sourceBasis,peerIp,forwarded,realIp,invalid}=visitSource(event,agentId,trusted);
+  const t=event.attackTrace;
+  const headers=event.ephemeralRaw?.requestHeaders??{};
+  const header=(key:string)=>Object.entries(headers).find(([k])=>k.toLowerCase()===key)?.[1]??"";
   const traceparent=t?.traceparent??header("traceparent");
   const requestId=t?.requestId??header("x-request-id");
   const names=(keys:string[])=>keys.slice(0,24).map(k=>safe(k,64));

@@ -86,10 +86,10 @@ async function observations(tx:Prisma.TransactionClient, at:Date) {
 
 const identity = (businessId:string, kind:string, id:string)=>JSON.stringify([businessId,kind,id]);
 
-async function initialDispatch(tx:Prisma.TransactionClient,businessId:string,owner:string,signals:{kind:string}[],at:Date) {
+export async function initialDispatch(tx:Prisma.TransactionClient,businessId:string,owner:string,signals:{kind:string}[],at:Date) {
   const members=await team(tx,businessId);
   const assignee=owner===getAdminCredentials().username || members.some(m=>m.username===owner)?owner:null;
-  const risk=signals.some(s=>s.kind==="risk");
+  const risk=signals.some(s=>s.kind==="risk"||s.kind==="observation");
   const operational=signals.some(s=>s.kind!=="risk");
   const recipients=members.filter(m=>m.role==="owner" || (risk && m.role==="security") ||
     (operational && m.role==="ops")).map(m=>m.username);

@@ -26,6 +26,7 @@ export interface RequestPacketViewProps {
   request?: unknown;
   businessPacket?: RawHttpPacketDTO | null;
   maskedPacket?: boolean;
+  filteredPacket?: boolean;
   rawPacket?: RawHttpPacketDTO | null;
   httpStatus?: number;
   maskedResponseSnippet?: string | null;
@@ -252,6 +253,7 @@ export function RequestPacketView({
   request,
   rawPacket,
   maskedPacket,
+  filteredPacket,
   businessPacket,
   httpStatus,
   maskedResponseSnippet,
@@ -277,13 +279,13 @@ export function RequestPacketView({
         {rawPacket.truncated && (
           <div className="flex items-center gap-2 rounded-lg border border-amber-300/90 bg-amber-50/90 px-3.5 py-2 text-xs font-medium text-amber-900 dark:border-amber-800/80 dark:bg-amber-950/40 dark:text-amber-200">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-            <span>{maskedPacket?"部分内容因截断、大小限制或不支持的格式未保留。":"超过单条 128 KB 上限，已完整保留前段"}</span>
+            <span>{maskedPacket||filteredPacket?"部分内容因截断、大小限制或不支持的格式未保留。":"超过单条 128 KB 上限，已完整保留前段"}</span>
           </div>
         )}
 
         <HttpPacketPanel
           direction="request"
-          title={maskedPacket?"请求报文（脱敏）":"完整请求报文"}
+          title={maskedPacket?"请求报文（脱敏）":filteredPacket?"请求报文（业务字段明文）":"完整请求报文"}
           subtitle="HTTP Request"
           content={requestText}
           emptyPlaceholder="（无原始请求报文内容）"
@@ -296,7 +298,7 @@ export function RequestPacketView({
 
         <HttpPacketPanel
           direction="response"
-          title={maskedPacket?"响应报文（脱敏）":"完整响应报文"}
+          title={maskedPacket?"响应报文（脱敏）":filteredPacket?"响应报文（业务字段明文）":"完整响应报文"}
           subtitle="HTTP Response"
           content={responseText}
           emptyPlaceholder="（无原始响应报文内容）"

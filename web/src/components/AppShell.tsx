@@ -3,8 +3,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Activity, Inbox, Users, SlidersHorizontal,
-  LayoutDashboard, Bell, PanelsTopLeft, Shield, Settings,
-  BookOpen, ChevronRight, Menu, Search, X,
+  Bell,
+  BookOpen, ChevronDown, ChevronRight, Menu, Search, X,
   ListTree,
   BellRing,
   Boxes,
@@ -31,17 +31,10 @@ import { ThemeToggle } from "@/components/ui/ThemeToggle";
 
 const GuideContent = dynamic(() => import("./GuideContent"));
 
-const NAV_GROUPS = [
-  { label: "工作台", icon: LayoutDashboard },
-  { label: "事件中心", icon: Bell },
-  { label: "业务系统", icon: PanelsTopLeft },
-  { label: "资产中心", icon: Layers },
-  { label: "安全分析", icon: Shield },
-  { label: "设置", icon: Settings },
-] as const;
+const NAV_GROUPS = ["工作台","事件中心","业务系统","资产中心","安全分析","设置"] as const;
 
 interface NavItemConfig {
-  group: (typeof NAV_GROUPS)[number]["label"];
+  group: (typeof NAV_GROUPS)[number];
   id: NavTabId;
   label: string;
   subtitle: string;
@@ -52,8 +45,8 @@ const NAV_ITEMS: NavItemConfig[] = [
   {
     id: "health",
     group: "工作台",
-    label: "业务总览",
-    subtitle: "按业务查看请求、错误率、可用性和待处置风险",
+    label: "运行看板",
+    subtitle: "业务总览 · 按业务查看请求、错误率、可用性和待处置风险",
     icon: HeartPulse,
   },
   {
@@ -141,6 +134,20 @@ const NAV_ITEMS: NavItemConfig[] = [
     icon: ShieldCheck,
   },
   {
+    id: "observations",
+    group: "安全分析",
+    label: "流量与外联",
+    subtitle: "核对请求用途、敏感读取与主动外联，查看关联证据",
+    icon: Radio,
+  },
+  {
+    id: "baselines",
+    group: "安全分析",
+    label: "行为基线",
+    subtitle: "比较同期行为，核实偏离并管理学习样本",
+    icon: ChartSpline,
+  },
+  {
     id: "behavior",
     group: "安全分析",
     label: "API 行为",
@@ -209,50 +216,80 @@ type NavigationProps = Pick<AppShellProps, "onTabChange" | "badges" | "role" | "
   current: NavItemConfig;
 };
 
-function Navigation({ current, onTabChange, badges, role, demoTabs }: NavigationProps) {
-  const [query, setQuery] = useState("");
-  const keyword = query.replace(/\s+/g, "").toLowerCase();
-  const items = role ? NAV_ITEMS.filter(item => item.id === "incidents" || item.id === "inbox")
-    : NAV_ITEMS.filter(item => !demoTabs || demoTabs.includes(item.id));
-  const contains = (text: string) => text.replace(/\s+/g, "").toLowerCase().includes(keyword);
-  const named = items.filter(item => contains(item.label) || contains(item.group));
-  const matches = named.length ? named : items.filter(item => contains(item.subtitle));
+function availableItems({role,demoTabs}:Pick<AppShellProps,"role"|"demoTabs">) {
+  return NAV_ITEMS.filter(item=>role ? item.id==="incidents" || item.id==="inbox" : !demoTabs || demoTabs.includes(item.id));
+}
 
-  function select(item: NavItemConfig) {
-    setQuery("");
-    onTabChange(item.id);
-  }
+function PageLink({item,current,badges,onTabChange,role}:NavigationProps & {item:NavItemConfig}) {
+  const Icon=item.icon;
+  return <button type="button" onMouseDown={e=>e.currentTarget.focus()} aria-current={item.id===current.id?"page":undefined} onClick={()=>onTabChange(item.id)}
+    className="flex min-h-11 items-center gap-3 rounded-lg px-3 text-left text-sm font-medium text-slate-600 hover:bg-slate-100 aria-[current=page]:text-cyan-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:aria-[current=page]:text-cyan-300">
+    <Icon className="size-4"/>
+    {role && item.id==="incidents" ? "事件中心" : item.label}
+    <NavBadge label={item.label} count={badges?.[item.id]}/>
+  </button>;
+}
 
-  function link(item: NavItemConfig, group?: typeof NAV_GROUPS[number]) {
-    const Icon = group?.icon ?? item.icon;
-    const active = group ? current.id !== "inbox" && current.group === group.label : item.id === current.id;
-    return <button key={item.id} type="button" aria-current={active ? "page" : undefined}
-      onClick={()=>select(item)}
-      className={`flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm transition-colors focus-visible:ring-2 focus-visible:ring-cyan-500 ${active
-        ? "bg-cyan-50 font-semibold text-cyan-800 dark:bg-cyan-950/70 dark:text-cyan-300"
-        : "font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"}`}>
-      <Icon size={18} aria-hidden="true"/>
-      {role && item.id==="incidents" ? "事件中心" : group?.label ?? item.label}
-      {!group && <NavBadge label={item.label} count={badges?.[item.id]} />}
-    </button>;
-  }
-
-  return <nav className="flex min-h-0 flex-1 flex-col gap-4 px-3 py-5" aria-label="主导航">
-    {!role && <Input type="search" aria-label="搜索菜单" placeholder="搜索菜单" leftIcon={<Search size={16} />}
-      value={query} onChange={event => setQuery(event.target.value)}
+function Navigation(props:NavigationProps) {
+  const [query,setQuery]=useState("");
+  const keyword=query.replace(/\s+/g,"").toLowerCase();
+  const items=availableItems(props);
+  const contains=(text:string)=>text.replace(/\s+/g,"").toLowerCase().includes(keyword);
+  const named=items.filter(item=>contains(item.label)||contains(item.group));
+  const matches=named.length?named:items.filter(item=>contains(item.subtitle));
+  return <nav aria-label="页面目录" className="flex min-h-0 flex-1 flex-col gap-3 px-3 py-4">
+    {!props.role && <Input autoFocus type="search" aria-label="搜索菜单" placeholder="搜索页面或功能" leftIcon={<Search size={16}/>}
+      value={query} onChange={event=>setQuery(event.target.value)}
       onKeyDown={event=>{
-        if (event.key==="Enter" && !event.nativeEvent.isComposing && matches.length===1) select(matches[0]);
+        if (event.key==="Enter" && !event.nativeEvent.isComposing && matches.length===1) {event.preventDefault();props.onTabChange(matches[0].id);}
         if (event.key==="Escape" && keyword) {event.preventDefault();setQuery("");}
       }}/>}
-    <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto overscroll-contain">
-      {role || keyword ? matches.map(item=>link(item)) : NAV_GROUPS.map(group=>{
-        const first = items.find(item=>item.group===group.label && item.id!=="inbox");
-        return first && <div key={group.label} className={group.label==="设置"?"mt-auto border-t border-slate-200 pt-3 dark:border-slate-800":""}>
-          {link(first,group)}
+    <div className="min-h-0 overflow-y-auto overscroll-contain">
+      {NAV_GROUPS.map(label=>{
+        const group=matches.filter(item=>item.group===label);
+        return group.length>0 && <div key={label}>
+          {!props.role && <h3 className="px-3 pb-1 pt-3 text-xs text-slate-500 dark:text-slate-400">{label}</h3>}
+          <div className="grid lg:grid-cols-2">{group.map(item=><PageLink key={item.id} item={item} {...props}/>)}</div>
         </div>;
       })}
       {!matches.length && <p role="status" className="p-3 text-sm text-slate-500 dark:text-slate-400">未找到匹配的菜单</p>}
     </div>
+  </nav>;
+}
+
+const utility="inline-flex items-center justify-center rounded-lg p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800";
+const popup="absolute top-full mt-1 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900";
+
+function TopNav(props:NavigationProps) {
+  const [open,setOpen]=useState("");
+  const items=availableItems(props);
+  return <nav className="hidden h-full items-center gap-1 lg:flex xl:gap-3" aria-label="主导航">
+    {props.role ? items.map(item=><PageLink key={item.id} item={item} {...props}/>) : NAV_GROUPS.map(label=>{
+      const pages=items.filter(item=>item.group===label && item.id!=="inbox");
+      if (!pages.length) return null;
+      const selected=pages.some(item=>item.id===props.current.id);
+      const multiple=pages.length>1;
+      const expanded=open===label;
+      return <div key={label} className="relative h-full" onBlur={e=>{
+        if (!e.currentTarget.contains(e.relatedTarget)) setOpen("");
+      }} onKeyDown={e=>{
+        if (e.key==="Escape") {setOpen("");e.currentTarget.querySelector("button")?.focus();}
+      }}>
+        <button type="button" aria-current={selected?"page":undefined} aria-expanded={multiple?expanded:undefined}
+          onClick={e=>{
+            e.currentTarget.focus();
+            if (multiple) setOpen(expanded?"":label);
+            else props.onTabChange(pages[0].id);
+          }}
+          className="relative flex h-full items-center gap-1 whitespace-nowrap px-2 text-sm font-medium text-slate-600 hover:text-cyan-700 aria-[current=page]:font-semibold aria-[current=page]:text-cyan-700 dark:text-slate-300 dark:hover:text-cyan-300 dark:aria-[current=page]:text-cyan-300 xl:px-3">
+          {label}{multiple && <ChevronDown size={13} className={expanded?"rotate-180":"opacity-70"}/>}
+          {selected && <span className="absolute inset-x-2 bottom-0 h-0.5 bg-cyan-500"/>}
+        </button>
+        {expanded && <div aria-label={label+"页面"} role="group" className={popup+(pages.length>4?" -left-24 grid w-96 grid-cols-2":" left-0 grid w-48")}>
+          {pages.map(item=><PageLink key={item.id} {...props} item={item} onTabChange={id=>{setOpen("");props.onTabChange(id);}}/>)}
+        </div>}
+      </div>;
+    })}
   </nav>;
 }
 
@@ -281,13 +318,20 @@ export function AppShell({
   const drawer = useRef<HTMLDialogElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
 
-  useEffect(() => {
-    if (!menuOpen) return;
-    const desktop = window.matchMedia("(min-width: 1024px)");
-    const closeOnDesktop = () => { if (desktop.matches) drawer.current?.close(); };
-    desktop.addEventListener("change", closeOnDesktop);
-    return () => desktop.removeEventListener("change", closeOnDesktop);
-  }, [menuOpen]);
+  const [account,setAccount]=useState(false);
+  function openMenu() {
+    setMenuOpen(true);
+    drawer.current?.showModal();
+  }
+  useEffect(()=>{
+    function shortcut(event:KeyboardEvent) {
+      if (role || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase()!=="k" || document.querySelector("dialog[open]")) return;
+      event.preventDefault();
+      openMenu();
+    }
+    document.addEventListener("keydown",shortcut);
+    return ()=>document.removeEventListener("keydown",shortcut);
+  },[role]);
 
   const selectTab = (tab: NavTabId) => {
     drawer.current?.close();
@@ -296,8 +340,6 @@ export function AppShell({
 
   const currentNav =
     NAV_ITEMS.find((item) => item.id === activeTab) ?? NAV_ITEMS[0];
-  const sections = NAV_ITEMS.filter(item=>item.group===currentNav.group && item.id!=="inbox" && (!demoTabs || demoTabs.includes(item.id)));
-  const showSections = !role && activeTab!=="inbox" && sections.length>1;
   const main = useRef<HTMLElement>(null);
   const homeScroll = useRef(0);
   React.useLayoutEffect(()=>{
@@ -312,21 +354,12 @@ export function AppShell({
 
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-slate-50 text-slate-900 transition-colors duration-150 dark:bg-slate-950 dark:text-slate-100">
-      {/* Desktop Sidebar */}
-      <aside className="hidden h-dvh w-56 shrink-0 flex-col border-r border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 lg:flex">
-        {/* Brand Header */}
-        <div className="flex h-16 shrink-0 items-center justify-between gap-2 border-b border-slate-200 px-4 dark:border-slate-800">
-          <OculaLogo size={40} showWordmark className="min-w-0" />
-        </div>
-        <Navigation demoTabs={demoTabs} current={currentNav} role={role} badges={badges} onTabChange={selectTab} />
-      </aside>
-
       <dialog
         ref={drawer}
         aria-label="导航菜单"
         onClose={event => { if (!event.currentTarget.open) setMenuOpen(false); }}
         onClick={event => { if (event.target === event.currentTarget) drawer.current?.close(); }}
-        className="m-0 h-dvh max-h-none w-80 max-w-[90vw] bg-white p-0 text-slate-900 shadow-xl backdrop:bg-slate-950/60 dark:bg-slate-900 dark:text-slate-100"
+        className="m-0 h-dvh max-h-none w-80 max-w-[90vw] lg:m-auto lg:h-[74dvh] lg:w-[34rem] lg:rounded-xl bg-white p-0 text-slate-900 shadow-xl backdrop:bg-slate-950/60 dark:bg-slate-900 dark:text-slate-100"
       >
         <div className="flex h-full flex-col">
           <div className="flex h-16 shrink-0 items-center justify-between border-b border-slate-200 px-4 dark:border-slate-800">
@@ -359,91 +392,51 @@ export function AppShell({
         </div>
       </dialog>
 
-      {/* Main Content Area */}
       <div className="flex h-dvh min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Top Bar */}
-        <header className="relative z-20 h-16 shrink-0 border-b border-slate-200 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-slate-900/95">
-          <div className="flex h-full w-full items-center justify-between gap-1 px-2 sm:gap-4 sm:px-5">
-            <div className="flex min-w-0 items-center gap-1 sm:gap-3">
-              <button
-                type="button"
-                aria-label="打开菜单"
-                aria-haspopup="dialog"
-                aria-expanded={menuOpen}
-                onClick={() => { setMenuOpen(true); drawer.current?.showModal(); }}
-                className="relative -ml-2 shrink-0 rounded-lg p-2 hover:bg-slate-100 lg:hidden dark:hover:bg-slate-800"
-              >
-                <Menu size={20} />
-                {role && !!badges?.inbox && <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-cyan-500" />}
+        <header className="relative z-30 flex h-14 shrink-0 items-center gap-2 border-b border-slate-200 bg-white px-3 sm:px-5 lg:gap-6 xl:px-7 dark:border-slate-800 dark:bg-slate-900">
+          <button type="button" aria-label="打开菜单" aria-haspopup="dialog" aria-expanded={menuOpen}
+            onClick={openMenu} className={utility+" -ml-2 lg:hidden"}><Menu size={20}/></button>
+          <div className="hidden sm:block"><OculaLogo size={33} showWordmark/></div>
+          <TopNav demoTabs={demoTabs} current={currentNav} role={role} badges={badges} onTabChange={selectTab}/>
+          {demoTabs && <span className="whitespace-nowrap rounded-md bg-cyan-500/10 px-2 py-1 text-xs text-cyan-800 dark:text-cyan-300" title="模拟数据 · 只读体验"><span className="hidden xl:inline">模拟数据 · </span>只读访客</span>}
+          <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1.5">
+            {!role && <button type="button" aria-label="搜索菜单" aria-haspopup="dialog" title="搜索菜单 (Ctrl / ⌘ K)"
+              className={utility+" hidden lg:inline-flex"} onClick={openMenu}><Search size={17}/></button>}
+            {!role && !demoTabs && <button onClick={()=>selectTab("inbox")} title="我的通知"
+              aria-label={"我的通知 "+(badges?.inbox??0)} aria-current={activeTab==="inbox"?"page":undefined}
+              className={utility+" relative aria-[current=page]:text-cyan-600 dark:aria-[current=page]:text-cyan-300"}>
+              <Bell size={17}/>{!!badges?.inbox && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-cyan-700 px-1 text-[10px] leading-4 text-white">{badges.inbox>99?"99+":badges.inbox}</span>}
+            </button>}
+            <button type="button" aria-label="操作指南" aria-haspopup="dialog" title="操作指南"
+              onClick={()=>{setGuideOpen(true);guide.current?.showModal();}} className={utility}><BookOpen size={17}/></button>
+            <ThemeToggle variant="sidebar" className={utility+" [&_svg]:size-4"}/>
+            {demoTabs ? <button type="button" onClick={handleLogout} disabled={loggingOut} className={utility+" gap-1.5 text-xs"}>
+              <LogOut size={15}/>退出演示
+            </button> : <div className="relative ml-1 border-l border-slate-200 pl-2 dark:border-slate-800"
+              onBlur={e=>{if (!e.currentTarget.contains(e.relatedTarget)) setAccount(false);}}
+              onKeyDown={e=>{if (e.key==="Escape") {setAccount(false);e.currentTarget.querySelector("button")?.focus();}}}>
+              <button type="button" aria-label={"账号 "+username} aria-expanded={account} onClick={e=>{e.currentTarget.focus();setAccount(!account);}} className={utility+" gap-1"}>
+                <User size={17}/><ChevronDown size={12}/>
               </button>
-              {backHome && <button onClick={backHome} className="flex shrink-0 items-center gap-1 text-xs text-cyan-700 hover:underline dark:text-cyan-300" aria-label="返回工作台">
-                <ChevronRight className="rotate-180" size={16}/><span className="hidden sm:inline">工作台</span>
-              </button>}
-              <div className="min-w-0">
-                <h1 className="flex items-center gap-2 text-base font-semibold">
-                  <span className="truncate">{role ? activeTab==="inbox"?"我的通知":"事件中心" : activeTab==="inbox"?currentNav.label:currentNav.group}</span>
-                  {showSections && <span className="hidden items-center gap-2 text-sm font-normal text-slate-500 sm:flex dark:text-slate-400">
-                    <ChevronRight size={14}/>{currentNav.label}
-                  </span>}
-                </h1>
-              </div>
-            </div>
-
-            <div className="flex shrink-0 items-center gap-1 sm:gap-2">
-              {!role && !demoTabs && <button onClick={()=>selectTab("inbox")} title="我的通知"
-                aria-label={"我的通知 "+(badges?.inbox??0)} aria-current={activeTab==="inbox"?"page":undefined}
-                className="relative rounded-lg p-2 hover:bg-slate-100 aria-[current=page]:text-cyan-600 dark:hover:bg-slate-800 dark:aria-[current=page]:text-cyan-300">
-                <Bell size={17}/>{!!badges?.inbox && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-cyan-700 px-1 text-[10px] leading-4 text-white">{badges.inbox>99?"99+":badges.inbox}</span>}
-              </button>}
-              <button
-                type="button"
-                aria-label="操作指南"
-                aria-haspopup="dialog"
-                onClick={() => { setGuideOpen(true); guide.current?.showModal(); }}
-                title="操作指南"
-                className="inline-flex items-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-              >
-                <BookOpen className="size-4" aria-hidden="true" />
-                <span className="hidden sm:inline">操作指南</span>
-              </button>
-              <ThemeToggle variant="header"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700" />
-              <span className="hidden max-w-48 items-center gap-2 border-l border-slate-200 pl-3 text-xs dark:border-slate-700 lg:flex">
-                <User size={16} className="shrink-0"/><span className="truncate">{username}</span>
-                <span className="shrink-0 text-slate-500 dark:text-slate-400">{demoTabs ? "只读访客" : roleLabel(role??"admin")}</span>
-              </span>
-              <button
-                type="button"
-                aria-label={demoTabs?"退出演示":"退出登录"} onClick={handleLogout}
-                disabled={loggingOut}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-rose-800 dark:hover:bg-rose-950/60 dark:hover:text-rose-300"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">{demoTabs?"退出演示":"退出登录"}</span>
-              </button>
-            </div>
+              {account && <div className={popup+" right-0 w-52 text-sm"}>
+                <p className="break-all px-3 py-2 font-medium">{username}<span className="mt-1 block text-xs text-slate-500 dark:text-slate-400">{roleLabel(role??"admin")}</span></p>
+                <button type="button" onMouseDown={e=>e.currentTarget.focus()} onClick={handleLogout} disabled={loggingOut} className={utility+" w-full gap-2"}><LogOut size={15}/>退出登录</button>
+              </div>}
+            </div>}
           </div>
         </header>
+        {activeTab!=="health" && <div className="flex shrink-0 items-center gap-3 px-3 pt-3 sm:px-5">
+          {backHome && <button onClick={backHome} className="flex items-center gap-1 text-xs text-cyan-700 hover:underline dark:text-cyan-300">
+            <ChevronRight className="rotate-180" size={14}/>返回工作台
+          </button>}
+          <h1 className="text-base font-semibold">{role && activeTab==="incidents"?"事件中心":currentNav.label}</h1>
+        </div>}
 
-        {demoTabs && (
-          <div className="flex shrink-0 items-center gap-2 border-b border-cyan-600/20 bg-cyan-50 px-5 py-2.5 text-xs text-cyan-900 dark:bg-cyan-400/10 dark:text-cyan-200">
-            <Radio size={15} aria-hidden="true"/>
-            <strong>在线演示</strong>
-            <span>模拟数据 · 只读体验</span>
-            <button type="button" className="ml-auto font-medium hover:underline" onClick={handleLogout}>返回控制台 →</button>
-          </div>
-        )}
-        {showSections && <nav aria-label={currentNav.group+"分栏"} className="flex shrink-0 flex-wrap gap-x-4 border-b border-slate-200 bg-white px-3 sm:gap-x-6 sm:px-5 dark:border-slate-800 dark:bg-slate-900">
-          {sections.map(item=><button key={item.id} aria-current={item.id===activeTab?"page":undefined}
-            onClick={()=>selectTab(item.id)} className="border-b-2 border-transparent py-3 text-xs font-medium text-slate-500 hover:text-cyan-700 aria-[current=page]:border-cyan-600 aria-[current=page]:text-cyan-700 sm:text-sm dark:text-slate-400 dark:hover:text-cyan-300 dark:aria-[current=page]:border-cyan-400 dark:aria-[current=page]:text-cyan-300">
-            {item.label}
-          </button>)}
-        </nav>}
         <main ref={main} onClickCapture={event=>{
             if (activeTab==="health") homeScroll.current=event.currentTarget.scrollTop;
           }}
           className={
-            isWorkbenchTab
+            activeTab==="health" ? "min-h-0 w-full flex-1 overflow-y-auto" : isWorkbenchTab
               ? "flex min-h-0 w-full flex-1 flex-col overflow-y-auto px-3 py-4 sm:px-5 lg:overflow-hidden"
               : "min-h-0 w-full flex-1 overflow-y-auto px-3 pt-4 pb-6 sm:px-5 sm:pt-5"
           }

@@ -14,7 +14,7 @@ import (
 )
 
 // Only send the requested packet or projected fields for the exact batch entries the console
-// has accepted as active risk evidence. Never replay a successful batch.
+// has accepted as risk evidence or a scoped, rate-limited sample. Never replay a successful batch.
 func (r *Reporter) sendBusiness(ctx context.Context, body io.Reader, events []protocol.IngestEvent) error {
 	var reply struct {
 		OK              bool `json:"ok"`
@@ -67,6 +67,9 @@ func (r *Reporter) sendBusiness(ctx context.Context, body io.Reader, events []pr
 		}
 		event := events[item.Index]
 		entry := attachment{ID: item.ID}
+		if strings.HasPrefix(item.ID, "sample_") && (!event.SampleReady || !item.Packet) {
+			return fmt.Errorf("invalid sample reference")
+		}
 		if item.Packet && event.HasPacket && event.Packet != nil {
 			entry.Packet = event.Packet
 		} else if !item.Packet && event.HasBusiness && event.Business != nil {

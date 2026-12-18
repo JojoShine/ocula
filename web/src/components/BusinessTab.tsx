@@ -10,6 +10,7 @@ import { Checkbox, Input } from "./ui/Input";
 import { Pagination } from "./ui/Pagination";
 import { BusinessCheckSetup } from "./BusinessCheckSetup";
 import { BusinessTopology } from "./BusinessTopology";
+import { CollectionQuality } from "./CollectionQuality";
 import { BusinessOperations } from "./BusinessOperations";
 import { DataTable } from "./ui/DataTable";
 import { Select } from "./ui/Select";
@@ -367,12 +368,13 @@ export function BusinessTab({topology,switchView,initialScope="",onIncidents,onR
           <div className={panel+" space-y-3"}>
             <Overview item={item}/>
             <div className="flex flex-wrap gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
-              {["关联资源","已关联 API","变更与调用","系统配置"].map(name=><button key={name} aria-pressed={section===name}
+              {["关联资源","已关联 API","采集质量","变更与调用","系统配置"].map(name=><button key={name} aria-pressed={section===name}
                 onClick={()=>select(name)} className="rounded-lg px-3 py-2 text-xs hover:bg-slate-400/10 aria-pressed:bg-cyan-700 aria-pressed:text-white">
                 {name}{name==="关联资源"?" · "+linkedResourceKeys(item).length:name==="已关联 API"?" · "+item.apis:""}
               </button>)}
             </div>
           </div>
+          {section==="采集质量" && <CollectionQuality key={item.id} id={item.id}/>}
           {section==="系统配置" && <div className={panel+" space-y-3"}>
             <h3 className="font-semibold">访问地址与 API 匹配规则</h3>
             {item.accessUrl && <p className="break-all">业务访问地址 · {item.accessUrl}</p>}

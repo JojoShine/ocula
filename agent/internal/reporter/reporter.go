@@ -31,6 +31,10 @@ const (
 )
 
 type Config struct {
+	Flows interface {
+		Snapshot() (bool, *protocol.FlowBatch)
+		Apply(epoch, ack string, options ...bool)
+	}
 	Reporting          *atomic.Pointer[protocol.ReportingPolicy]
 	OnPolicy           func(protocol.CollectionPolicy)
 	Modules            func() protocol.ModuleStatus
@@ -137,6 +141,7 @@ func (r *Reporter) Enqueue(ev protocol.IngestEvent) bool {
 		r.packetSlots.Add(-1)
 		ev.Packet = nil
 		ev.HasPacket = false
+		ev.SampleReady, ev.PasswordCheck = false, ""
 	}
 	select {
 	case r.queue <- ev:
@@ -153,6 +158,7 @@ func (r *Reporter) Enqueue(ev protocol.IngestEvent) bool {
 // Stats returns current counters for monitoring and heartbeats.
 func (r *Reporter) Stats() protocol.HeartbeatStats {
 	stats := protocol.HeartbeatStats{
+		ClockMs:       time.Now().UnixMilli(),
 		Queued:        len(r.queue),
 		SentEvents:    r.sentEvents.Load(),
 		SentBatches:   r.sentBatches.Load(),
@@ -406,10 +412,16 @@ func (r *Reporter) SendHeartbeat(ctx context.Context) error {
 	if r.cfg.HostSample != nil {
 		payload.Stats.Host = r.cfg.HostSample()
 	}
+	if r.cfg.Flows != nil {
+		active, batch := r.cfg.Flows.Snapshot()
+		payload.Stats.FlowActive = &active
+		payload.Flows = batch
+	}
 	probe, err := r.postHeartbeat(ctx, payload)
 	if err != nil || probe == nil {
 		return err
 	}
+	payload.Flows = nil
 	payload.LogSourceResult = logsource.Inspect(*probe)
 	if payload.LogSourceResult == nil {
 		return nil
@@ -449,6 +461,9 @@ func (r *Reporter) postHeartbeat(ctx context.Context, payload protocol.Heartbeat
 		if r.cfg.Mode == protocol.ModeUnified && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
 			if r.cfg.OnPolicy != nil {
 				r.applyReporting(nil, false)
+				if r.cfg.Flows != nil {
+					r.cfg.Flows.Apply("", "")
+				}
 				r.cfg.OnPolicy(protocol.CollectionPolicy{})
 			}
 			if r.cfg.OnLogCollections != nil {
@@ -458,6 +473,12 @@ func (r *Reporter) postHeartbeat(ctx context.Context, payload protocol.Heartbeat
 		return nil, fmt.Errorf("heartbeat returned HTTP %d", resp.StatusCode)
 	}
 	var reply struct {
+		OK          bool                       `json:"ok"`
+		FlowReject  string                     `json:"flowReject"`
+		FlowDNS     bool                       `json:"flowDNS"`
+		FlowProcess bool                       `json:"flowProcess"`
+		FlowEpoch   string                     `json:"flowEpoch"`
+		FlowAck     string                     `json:"flowAck"`
 		Reporting   *protocol.ReportingPolicy  `json:"reporting"`
 		Policy      *protocol.CollectionPolicy `json:"policy"`
 		Probe       *protocol.LogSourceProbe   `json:"logSourceProbe"`
@@ -473,6 +494,25 @@ func (r *Reporter) postHeartbeat(ctx context.Context, payload protocol.Heartbeat
 				return nil, errors.New("unified heartbeat missing policy")
 			}
 			return nil, nil
+		}
+		if r.cfg.Flows != nil {
+			if !reply.Policy.Network {
+				reply.FlowEpoch = ""
+			}
+			// Only retire the exact batch sent on this authenticated heartbeat.
+			// Missing receipts are retryable until the server's freshness limit.
+			var retired string
+			if b := payload.Flows; b != nil && reply.FlowEpoch == b.Epoch && reply.OK {
+				switch {
+				case reply.FlowAck == b.ID:
+					retired = b.ID
+				case reply.FlowReject == b.ID || time.Since(time.UnixMilli(b.Start)) > 10*time.Minute:
+					retired = b.ID
+					r.failedBatches.Add(1)
+					r.logger.Print("[ocula-agent] flow window rejected or expired, advancing to next window")
+				}
+			}
+			r.cfg.Flows.Apply(reply.FlowEpoch, retired, reply.FlowDNS, reply.FlowProcess)
 		}
 		r.applyReporting(reply.Reporting, reply.Policy.Network)
 		if !reply.Policy.Logs {

@@ -143,7 +143,7 @@ func Collect(ctx context.Context, cfg CollectConfig, send SendLogBatch, report f
 		if err != nil && !os.IsNotExist(err) {
 			return err
 		}
-		events, end, skipped, err := readAccessBatch(ctx, parser, file, pos, file.size(info), cfg.BatchSize)
+		events, end, skipped, oversized, err := readAccessBatch(ctx, parser, file, pos, file.size(info), cfg.BatchSize)
 		if err != nil {
 			return err
 		}
@@ -180,6 +180,8 @@ func Collect(ctx context.Context, cfg CollectConfig, send SendLogBatch, report f
 				return err
 			}
 			stats.SkippedLines += skipped
+			stats.ParseFailures += skipped - oversized
+			stats.OversizedLines += oversized
 			update("collecting")
 			continue
 		}
@@ -254,16 +256,16 @@ func initialLogPosition(file *logFile, info os.FileInfo, startAtEnd bool) (logPo
 	return pos, err
 }
 
-func readAccessBatch(ctx context.Context, parser accessParser, file io.ReaderAt, pos logPosition, size int64, limit int) ([]protocol.IngestEvent, logPosition, int64, error) {
+func readAccessBatch(ctx context.Context, parser accessParser, file io.ReaderAt, pos logPosition, size int64, limit int) ([]protocol.IngestEvent, logPosition, int64, int64, error) {
 	reader := bufio.NewReader(io.NewSectionReader(file, pos.Offset, size-pos.Offset))
 	var events []protocol.IngestEvent
-	var skipped int64
+	var skipped, oversized int64
 	for lines := 0; lines < limit; lines++ {
 		var line []byte
 		var length int64
 		for {
 			if err := ctx.Err(); err != nil {
-				return nil, pos, skipped, err
+				return nil, pos, skipped, oversized, err
 			}
 			part, err := reader.ReadSlice('\n')
 			length += int64(len(part))
@@ -274,10 +276,10 @@ func readAccessBatch(ctx context.Context, parser accessParser, file io.ReaderAt,
 				continue
 			}
 			if errors.Is(err, io.EOF) {
-				return events, pos, skipped, nil
+				return events, pos, skipped, oversized, nil
 			}
 			if err != nil {
-				return nil, pos, skipped, err
+				return nil, pos, skipped, oversized, err
 			}
 			break
 		}
@@ -288,9 +290,12 @@ func readAccessBatch(ctx context.Context, parser accessParser, file io.ReaderAt,
 				continue
 			}
 		}
+		if length > maxAccessLine {
+			oversized++
+		}
 		skipped++
 	}
-	return events, pos, skipped, nil
+	return events, pos, skipped, oversized, nil
 }
 
 func waitFor(ctx context.Context, delay time.Duration) error {

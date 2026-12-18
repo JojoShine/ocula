@@ -60,3 +60,13 @@ export function webhookBody(kind:string,content:string) {
 export function roleLabel(role:string) {
   return Object.entries(roles).find(([id])=>id===role)?.[1]??"安全管理员";
 }
+
+export function incidentLink(base:string|undefined,id:string){
+  if (!base || !/^[a-zA-Z0-9_-]{1,100}$/.test(id)) return "";
+  const parsed=z.string().url().safeParse(base);
+  if (!parsed.success) return "";
+  const url=new URL(base);
+  if (url.protocol!=="https:" || url.username || url.password || url.search || url.hash) return "";
+  url.hash="incident="+id;
+  return url.href;
+}

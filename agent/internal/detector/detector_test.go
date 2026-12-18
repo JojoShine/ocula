@@ -561,3 +561,16 @@ func TestBusinessIDsNotPaymentCards(t *testing.T) {
 		}
 	}
 }
+
+func TestAdmissionStatusIsNotAPassword(t *testing.T) {
+	for _, key := range []string{"isPass", "is_pass", "is-pass", "IS_PASS"} {
+		if isWeakPasswordFieldKey(key) {
+			t.Fatal("status sent to password check")
+		}
+		body := `{"data":{"annexInfoVo":{"householdRegister":[{"` + key + `":1},{"` + key + `":"yes"}]}},"password":"example"}`
+		hits, _, _ := InspectBodyText(body, protocol.DirectionResponseBody, 4096)
+		if len(hits) != 1 || hits[0].DataType != protocol.DataTypePassword || hits[0].JSONPath != "$.password" {
+			t.Fatal("status confused with genuine password")
+		}
+	}
+}

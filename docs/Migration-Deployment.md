@@ -171,7 +171,7 @@ chmod 600 .env
 | `OCULA_ADMIN_USERNAME`、`OCULA_ADMIN_PASSWORD`、`OCULA_SESSION_SECRET` | 保留管理员账号及原会话密钥。轮换会话密钥会使既有登录失效。HTTPS 入口设置 `OCULA_COOKIE_SECURE=true`。 |
 | `OCULA_VAULT_KEY`、`OCULA_VAULT_TTL_DAYS` | **必须保留原证据解密密钥**。原先未单独设置时，核对旧服务实际使用的回退密钥，通常为原 `OCULA_SESSION_SECRET`。不能把模板占位值当成新密钥。核对保留天数。 |
 | `SMTP_HOST`、`SMTP_PORT`、`SMTP_SECURE` | 当前使用 `smtp.163.com`、`465`、`true`。确认新主机允许出站 TCP 465。 |
-| `SMTP_USER`、`SMTP_PASSWORD`、`SMTP_FROM_NAME`、`SMTP_FROM_EMAIL`、`OCULA_ADMIN_EMAIL` | 从受控配置迁入账号、有效 SMTP 授权码、发件名称、发件邮箱和独立的管理员收件邮箱。成员邮箱随库迁移。若旧授权码曾明文分享，上线前换新。已启用群通知时同步 `OCULA_INCIDENT_CHANNEL` 和 `OCULA_INCIDENT_WEBHOOK`。 |
+| `SMTP_USER`、`SMTP_PASSWORD`、`SMTP_FROM_NAME`、`SMTP_FROM_EMAIL`、`OCULA_ADMIN_EMAIL` | 从受控配置迁入账号、有效 SMTP 授权码、发件名称、发件邮箱和独立的管理员收件邮箱。成员邮箱随库迁移。若旧授权码曾明文分享，上线前换新。已启用群通知时同步 `OCULA_INCIDENT_CHANNEL` 和 `OCULA_INCIDENT_WEBHOOK`。将 `OCULA_CONSOLE_URL` 设为用户可访问的 HTTPS 控制台根地址，含部署子路径，勿带密码、查询参数或锚点。 |
 
 ### 按已有功能补齐挂载和授权
 
@@ -304,6 +304,37 @@ ocula_compose exec -T ocula sh -c 'curl -fsS "http://127.0.0.1:3200${NEXT_PUBLIC
 | ☐ 节点和数据 | 在「Agent 管理」核对四个平台安装包和版本，用测试节点确认心跳、采集计数和上报。核对网关、发布流水线、日志源及监控任务。 |
 | ☐ 通知 | 核对管理员和成员收件地址、SMTP 状态与待发队列。获准后用测试事件核对收件、重试和重复投递情况。 |
 | ☐ 正式切换 | 将代理或 DNS 指向新机，恢复采集与写入，观察至少一个完整的 10 分钟恢复验证周期。对比在线节点、请求量、异常事件和队列。记录切换时间、镜像版本与验收人。 |
+
+### 部署内网范围
+
+`OCULA_INTERNAL_IPS` 可用逗号分隔单个 IP 与 CIDR 网段。例如 `192.0.2.0/24,198.51.100.8`。只填写本部署已核实的范围，更新 Web 后生效。机器能否访问互联网与对端归属是两项独立判断。网段长度不能是 0。
+
+如需重评历史线索，将 `RANGES` 设为本次新增且已经生效的网段。先核对预览数量，再把返回的 `batch` 赋给 `BATCH`。仅处理待核实的外联线索，保留独立的大量外发、周期连接及人工结论，变更写入审计。
+
+```bash
+ocula_compose exec -T ocula node_modules/.bin/tsx prisma/review-networks.ts --preview "$RANGES"
+ocula_compose exec -T ocula node_modules/.bin/tsx prisma/review-networks.ts --apply "$RANGES" "$BATCH"
+```
+
+### 保留历史字段时的复核
+
+从旧版升级后，先备份数据库并确认 `20261218084500_collection_quality` 已完成。以下命令在 Web 容器中运行。新库无需回填。
+
+```bash
+ocula_compose exec -T ocula node_modules/.bin/tsx prisma/review-fields.ts --preview
+```
+
+核对候选数量和原因，记录输出的 `batch`。经确认后将其赋给 `BATCH` 再执行。此操作将未人工复核的疑似旧匹配转为待复核，保留历史峰值、风险证据和审计记录。候选有变时重新预览。
+
+```bash
+ocula_compose exec -T ocula node_modules/.bin/tsx prisma/review-fields.ts --apply "$BATCH"
+```
+
+如仅复核请求体未解析文本的 JWT 与 `$.header`、`$.body` 中缺少具体字段语义的号码，在预览与执行命令末尾均追加 `--weak-request`。该模式也覆盖已有检测版本的未复核记录。
+
+需要撤回时执行 `ocula_compose exec -T ocula node_modules/.bin/tsx prisma/review-fields.ts --rollback "$BATCH"`。只恢复仍处于该批次待复核状态的记录。旧版无法区分这些状态，回切旧 Web 后可能重新展示未复核的标签。
+
+在业务系统检查「采集质量」。统一 Agent 0.4.9 起补充连接对端、转发地址链和客户端类型。只有核实代理会正确处理转发头后，才在 Web 的 `OCULA_TRUSTED_PROXY_HOPS` 中按 `节点ID@代理IP` 填写受信跳点，多项用英文逗号分隔。未登记时保留连接对端。心跳时差包含传输延迟，持续偏大时应核对节点与接收端的时钟同步。
 
 ## 5. 回滚
 

@@ -22,6 +22,31 @@ export async function recovery(tx:Tx,item:Watched,at:Date,traffic:Traffic) {
     if (!windows || !trafficRecovered(windows)) return {ok:false,message:"5xx 仍异常或任一窗口已知状态少于 50 次"};
     evidence.push("两窗 5xx / 已知状态 "+windows.slice(0,2).reverse().map(w=>w.failures+"/"+w.known).join(" → "));
   }
+  for(const signal of item.signals.filter(s=>s.kind==="observation")){
+    const source=await tx.observationRisk.findUnique({where:{id:signal.sourceId}});
+    if(!source)return {ok:false,message:"缺少原始流量线索"};
+    const {agentId,kind,subject}=source;
+    if(await tx.observationRisk.count({where:{agentId,kind,subject,lastAt:range,status:{in:["open","confirmed"]}}}))
+      return {ok:false,message:"同一对象仍有待核实或已确认异常"};
+    if(kind==="baseline"){
+      const recent=await tx.baselineSample.findMany({where:{objectId:subject,at:{gte:item.watchAt,lte:at}},
+        select:{decision:true,at:true},orderBy:{at:"desc"},take:2});
+      if(recent.length!==2||+at- +recent[0].at>15*60000||+recent[0].at- +recent[1].at!==300000||
+        recent.some(s=>!["normal","ready"].includes(s.decision)))
+        return {ok:false,message:"等待修复后连续两个完整的正常基线窗口"};
+      evidence.push("已获得两个连续的正常基线窗口，需人工复核");
+      continue;
+    }
+    if(kind==="egress"){
+      const windows=await tx.flowWindow.findMany({where:{agentId,at:range},orderBy:{at:"asc"},select:{at:true,skipped:true,omitted:true}});
+      if(!continuous(windows.map(w=>({at:w.at,ok:w.skipped===0n&&!w.omitted})),+at))
+        return {ok:false,message:"会话样本不足或存在采集缺口"};
+    }else{
+      const visits=await tx.apiVisit.count({where:{agentId,occurredAt:range,identitySeen:true,incomplete:false,httpStatus:{gte:200,lt:300}}});
+      if(!visits)return {ok:false,message:"缺少可用的身份访问样本"};
+    }
+    evidence.push("观察期内采集有数据，未再记录同一对象的异常，需人工复核");
+  }
   const facts=item.signals.filter(s=>s.kind==="risk");
   if (facts.length) {
     const count=await tx.riskFact.count({where:{id:{in:facts.map(s=>s.sourceId)},status:{in:["fixed","false_positive","accepted","mitigated"]}}});

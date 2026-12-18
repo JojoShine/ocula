@@ -1,3 +1,4 @@
+import { comparable,learningGate } from "@/lib/baseline-admission";
 import { apiPeers, routeMap } from "@/lib/api-routing";
 import { NextResponse } from "next/server";
 import { jsonError, requireAdminSession } from "@/lib/api-auth";
@@ -43,10 +44,12 @@ export async function GET(req: Request) {
       SELECT count(*)::int requests, count(DISTINCT actor)::int "actorCount", coalesce(sum(bytes),0)::float8 bytes,
         coalesce(sum(sensitive),0)::float8 sensitive, coalesce(bool_or(incomplete),false) incomplete,
         (SELECT count(DISTINCT h)::int FROM visits, unnest(hashes) h) AS "distinct",
-        count(*) FILTER (WHERE "occurredAt" > ${new Date(+now - 300000)})::int AS current FROM visits`,
-    prisma.$queryRaw<{ idx: number; n: number; abnormal:boolean }[]>`
+        count(*) FILTER (WHERE ${comparable} AND "occurredAt" > ${new Date(+now - 300000)})::int AS current FROM visits v`,
+    prisma.$queryRaw<{ idx: number; n: number; normal:number; abnormal:boolean }[]>`
       SELECT floor(extract(epoch FROM (${now}::timestamp - "occurredAt")) * 1000 / ${step})::int idx,
-        count(*)::int n, bool_or(alerts <> '[]'::jsonb) abnormal FROM "ApiVisit"
+        count(*) FILTER(WHERE ${comparable})::int n,
+        count(*) FILTER(WHERE ${comparable} AND ${learningGate("api",ids[0])})::int normal,
+        bool_or(alerts <> '[]'::jsonb) abnormal FROM "ApiVisit" v
       WHERE "endpointId"=ANY(${ids}::text[]) AND "occurredAt" > ${new Date(+now - 31 * DAY)} AND "occurredAt" <= ${now} GROUP BY 1`,
     prisma.apiVisit.groupBy({ by: ["ip"], where: { ...where, ip: { not: null } }, _count: { ip: true }, orderBy: { _count: { ip: "desc" } }, take: 10 }),
     prisma.apiVisit.groupBy({ by: ["actor"], where: { ...where, actor: { not: null } }, _count: { actor: true }, orderBy: { _count: { actor: "desc" } }, take: 10 }),
@@ -66,7 +69,7 @@ export async function GET(req: Request) {
   const counts = new Map(buckets.map(b => [b.idx, b]));
   const trend = Array.from({ length: days * DAY / step }, (_, i) => {
     const time = +now - (i+1) * step;
-    const previous = Array.from({ length: 30 }, (_, d) => counts.get(i + (d+1)*DAY/step)?.n || 0);
+    const previous = Array.from({ length: 30 }, (_, d) => counts.get(i + (d+1)*DAY/step)?.normal || 0);
     return { time, requests: counts.get(i)?.n || 0, abnormal: !!counts.get(i)?.abnormal, median: baseline(time, previous)?.median ?? null };
   }).reverse();
   return NextResponse.json({
