@@ -64,7 +64,7 @@ const assert=require('node:assert/strict');
   assert.notEqual(env.OCULA_ADMIN_PASSWORD,'outside-value');
   assert.equal(env.SMTP_HOST,'');
   const root='http://127.0.0.1:3200/api/v1/';
-  const login=await fetch(root+'auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'admin',password:env.OCULA_ADMIN_PASSWORD})});
+  const login=await require("/app/web/src/lib/login-code.cjs").localLogin(root);
   assert.equal(login.status,200);
   const headers={cookie:login.headers.get('set-cookie').split(';')[0]};
   const packages=await (await fetch(root+'agents/packages',{headers})).json();

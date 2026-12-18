@@ -4,9 +4,10 @@ set +x
 set -euo pipefail
 umask 077
 
-revision=4884e5a64c2222e064b4564d5b4fafd8c19791fc
-compose_hash=593647cd2167270feb6da3a455daccf72d62c7daa62b7b41087a0d89e6d151f1
-release=ghcr.io/jojoshine/ocula@sha256:9b47ae19810579fa924ea4271659ac435dbd1cc02e7e2294c427d1f55ed88ac5
+revision=79e80b9a5c65ee30967e856adcd7098990624c3e
+compose_hash=8cddc7f602fbc3e73995e3e7b0d40fcbb6ef9603946e928a5681c7891ac3d8db
+previous_compose_hash=593647cd2167270feb6da3a455daccf72d62c7daa62b7b41087a0d89e6d151f1
+release=ghcr.io/jojoshine/ocula@sha256:8fe2bc811c17ce0002161f8201a099eed6b343d1e75b42c243fc10d024b2656f
 source_dir=$(cd -- "$(dirname -- "$0")" && pwd -P)
 dir=/opt/ocula
 port='' image='' bind='' secure='' logs=false
@@ -103,6 +104,8 @@ trap 'rm -rf -- "$work"' EXIT
 verify_compose() {
   local digest
   digest=$(openssl dgst -sha256 -r "$1")
+  # On repeat installs keep the original verified Compose file and image.
+  if [[ -f .env && ${digest%% *} == "$previous_compose_hash" ]]; then return 0; fi
   [[ ${digest%% *} == "$compose_hash" ]] || die '生产 Compose 校验失败，未启动容器'
 }
 if [[ ! -f .env ]]; then
@@ -188,8 +191,12 @@ const env=process.env;
 const root="http://127.0.0.1:3200"+(env.NEXT_PUBLIC_OCULA_BASE_PATH||"")+"/api/v1/";
 async function register(){
   const headers={"Content-Type":"application/json"};
-  const session=await fetch(root+"auth/login",{method:"POST",headers,
-    body:JSON.stringify({username:env.OCULA_ADMIN_USERNAME,password:env.OCULA_ADMIN_PASSWORD})});
+  const helper="/app/web/src/lib/login-code.cjs";
+  // Existing pre-challenge containers can still register their first logs node.
+  const session=require("node:fs").existsSync(helper)
+    ? await require(helper).localLogin(root)
+    : await fetch(root+"auth/login",{method:"POST",headers,redirect:"error",signal:AbortSignal.timeout(12000),
+        body:JSON.stringify({username:env.OCULA_ADMIN_USERNAME,password:env.OCULA_ADMIN_PASSWORD})});
   if (!session.ok) throw Error();
   headers.cookie=session.headers.get("set-cookie").split(";")[0];
   const response=await fetch(root+"agents",{method:"POST",headers,
