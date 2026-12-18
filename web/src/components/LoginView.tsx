@@ -5,6 +5,7 @@ import {
   AlertCircle,
   Eye,
   EyeOff,
+  LoaderCircle,
   Lock,
   RefreshCw,
   ScanLine,
@@ -21,6 +22,8 @@ import { appPath } from "@/lib/app-path";
 import { Input } from "@/components/ui/Input";
 import { OculaLogo } from "@/components/ui/OculaLogo";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
+import { LoginParticles } from "./LoginParticles";
+import styles from "./LoginView.module.css";
 
 export interface LoginViewProps {
   onLoginSuccess: (username: string,role?:string) => void;
@@ -38,7 +41,28 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
   const [refresh, setRefresh] = useState(0);
   const [imageState, setImageState] = useState<"loading"|"ready"|"expired"|"failed">("loading");
   const [capsLock, setCapsLock] = useState(false);
+  const passwordInput = useRef<HTMLInputElement>(null);
   const codeInput = useRef<HTMLInputElement>(null);
+  const eye = useRef<HTMLSpanElement>(null);
+  const pointer = useRef<{ x: number; y: number } | null>(null);
+
+  function followPointer(event: React.PointerEvent<HTMLDivElement>) {
+    const mark = eye.current;
+    if (!mark || event.pointerType !== "mouse" || showPassword || submitting ||
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    pointer.current = { x: event.clientX, y: event.clientY };
+    const rect = mark.getBoundingClientRect();
+    const x = event.clientX - rect.left - rect.width / 2;
+    const y = event.clientY - rect.top - rect.height / 2;
+    // Limit travel to the space inside the octagonal iris.
+    const scale = 4 / Math.max(120, Math.hypot(x, y));
+    mark.style.setProperty("--gaze", `translate(${x * scale}px, ${y * scale}px)`);
+  }
+
+  function clearPointer() {
+    pointer.current = null;
+    eye.current?.style.removeProperty("--gaze");
+  }
 
   function changeImage() {
     setCaptcha("");
@@ -122,8 +146,10 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
         if (err.status === 401) {
           setPassword("");
           setError("账号或密码错误，请核对后重试。");
+          passwordInput.current?.focus();
         } else {
           setError(err.message || `登录失败 (${err.status})`);
+          if (err.status === 400) codeInput.current?.focus();
         }
       } else {
         setError("无法连接至 Ocula 认证服务，请确认后端已启动。");
@@ -134,21 +160,29 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
   };
 
   return (
-    <div className="relative flex min-h-screen w-full flex-col items-center justify-center bg-slate-50 px-4 pb-8 pt-20 text-slate-900 transition-colors dark:bg-slate-950 dark:text-slate-100">
+    <div onPointerMove={followPointer} onPointerLeave={clearPointer}
+      className={`${styles.screen} relative flex min-h-dvh w-full flex-col items-center justify-center bg-slate-50 px-4 pb-8 pt-20 text-slate-900 motion-safe:transition-colors dark:bg-slate-950 dark:text-slate-100`}>
       <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_50%_30%,rgba(6,182,212,0.09),transparent_65%)]" />
+      <LoginParticles pointer={pointer} />
       <div className="absolute right-6 top-6">
         <ThemeToggle variant="login"
           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800" />
       </div>
 
       {/* Login Card */}
-      <div className="relative w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 sm:p-8 shadow-xl shadow-slate-200/60 dark:border-slate-800 dark:bg-slate-900 dark:shadow-black/40">
+      <div className={`${styles.card} relative w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 sm:p-8 shadow-xl shadow-slate-200/60 dark:border-slate-800 dark:bg-slate-900 dark:shadow-black/40`}>
         {/* Brand Mark */}
         <div className="mb-6 flex flex-col items-center text-center">
           <div className="mb-3 flex w-full items-center justify-center gap-4" aria-hidden="true">
-            <span className="h-px flex-1 bg-gradient-to-r from-transparent to-cyan-500/40" />
-            <OculaLogo size={66} className={`motion-safe:transition-transform ${showPassword ? "scale-y-[0.07]" : ""}`} />
-            <span className="h-px flex-1 bg-gradient-to-l from-transparent to-cyan-500/40" />
+            <span className={styles.signal} key={`left-${refresh}-${submitting}`} />
+            <span ref={eye} className={styles.eye} data-closed={showPassword} data-busy={submitting}>
+              <OculaLogo size={72} />
+              <svg className={styles.lid} viewBox="0 0 64 44" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round">
+                <path d="M6 20 Q32 38 58 20" />
+                <path d="M18 26l-3 4m17-1v5m14-8 3 4" className="text-cyan-600 dark:text-cyan-400" />
+              </svg>
+            </span>
+            <span className={`${styles.signal} rotate-180`} key={`right-${refresh}-${submitting}`} />
           </div>
           <h1 className="text-2xl font-bold tracking-[0.14em] text-slate-900 dark:text-white">
             OCULA
@@ -162,7 +196,7 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
         {error && (
           <div
             role="alert"
-            className="mb-5 flex items-start gap-2.5 rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-3 text-sm text-rose-800 dark:border-rose-800/80 dark:bg-rose-950/60 dark:text-rose-200"
+            className={`${styles.reveal} mb-5 flex items-start gap-2.5 rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-3 text-sm text-rose-800 dark:border-rose-800/80 dark:bg-rose-950/60 dark:text-rose-200`}
           >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
             <span>{error}</span>
@@ -170,7 +204,7 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
+          <div className={styles.field}>
             <label
               htmlFor="ocula-username"
               className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400"
@@ -193,7 +227,7 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
             />
           </div>
 
-          <div>
+          <div className={styles.field}>
             <label
               htmlFor="ocula-password"
               className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400"
@@ -202,6 +236,7 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
               {capsLock && <span role="status" className="ml-2 normal-case text-amber-600 dark:text-amber-400">大写锁定已开启</span>}
             </label>
             <Input
+              ref={passwordInput}
               id="ocula-password"
               name="password"
               type={showPassword ? "text" : "password"}
@@ -233,13 +268,20 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
             />
           </div>
 
-          <div>
+          <div className={styles.field}>
             <div className="mb-1.5 flex items-center justify-between text-xs">
-              <label htmlFor="ocula-captcha" className="font-semibold tracking-wider text-slate-600 dark:text-slate-400">图形验证码</label>
+              <label htmlFor="ocula-captcha" className="flex items-center gap-2 font-semibold tracking-wider text-slate-600 dark:text-slate-400">
+                图形验证码
+                <span aria-hidden="true" className="flex gap-1">
+                  {Array.from({ length: 5 }, (_, index) => (
+                    <span key={index} className={styles.tick} data-filled={index < captcha.length} />
+                  ))}
+                </span>
+              </label>
               <button type="button" disabled={submitting || imageState==="loading"}
                 onClick={refreshImage}
-                className="flex items-center gap-1 text-cyan-700 hover:underline disabled:opacity-50 dark:text-cyan-400">
-                <RefreshCw className="size-3" />换一张
+                className="group flex items-center gap-1 rounded text-cyan-700 disabled:opacity-50 dark:text-cyan-400">
+                <RefreshCw className={`size-3 ${imageState==="loading" ? "motion-safe:animate-spin" : "motion-safe:transition-transform motion-safe:group-hover:rotate-45"}`} />换一张
               </button>
             </div>
             <div className="flex items-center gap-3">
@@ -249,11 +291,11 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
                 leftIcon={<ScanLine className="size-4" />} value={captcha}
                 onChange={e => setCaptcha(e.target.value.replace(/[^0-9]/g, ""))} />
               <button type="button" disabled={submitting || imageState==="loading"}
-                className="h-10 w-32 shrink-0 overflow-hidden rounded-lg bg-slate-100 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                className="h-10 w-32 shrink-0 overflow-hidden rounded-lg bg-slate-100 text-xs text-slate-600 hover:ring-2 hover:ring-cyan-500/40 dark:bg-slate-800 dark:text-slate-300"
                 onClick={refreshImage}
                 aria-live="polite" aria-label="刷新图形验证码">
                 {imageState==="ready" && challenge
-                  ? <img alt="图形验证码" width={130} height={40} src={challenge.image} />
+                  ? <img className={styles.reveal} alt="图形验证码" width={130} height={40} src={challenge.image} />
                   : imageState==="loading" ? "加载中…" : imageState==="expired" ? "已过期，点击刷新" : "点击重试"}
               </button>
             </div>
@@ -261,16 +303,17 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
 
           <button
             type="submit"
+            aria-busy={submitting}
             disabled={submitting || imageState !== "ready" || captcha.length !== 5}
-            className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg bg-cyan-700 px-4 py-2.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-cyan-500 active:bg-cyan-700 focus:outline-none focus:ring-2 focus:ring-cyan-500/40 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-cyan-700 dark:text-white dark:hover:bg-cyan-500"
+            className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg bg-cyan-700 px-4 py-2.5 text-sm font-medium text-white shadow-sm enabled:hover:bg-cyan-800 enabled:hover:shadow-md enabled:hover:shadow-cyan-600/20 disabled:cursor-not-allowed disabled:opacity-60 aria-busy:cursor-wait aria-busy:opacity-100"
           >
-            <ShieldCheck className="h-4 w-4" />
-            <span>{submitting ? "正在验证身份..." : "登录安全控制台"}</span>
+            {submitting ? <LoaderCircle className="size-4 motion-safe:animate-spin" /> : <ShieldCheck className="size-4" />}
+            <span aria-live="polite">{submitting ? "正在验证身份…" : "登录安全控制台"}</span>
           </button>
         </form>
         <a href={appPath("/demo")}
-          className="mt-3 flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-300 text-sm font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800">
-          <CirclePlay className="size-4 text-cyan-600 dark:text-cyan-400" />
+          className="group mt-3 flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-300 text-sm font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800">
+          <CirclePlay className="size-4 text-cyan-600 motion-safe:transition-transform motion-safe:group-hover:scale-110 dark:text-cyan-400" />
           在线演示
           <span className="text-xs font-normal text-slate-500 dark:text-slate-400">免登录 · 模拟数据</span>
         </a>

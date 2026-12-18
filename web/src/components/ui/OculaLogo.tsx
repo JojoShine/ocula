@@ -70,7 +70,7 @@ export function OculaLogo({
         />
         <circle cx="16" cy="22" r="2.1" fill="currentColor" />
         <circle cx="48" cy="22" r="2.1" fill="currentColor" />
-        <circle cx="32" cy="22" r="3.4" fill="currentColor" />
+        <circle data-pupil="" cx="32" cy="22" r="3.4" fill="currentColor" />
       </g>
 
       {/* Solid primary outer eye-corner nodes */}

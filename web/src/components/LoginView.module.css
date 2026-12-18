@@ -1,0 +1,118 @@
+.screen {
+  --accent: #0e7490;
+}
+
+:global(.dark) .screen {
+  --accent: #22d3ee;
+}
+
+.screen :is(button, a):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.eye {
+  position: relative;
+}
+
+.lid {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transform: scaleY(.2);
+}
+
+.eye[data-closed="true"] > svg:first-child {
+  transform: scaleY(.05);
+  opacity: 0;
+}
+
+.eye[data-closed="true"] .lid {
+  transform: scaleY(1);
+  opacity: 1;
+}
+
+.signal {
+  height: 1px;
+  flex: 1;
+  overflow: hidden;
+  background: linear-gradient(to right, transparent, var(--accent));
+  opacity: .6;
+}
+
+.field input {
+  height: 2.5rem;
+}
+
+.field:focus-within label,
+.field:focus-within input + span button:hover,
+.field:focus-within span:has(+ input) {
+  color: var(--accent);
+}
+
+.tick {
+  width: .5rem;
+  height: .1875rem;
+  background: currentColor;
+  border-radius: 1rem;
+  opacity: .25;
+}
+
+.tick[data-filled="true"] {
+  background: var(--accent);
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .card {
+    animation: arrive .42s cubic-bezier(.2,.8,.2,1);
+  }
+
+  .reveal {
+    animation: arrive .2s ease-out;
+  }
+
+  .eye > svg {
+    transition: transform .18s ease-out, opacity .14s ease-out;
+  }
+
+  .eye [data-pupil] {
+    transition: transform .15s ease-out;
+    transform: var(--gaze, translate(0, 0));
+  }
+
+  .eye[data-busy="true"] [data-pupil] {
+    transform: translate(0, 0);
+  }
+
+  .signal::after {
+    content: "";
+    display: block;
+    width: 50%;
+    height: 100%;
+    background: linear-gradient(to right, transparent, var(--accent));
+    animation: pulse .7s ease-in-out both;
+  }
+
+  .field :is(label, span, input), .screen :is(button, a) {
+    transition: color .18s, background-color .18s, border-color .18s,
+      box-shadow .18s, opacity .18s, transform .18s ease-out;
+  }
+
+  .screen :is(button:enabled, a):active {
+    transform: scale(.98);
+  }
+
+  .card button[type="submit"]:enabled:hover:not(:active) {
+    transform: translateY(-1px);
+  }
+}
+
+@keyframes arrive {
+  from { opacity: 0; transform: translateY(.5rem); }
+}
+
+@keyframes pulse {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(200%); }
+}
