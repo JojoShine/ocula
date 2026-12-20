@@ -3,7 +3,7 @@ import {useEffect,useState,useRef} from "react";
 import {Server,ShieldCheck,RefreshCw} from "lucide-react";
 import {apiFetch,formatDateTime,formatTraffic} from "@/lib/ui-types";
 import {appPath} from "@/lib/app-path";
-import {bundle,engines,engineNames,operations,phases,modes,needsPackage,type Bundle,type Engine,type EngineEvent,
+import {bundle,engines,engineNames,operations,phases,modes,needsPackage,sensorRoutes,routeError,sensorSchema,sensorError,type SensorRoute,type Bundle,type Engine,type EngineEvent,
   type EngineInventory,type EngineRequest,type Inspection,type Operation} from "@/lib/engines";
 import {Input,Textarea,Checkbox} from "./ui/Input";
 import {Select} from "./ui/Select";
@@ -19,6 +19,10 @@ const manual={host:"",port:22,username:"root",fingerprint:""};
 const describe:Record<Engine,string>={crowdsec:"来源探测和认证失败",sigma:"访问行为与网关异常",crs:"过滤报文与 HAR",zap:"被动响应分析",suricata:"离线 PCAP",live:"业务机指定端口的流量副本"};
 const errorText=(e:unknown)=>e instanceof Error?e.message:"操作未完成";
 const options=(obj:Record<string,string>)=>Object.entries(obj).map(([value,label])=>({value,label}));
+
+const emptyRoute={Iface:"",Address:"",Port:80,Host:"",Paths:[] as string[]};
+const draftOf=(r:SensorRoute)=>({...r,Paths:r.Paths.join(", ")});
+const portCount=(routes:SensorRoute[])=>new Set(routes.map(r=>r.Address+":"+r.Port)).size;
 
 async function stream(input:EngineRequest,onEvent:(e:EngineEvent)=>void){
   const res=await fetch(appPath(api),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(input)});
@@ -52,7 +56,8 @@ export function EnginesPanel({onAlerts,onAgents}:{onAlerts:()=>void;onAgents?:()
   const [mode,setMode]=useState<EngineRequest["mode"]>("auto");
   const [dialog,confirm]=useState<Operation>();
   const [hub,configure]=useState({web:"ocula-web",db:"ocula-postgres",port:3200});
-  const [sensor,edit]=useState({iface:"",Server:"",Address:"",Port:80,Host:"",paths:""});
+  const [draft,edit]=useState([draftOf(emptyRoute)]);
+  const [editing,setEditing]=useState(false);
   const [files,upload]=useState<Partial<Record<Bundle,File>>>({});
   const secret=useRef<HTMLInputElement>(null),key=useRef<HTMLTextAreaElement>(null),phrase=useRef<HTMLInputElement>(null);
   const [trusted,trust]=useState(false);
@@ -82,6 +87,16 @@ export function EnginesPanel({onAlerts,onAgents}:{onAlerts:()=>void;onAgents?:()
   const managed=keys.every(k=>known.some(n=>n.row.key===k));
   const existing=current.every(r=>r?.installed);
   const canInstall=current.every(r=>r&&!r.installed)&&!keys.some(k=>known.some(n=>n.row.key===k));
+  const liveRow=rows.find(r=>r.key==="live");
+  const multi=!!data?.catalog.live?.multiPort;
+  const editor=edge&&(canInstall||editing&&managed&&existing);
+  const routes=draft.map(r=>({...r,Paths:r.Dedicated?["/"]:r.Paths.split(/[\s,，]+/).filter(Boolean)}));
+  const live=editor?sensorRoutes.safeParse(routes):null;
+  const legacy=canInstall&&edge&&!multi?sensorSchema.safeParse({iface:routes[0].Iface,config:{
+    Server:data?.relayHost,Address:routes[0].Address,Host:routes[0].Host,Port:routes[0].Port,Paths:routes[0].Paths}}):null;
+  const routeIssue=live&&!live.success?routeError(live.error.issues[0]):legacy&&!legacy.success?sensorError(legacy.error.issues[0]):"";
+  const update=(index:number,patch:Partial<typeof draft[number]>)=>edit(prev=>prev.map((r,i)=>i===index?{...r,...patch}:r));
+  const unchanged=JSON.stringify(routes.map(draftOf))===JSON.stringify(liveRow?.routes?.map(draftOf));
   const needed=size*7+512*1024**2;
   const blocking=()=>{
     if(!result)return "请先连接并检查环境";
@@ -89,6 +104,7 @@ export function EnginesPanel({onAlerts,onAgents}:{onAlerts:()=>void;onAgents?:()
     if(!edge&&!result.docker)return "批处理需要控制台宿主机上的 Docker";
     if(edge&&canInstall&&!data?.relayHost)return "实时告警回传需要管理员配置控制台 HTTPS 地址";
     if(edge&&canInstall&&result.conflicts.includes("suricata.service"))return "已有 Suricata 服务，无法重复安装";
+    if(routeIssue)return routeIssue;
     for(const k of keys){
       const b=bundle(k),p=data?.catalog[b];
       if(!p?.versions[k])return engineNames[k]+" 不在当前版本清单中";
@@ -107,7 +123,7 @@ export function EnginesPanel({onAlerts,onAgents}:{onAlerts:()=>void;onAgents?:()
     for(const f of [secret,key,phrase])if(f.current)f.current.value="";
   }
   function change(d:typeof manual){
-    clear(); setTarget(d);show(undefined);prove("");trust(false);select([]);log([]);fail("");upload({});
+    setEditing(false);clear(); setTarget(d);show(undefined);prove("");trust(false);select([]);log([]);fail("");upload({});
   }
   async function fingerprint(){
     wait(true);fail("");
@@ -132,22 +148,45 @@ export function EnginesPanel({onAlerts,onAgents}:{onAlerts:()=>void;onAgents?:()
             "x-ocula-offset":String(start)},body:file.slice(start,start+chunk)});
         }
       }
-      const {iface,paths,...cfg}=sensor;
-      const sensorInput=edge&&action==="install"?{iface,config:{...cfg,Paths:paths.split(/[\s,，]+/).filter(Boolean)}}:undefined;
+      const writing=action==="configure"||action==="install"&&edge;
+      if(writing&&(!live?.success||routeIssue))throw Error(routeIssue||"请核对采集范围");
+      const sensorInput=action==="install"&&legacy?.success?legacy.data:undefined;
       await stream({...target,authType:login,...credentials,mode,action,proof,confirmed:true,
-        keys:action==="inspect"?[]:keys,hub,sensor:sensorInput},e=>{
+        keys:action==="inspect"?[]:keys,hub,sensor:sensorInput,
+        routes:writing&&!sensorInput&&live?.success?live.data:undefined,revision:action==="configure"?liveRow?.revision:undefined},e=>{
         if(e.step)log(v=>[...v,e.message||phases[e.step!]||e.step!]);
         if(e.report&&e.proof){
           show(e.report);prove(e.proof);
           const {web,db,port}=e.report;
           configure({web,db,port});
-          if(action==="inspect")edit({Server:data?.relayHost||window.location.hostname,Address:target.host,Port:80,iface:"",Host:"",paths:""});
+          if(action==="inspect"||action==="remove"&&edge||writing){
+            edit((e.report.rows.find(r=>r.key==="live")?.routes??[emptyRoute]).map(draftOf));
+            setEditing(false);
+          }
           if(action==="logs")for(const r of e.report.rows.filter(r=>keys.includes(r.key)))
             log(v=>[...v,engineNames[r.key],...r.logs.length?r.logs:["暂无可展示的运行记录"]]);
         }
       });
       await load();
     }catch(e){fail(errorText(e));}finally{wait(false);}
+  }
+  function card(k:Engine){
+    const row=rows.find(r=>r.key===k),node=known.find(n=>n.row.key===k),pkg=data?.catalog[bundle(k)];
+    return <label key={k} className={"block min-w-0 space-y-2 rounded-lg border p-4 "+(keys.includes(k)?"border-cyan-500 bg-cyan-50 dark:bg-cyan-950/30":"border-slate-200 dark:border-slate-800")}>
+      <div className="flex flex-wrap items-center gap-2">
+        <Checkbox aria-label={engineNames[k]} disabled={busy||!result||!trusted} checked={keys.includes(k)}
+          onChange={e=>{setEditing(false);select(e.target.checked?k==="live"||edge?[k]:[...keys,k]:keys.filter(x=>x!==k));}}/>
+        <strong>{engineNames[k]}</strong>
+        <span className={(row?.running?"text-emerald-600 dark:text-emerald-400":"text-slate-500")+" ml-auto text-xs"}>
+          {!row?"未检查":!row.installed?"未安装":(row.running?"运行中":"已停止")+(node?" · 已纳管":" · 待纳管")}</span>
+      </div>
+      <p className={muted}>{describe[k]} · 可用版本 {pkg?.versions[k]??"当前清单不支持"}</p>
+      <p className={muted}>运行版本 {row?.version??"—"}　规则 {row?.rules??"—"}　来源累计告警 {data?.alerts[k==="live"?"suricata":k]??0}</p>
+      {row?.installed&&<>
+        {k==="live"?<p className={muted}>{row.routes?portCount(row.routes)+" 个端口 · "+new Set(row.routes.map(r=>r.Iface)).size+" 张网卡":"请连接并检查采集范围"}</p>:<p className={muted}>最近检测 {row.at?formatDateTime(new Date(row.at*1000).toISOString()):"等待样本"} · 本批检查 {row.checked??"—"} / 命中 {row.alerts??"—"}</p>}
+        <p className={muted}>{k==="live"?"传感器":"共享任务"}内存 {row.memory===null?"—":formatTraffic(row.memory)} · CPU 累计 {row.cpu===null?"—":(row.cpu/1e9).toFixed(1)+" 秒"}</p>
+      </>}
+    </label>;
   }
   return <div className="space-y-4">
     <section className={panel}>
@@ -173,7 +212,7 @@ export function EnginesPanel({onAlerts,onAgents}:{onAlerts:()=>void;onAgents?:()
             已核对 SSH 主机指纹　<code>{target.fingerprint}</code></label>
           <div className="grid gap-3 sm:grid-cols-3">
             <div className={field}>认证方式<Select ariaLabel="认证方式" value={login} options={[{value:"password",label:"SSH 密码"},{value:"privateKey",label:"SSH 私钥"}]}
-              onChange={v=>{clear();auth(v);show(undefined);prove("");select([]);}}/></div>
+              onChange={v=>{clear();setEditing(false);auth(v);show(undefined);prove("");select([]);}}/></div>
             {login==="password"?<label className={field}>SSH 密码<Input type="password" ref={secret} autoComplete="new-password"/></label>:<>
               <label className={field}>SSH 私钥<Textarea rows={3} ref={key} autoComplete="off"/></label>
               <label className={field}>私钥口令（可选）<Input type="password" ref={phrase} autoComplete="new-password"/></label></>}
@@ -195,40 +234,65 @@ export function EnginesPanel({onAlerts,onAgents}:{onAlerts:()=>void;onAgents?:()
     <section className={panel}>
       <h3 className="flex items-center gap-2 font-semibold"><ShieldCheck size={16}/>{result?"选择要管理的引擎":known.length?"上次检查 · "+formatDateTime(known[0].checkedAt):"可用引擎"}</h3>
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-        {engines.map(k=>{
-          const row=rows.find(r=>r.key===k),node=known.find(n=>n.row.key===k),pkg=data?.catalog[bundle(k)];
-          return <label key={k} className={"min-w-0 space-y-2 rounded-lg border p-4 "+(keys.includes(k)?"border-cyan-500 bg-cyan-50 dark:bg-cyan-950/30":"border-slate-200 dark:border-slate-800")}>
-            <div className="flex flex-wrap items-center gap-2">
-              <Checkbox aria-label={engineNames[k]} disabled={busy||!result||!trusted} checked={keys.includes(k)}
-                onChange={e=>select(e.target.checked?k==="live"||edge?[k]:[...keys,k]:keys.filter(x=>x!==k))}/>
-              <strong>{engineNames[k]}</strong>
-              <span className={(row?.running?"text-emerald-600 dark:text-emerald-400":"text-slate-500")+" ml-auto text-xs"}>
-                {!row?"未检查":!row.installed?"未安装":(row.running?"运行中":"已停止")+(node?" · 已纳管":" · 待纳管")}</span>
-            </div>
-            <p className={muted}>{describe[k]} · 可用版本 {pkg?.versions[k]??"当前清单不支持"}</p>
-            <p className={muted}>运行版本 {row?.version??"—"}　规则 {row?.rules??"—"}　来源累计告警 {data?.alerts[k==="live"?"suricata":k]??0}</p>
-            {row?.installed&&<>
-              <p className={muted}>最近检测 {row.at?formatDateTime(new Date(row.at*1000).toISOString()):"等待样本"} · 本批检查 {row.checked??"—"} / 命中 {row.alerts??"—"}</p>
-              <p className={muted}>{k==="live"?"传感器":"共享任务"}内存 {row.memory===null?"—":formatTraffic(row.memory)} · CPU 累计 {row.cpu===null?"—":(row.cpu/1e9).toFixed(1)+" 秒"}</p>
-            </>}
-          </label>;
-        })}
+        {engines.filter(k=>k!=="suricata").map(card)}
+        <details className="min-w-0 self-start rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+          <summary className="cursor-pointer text-xs">离线 PCAP 检测 · Suricata　{rows.find(r=>r.key==="suricata")?.running?"运行中":rows.find(r=>r.key==="suricata")?.installed?"已停用":"按需使用"}</summary>
+          <div className="mt-3">{card("suricata")}</div>
+        </details>
       </div>
-      <p className={muted}>告警按来源统计，两个 Suricata 共用来源。版本和规则数无法核实的项目显示「—」。实时和批处理请分别操作。</p>
+      {liveRow?.routes&&!editor&&<details className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+        <summary className="cursor-pointer text-sm font-medium">实时采集范围 · {portCount(liveRow.routes)} 个端口{!result?"（上次检查）":""}</summary>
+        <div className="mt-2 divide-y divide-slate-200 dark:divide-slate-800">
+          {liveRow.routes.map((r,i)=><div key={i} className="grid gap-1 break-all py-2 text-xs sm:grid-cols-[5rem_12rem_1fr_2fr]">
+            <span>{r.Iface}</span><code>{r.Address}:{r.Port}</code><span>{r.Host}</span><span>{r.Dedicated?"独占端口 · 全部路径":r.Paths.join("、")}</span>
+          </div>)}
+        </div>
+      </details>}
+      <p className={muted}>实时与离线 Suricata 共用告警来源。连接并检查环境后，勾选「Suricata · 实时」可管理采集端口。</p>
       {result&&trusted&&keys.length>0&&<fieldset disabled={busy} className="space-y-4">
         {canInstall&&!edge&&<div className="grid gap-3 sm:grid-cols-3">
           <label className={field}>Web 容器<Input value={hub.web} onChange={e=>configure({...hub,web:e.target.value})}/></label>
           <label className={field}>数据库容器（单容器填同名）<Input value={hub.db} onChange={e=>configure({...hub,db:e.target.value})}/></label>
           <label className={field}>本机 Web 回环端口<Input type="number" value={hub.port} onChange={e=>configure({...hub,port:Number(e.target.value)})}/></label>
         </div>}
-        {canInstall&&edge&&<div className="grid gap-3 sm:grid-cols-3">
-          <div className={field}>采集网卡<Select ariaLabel="采集网卡" value={sensor.iface} options={result.ifaces.map(value=>({value,label:value}))}
-            onChange={iface=>edit({...sensor,iface})}/></div>
-          {(["Server","Address","Port","Host","paths"] as const).map((k,i)=><label key={k} className={field}>
-            {["控制台 HTTPS 主机","节点业务 IPv4","业务 TCP 端口","授权域名","路径前缀（逗号分隔）"][i]}
-            <Input readOnly={k==="Server"} value={sensor[k]} onChange={e=>edit({...sensor,[k]:k==="Port"?Number(e.target.value):e.target.value})}/></label>)}
+        {edge&&existing&&managed&&!editing&&(liveRow?.revision&&liveRow.routes?
+          <button className={primary} onClick={()=>{edit(liveRow.routes!.map(draftOf));setEditing(true);}}>编辑采集端口</button>:
+          <p className={muted}>请先升级至支持多端口的实时转发器，并重新检查环境。</p>)}
+        {editor&&<div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <strong>实时采集范围 · {draft.length} 条</strong>
+            {canInstall&&<span className={muted}>控制台 HTTPS 主机　{data?.relayHost??"未配置"}</span>}
+          </div>
+          <p className={muted}>填写网卡实际接收的 IPv4、端口和反代改写后的明文 HTTP 路径。相同域名与端口的多个路径用逗号分隔。独占端口将授权该域名下的全部路径。</p>
+          {draft.map((r,i)=><div key={i} className="grid gap-2 rounded-lg border border-slate-200 p-3 sm:grid-cols-2 xl:grid-cols-[1fr_1.4fr_1fr_1.6fr_2fr_auto] dark:border-slate-800">
+            <div className={field}>采集网卡<Select ariaLabel="采集网卡" disabled={busy} value={r.Iface} options={result.ifaces.map(value=>({value,label:value}))}
+              onChange={Iface=>update(i,{Iface,Address:result.ipv4?.[Iface]??""})}/></div>
+            <label className={field}>节点业务 IPv4<Input value={r.Address} placeholder="选择网卡后核对" onChange={e=>update(i,{Address:e.target.value.trim()})}/></label>
+            <label className={field}>业务 TCP 端口<Input type="number" min={1} max={65535} value={r.Port||""} onChange={e=>update(i,{Port:Number(e.target.value)})}/></label>
+            <label className={field}>授权域名<Input value={r.Host} onChange={e=>update(i,{Host:e.target.value.trim()})}/></label>
+            <div className={field}>
+              <div className="flex flex-wrap justify-between gap-1">授权路径前缀
+                {(!canInstall||multi)&&<label className="flex items-center gap-1"><Checkbox checked={!!r.Dedicated}
+                  onChange={e=>update(i,{Dedicated:e.target.checked,Paths:r.Paths==="/"?"":r.Paths})}/>独占端口</label>}
+              </div>
+              <Input aria-label="授权路径前缀" value={r.Dedicated?"/":r.Paths} disabled={r.Dedicated} placeholder="/api, /shop" onChange={e=>update(i,{Paths:e.target.value})}/>
+            </div>
+            <div className="flex items-end gap-1">
+              {(!canInstall||multi)&&<button className={btn} disabled={draft.length>=32}
+                onClick={()=>edit([...draft,{...r,Port:0,Paths:"",Dedicated:false}])}>复制</button>}
+              <button className={btn} disabled={draft.length===1} onClick={()=>edit(draft.filter((_,j)=>i!==j))}>移除</button>
+            </div>
+          </div>)}
+          <div className="flex flex-wrap gap-2">
+            {(!canInstall||multi)&&<button className={btn} disabled={draft.length>=32} onClick={()=>edit([...draft,draftOf(emptyRoute)])}>添加端口</button>}
+            {editing&&<>
+              <button className={primary} disabled={!!routeIssue||unchanged} onClick={()=>confirm("configure")}>保存并应用</button>
+              <button className={btn} onClick={()=>setEditing(false)}>取消编辑</button>
+            </>}
+          </div>
+          {editing&&routeIssue&&<p role="status" className="text-xs text-amber-600 dark:text-amber-400">{routeIssue}</p>}
         </div>}
-        {(canInstall||managed&&existing)&&<>
+        {!editing&&(canInstall||managed&&existing)&&<>
           <div className="grid gap-3 sm:grid-cols-3">
             <div className={field}>安装包获取方式<Select ariaLabel="安装包获取方式" value={mode} options={options(modes)} onChange={v=>setMode(v as EngineRequest["mode"])}/></div>
             <p className={muted+" sm:col-span-2 self-end"}>
@@ -244,12 +308,12 @@ export function EnginesPanel({onAlerts,onAgents}:{onAlerts:()=>void;onAgents?:()
             <span className="break-all">SHA-256　{data?.catalog[k]?.sha256??"无对应版本"}</span>
             {mode==="offline"&&<input aria-label={"上传 "+k} type="file" accept=".tgz" onChange={e=>upload({...files,[k]:e.target.files?.[0]})}/>}
           </div>)}
-          {!canTransfer&&<p className="text-xs text-amber-600">{reason}</p>}
+          {!canTransfer&&<p role="status" className="text-xs text-amber-600 dark:text-amber-400">{reason}</p>}
         </>}
         <div className="flex flex-wrap gap-2">
           {canInstall?<button className={primary} disabled={!canTransfer} onClick={()=>confirm("install")}>安装所选引擎</button>
           :existing&&!managed?<button className={primary} onClick={()=>confirm("adopt")}>纳管已发现的引擎</button>
-          :existing&&managed?(["verify","start","stop","rules","upgrade","logs","remove"] as const).map(a=>
+          :editing?null:existing&&managed?(["verify","start","stop","rules","upgrade","logs","remove"] as const).map(a=>
             <button className={a==="verify"?primary:btn} key={a} disabled={needsPackage(a)&&!canTransfer}
               onClick={()=>a==="logs"||a==="verify"?execute(a):confirm(a)}>{operations[a]}</button>)
           :<p className={muted}>请分别选择已安装与未安装的引擎，或先核实主机上的安装目录。</p>}
@@ -263,8 +327,8 @@ export function EnginesPanel({onAlerts,onAgents}:{onAlerts:()=>void;onAgents?:()
       </div>
       {error&&<p role="alert" className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
     </section>}
-    {dialog&&<ConfirmDialog title={operations[dialog]+"所选引擎？"} target={target.host+" · "+keys.map(k=>engineNames[k]).join("、")}
-      description={dialog==="adopt"?"仅登记当前安装和状态，保留原服务、规则与凭据。":dialog==="remove"?"移除所选 Ocula 检测组件及其本机凭据，保留历史告警和共享镜像。":"仅在已获授权的主机执行。变更可能暂时中断所选检测，实时采集会读取指定端口上的流量副本。"}
+    {dialog&&<ConfirmDialog title={dialog==="configure"?"应用实时采集范围？":operations[dialog]+"所选引擎？"} target={target.host+" · "+keys.map(k=>engineNames[k]).join("、")}
+      description={dialog==="configure"?"将用当前 "+routes.length+" 条配置替换原有范围，短暂重启实时采集和转发服务。未保留的端口将停止采集。独占端口将匹配授权域名的全部路径。":dialog==="adopt"?"仅登记当前安装和状态，保留原服务、规则与凭据。":dialog==="remove"?"移除所选 Ocula 检测组件及其本机凭据，保留历史告警和共享镜像。":"仅在已获授权的主机执行。变更可能暂时中断所选检测，实时采集会读取指定端口上的流量副本。"}
       confirmLabel={operations[dialog]} onConfirm={()=>execute(dialog)} onDismiss={()=>confirm(undefined)}/>}
   </div>;
 }

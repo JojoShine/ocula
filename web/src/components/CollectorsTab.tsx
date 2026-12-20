@@ -3,6 +3,7 @@
 import { agentFilters, type NodeQuery, type NodeSummary } from "@/lib/agent-management";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { Check, Copy, Terminal } from "lucide-react";
+import dynamic from "next/dynamic";
 import { AgentNodes } from "./AgentNodes";
 import { AgentPackagesCard } from "@/components/AgentPackagesCard";
 import { LogSourcesPanel } from "@/components/LogSourcesPanel";
@@ -21,16 +22,20 @@ import {
   type AgentNodeDTO, type AgentsListResponse,
 } from "@/lib/ui-types";
 
+const Quality=dynamic(()=>import("./ObservationsTab"));
+
 export interface CollectorsTabProps {
   management?:boolean;
+  engines?:boolean;
   sessionAgent?:string;
+  onConfigure?:(id:string)=>void;
   onAgents?:()=>void;
   onAttacks?:()=>void;
   onFact?:(id:string)=>void;
   onDataImported?: () => void;
 }
 
-type SubTab = "deploy" | "packages" | "agents" | "log-sources" | "har" | "rules" | "sources" | "knowledge" | "passive" | "external" | "engines";
+type SubTab = "quality" | "deploy" | "packages" | "agents" | "log-sources" | "har" | "rules" | "sources" | "knowledge" | "passive" | "external" | "engines";
 
 interface HarImportResult { ok: boolean; parsedEvents: number; summary?: Record<string, unknown>; }
 
@@ -52,9 +57,10 @@ const AGENT_MODE_OPTIONS: SelectOption<ManualAgentMode>[] = [
   { value: "logs", label: "logs（只读访问日志）" },
 ];
 
-export function CollectorsTab({ onDataImported,onFact,onAttacks,onAgents, sessionAgent, management=false }: CollectorsTabProps) {
+export function CollectorsTab({ onDataImported,onFact,onAttacks,onAgents, onConfigure, sessionAgent, management=false, engines=false }: CollectorsTabProps) {
+  const [qualityAgent,selectQualityAgent]=useState("");
   const [reference,setReference]=useState<{source:string;topic:string}>();
-  const [subTab, setSubTab] = useState<SubTab>(management?"agents":"log-sources");
+  const [subTab, setSubTab] = useState<SubTab>(management?"agents":engines?"engines":"rules");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -99,7 +105,7 @@ export function CollectorsTab({ onDataImported,onFact,onAttacks,onAgents, sessio
   }, [nodeQuery]);
 
   useEffect(() => {
-    if (subTab==="engines" || subTab==="external" || subTab==="passive" || subTab==="knowledge" || subTab==="har" || subTab==="rules" || subTab==="sources" || subTab==="packages") return;
+    if (subTab!=="agents" && subTab!=="log-sources" && subTab!=="deploy") return;
     const start=setTimeout(loadAgents,subTab==="agents" && params.query ? 220 : 0);
     const timer=subTab==="deploy" ? undefined : setInterval(loadAgents,30000);
     return ()=>{clearTimeout(start);clearInterval(timer);agentRequest.current?.abort();};
@@ -167,8 +173,9 @@ export function CollectorsTab({ onDataImported,onFact,onAttacks,onAgents, sessio
 
   const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
   const serverUrl = `${origin}${appPath()}`;
-  const tabs=management ? [["agents","节点与健康"],["deploy","部署与维护"],["packages","安装包下载"],["log-sources","日志源"]] as const :
-    [["log-sources","日志源"],["har","HAR 离线导入"],["rules","规则库与白名单"],["passive","被动检测"],["engines","检测引擎管理"],["external","第三方告警"]] as const;
+  const tabs=management ? [["agents","节点与健康"],["quality","采集质量"],["deploy","部署与维护"],["packages","安装包下载"],["log-sources","日志源"]] as const :
+    engines ? [["engines","引擎管理"],["external","第三方告警"]] as const :
+    [["rules","规则库与白名单"],["passive","被动检测"],["har","HAR 离线导入"]] as const;
   const activeTab = subTab === "sources" ? "rules" : subTab === "knowledge" ? "passive" : subTab;
   const changes=summary?.changes??agents.reduce((count,a)=>count+(a.status==="active"?a.logChanges??0:0),0);
   function clearTarget() {setUpgrade(undefined);setUninstallTargetId(null);}
@@ -189,6 +196,7 @@ export function CollectorsTab({ onDataImported,onFact,onAttacks,onAgents, sessio
         </div>
       )}
 
+      {subTab==="quality" && <Quality view="quality" agent={qualityAgent} setAgent={selectQualityAgent} onConfigure={id=>{setSubTab("agents");setParams({filter:agentFilters[0],query:"",page:1,size:params.size});onConfigure?.(id);}}/>}
       {subTab==="agents" && <AgentNodes sessionAgent={sessionAgent} params={params} change={setParams} summary={summary} agents={summary?agents:[]} loading={loading} release={release} refresh={loadAgents}
         logs={id=>{setLogTarget(id);setSubTab("log-sources");}} revoke={handleRevokeAgent} download={()=>setSubTab("packages")} manage={(id,update)=>{
           clearTarget();

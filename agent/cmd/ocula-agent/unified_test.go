@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"runtime"
@@ -82,4 +83,48 @@ func TestNetworkFailureDoesNotStopLogs(t *testing.T) {
 	if s := m.status(); s.NetworkState != "error" || !s.Applied.Logs {
 		t.Fatal(s)
 	}
+}
+
+func TestPortManagement(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.Server = "https://console.example.test"
+	cfg.Ports = "3188,5002"
+	m := newModuleManager(context.Background(), cfg, log.New(io.Discard, "", 0))
+	defer m.shutdown()
+	m.discover = func() ([]uint16, error) { return []uint16{3188, 6002}, nil }
+	started := make(chan struct{}, 1)
+	m.run = func(ctx context.Context, opts capture.SniffConfig, _ capture.EventSink) error {
+		opts.BindPorts(capture.NewHTTPStreamReassembler(capture.StreamConfig{}, nil))
+		opts.OnReady()
+		started <- struct{}{}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	p := protocol.CollectionPolicy{Network: true, Discovery: true}
+	m.apply(p)
+	<-started
+	check := func(want string) {
+		inv := m.status().PortInventory
+		if inv == nil || fmt.Sprint(inv.Active) != want {
+			t.Fatalf("inventory %+v want %s", inv, want)
+		}
+	}
+	check("[3188 5002]")
+	p.PortRules = &protocol.PortRules{3188: false, 6002: true}
+	m.apply(p)
+	check("[5002 6002]")
+	p.PortRules = &protocol.PortRules{3188: false, 5002: false}
+	m.apply(p)
+	check("[]")
+	if len(started) != 0 {
+		t.Fatal("unexpected restart")
+	}
+	m.shutdown()
+	if m.status().PortInventory != nil {
+		t.Fatal("inventory survived shutdown")
+	}
+	m.cfg.Ports = "auto"
+	m.apply(p)
+	<-started
+	check("[6002]")
 }

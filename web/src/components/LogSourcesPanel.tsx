@@ -57,6 +57,12 @@ export function LogSourcesPanel({
 
   useEffect(() => () => request.current?.abort(), []);
 
+  useEffect(()=>{
+    if(agentId||loading)return;
+    const active=agents.filter(a=>a.status==="active"&&(a.mode==="logs"||a.mode==="unified"));
+    if(active.length===1)setAgentId(active[0].id);
+  },[agents,agentId,loading]);
+
   const agent = agents.find((item) => item.id === agentId);
   const canVerify = !!agent?.online && supportsLogSources(agent.statsJson);
   const collectingAgent = agent?.mode === "logs" || agent?.mode === "unified";
@@ -227,6 +233,7 @@ export function LogSourcesPanel({
         <FolderSearch aria-hidden="true" className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />
         <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">访问日志源</h3>
       </div>
+      <p className="text-sm leading-6 text-slate-500 dark:text-slate-400">访问日志可补充端口采集未覆盖的入口、路径和响应状态。查看请求体或响应体需要单独配置 HTTP 端口和报文采集授权。</p>
       <div className="max-w-xl space-y-2">
         <div className="text-sm font-medium text-slate-700 dark:text-slate-200">目标 Agent</div>
         <div className="flex items-center gap-2">
@@ -253,6 +260,7 @@ export function LogSourcesPanel({
         )}
       </div>
 
+      {agent&&<>
       {!!view?.changes.length && <div role="status" className="space-y-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
         <div className="flex items-center justify-between gap-2">
           <strong>服务与日志路径有 {view.changes.length} 项变化</strong>
@@ -283,7 +291,7 @@ export function LogSourcesPanel({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h4 className="text-sm font-medium text-slate-900 dark:text-slate-100">自动发现</h4>
-              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{discoveryOff ? "自动发现已关闭，可在节点采集设置中开启。" : smart ? (collectingAgent?"约每 10 分钟检查一次，确认后才采集，最多同时采集 8 个文件。":"根据运行中的服务、配置与写入情况推荐访问日志。"):"检查 Nginx 配置与常见路径。升级到 0.3.0 可启用智能发现。"}</p>
+              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{discoveryOff ? "自动发现已关闭，可在节点采集设置中开启。" : smart ? (collectingAgent?"约每 10 分钟检查一次，确认后才采集，最多同时采集 8 个文件。":"根据运行中的服务、配置与写入情况推荐访问日志。"):"当前节点支持基础发现，可检查 Nginx 配置与常见日志路径。"}</p>
             </div>
             <button type="button" className={SECONDARY_BUTTON} disabled={!canVerify || discoveryOff || !!pending || saving}
               onClick={() => void runProbe("discover")}>发现日志</button>
@@ -377,6 +385,7 @@ export function LogSourcesPanel({
       {pending && <p role="status" className="text-sm text-cyan-700 dark:text-cyan-300">
         等待 Agent 下次心跳并{pending === "discover" ? "发现日志" : "验证文件"}…
       </p>}
+      </>}
       {error && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">{error}</p>}
       {verification && (
         <div role="status" className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm dark:border-slate-700 dark:bg-slate-800/50">

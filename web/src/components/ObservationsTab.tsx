@@ -7,13 +7,13 @@ import { RefreshCw,Search } from "lucide-react";
 import { categories,clients,isInternal,riskNames,trafficNames } from "@/lib/traffic-class";
 import { apiFetch,formatDateTime as stamp,formatTraffic as bytes } from "@/lib/ui-types";
 import { SessionSetupHint } from "./SessionSetupHint";
-import { Pagination } from "./ui/Pagination";
+import { Pagination, PageViewport, usePageData } from "./ui/Pagination";
 import { Select } from "./ui/Select";
 import { Input } from "./ui/Input";
 
-const views={traffic:"流量分类",egress:"异常外联",reading:"敏感数据行为",profiles:"主体画像",peers:"外联记录",allows:"外联白名单",suggest:"待标记",links:"通信拓扑",quality:"关联质量",marks:"标记规则"};
-type View=keyof typeof views;
-const help:Record<View,string>={
+export type ObservationView=keyof typeof help;
+type View=ObservationView;
+const help={
   marks:"同一节点内，优先匹配单条会话、指定来源与接口、服务或接口，再匹配进程、域名、地址和前缀。同级以最近修改为准。停用或到期后恢复其他匹配及原分类。",
   quality:"最近 15 分钟 · 统计原始会话明细，不计推测。域名候选仅参考同节点近 3 分钟内的唯一解析，进程提示要求同一条持续 TCP 连接。可在网络流量的会话明细查看。",
   links:"近 24 小时 · 按节点、目标 IP、协议和端口汇总主动通信。按发出量排序。历史基线取近 7 天同类时段的 5 分钟有效窗口，排除当天和已知异常时段。",
@@ -74,32 +74,32 @@ function Review({r,view,refresh}:{r:Row;view:View;refresh:()=>void}){
   </div>;
 }
 
-export default function ObservationsTab({onConfigure}:{onConfigure:(id:string)=>void}){
-  const [view,choose]=useState<View>("traffic");
-  const [agent,node]=useState("");
+export default function ObservationsTab({view,agent,setAgent:node,initialQuery="",onExplore,onConfigure}:{
+  view:View;agent:string;setAgent:(id:string)=>void;initialQuery?:string;onConfigure:(id:string)=>void;
+  onExplore?:(view:Exclude<View,"quality">,query?:string,agent?:string)=>void;
+}){
   const [category,filter]=useState("");
-  const [status,state]=useState("");
+  const [status,state]=useState(view==="egress"?"open":"");
   const [page,turn]=useState(1);
-  const [q,search]=useState("");
+  const [q,search]=useState(initialQuery);
   const [revision,setRevision]=useState(0);
-  const [data,set]=useState<Data>();
+  const [data,set,paging]=usePageData<Data>(page,agent,view,q,category,status,revision);
   const [agents,setAgents]=useState<Data["agents"]>([]);
   const [error,fail]=useState("");
   const risk=view==="reading"||view==="egress";
-  function open(v:View,query=""){set(undefined);choose(v);filter("");state(v==="egress"?"open":"");turn(1);search(query);}
   function refresh(){setRevision(x=>x+1);}
   const params=new URLSearchParams({agent,view,page:String(page),q,...(category?{category}:{}),...(status?{status}:{})}).toString();
   useEffect(()=>{
     const c=new AbortController();
-    set(undefined);fail("");
+    fail("");
     if(view==="marks")return;
     const timer=setTimeout(()=>{
       apiFetch<Data>("/api/v1/observations?"+params,{signal:c.signal})
         .then(result=>{if(!c.signal.aborted){setAgents(result.agents);set(result);}})
-        .catch(e=>{if(!c.signal.aborted)fail(e instanceof Error?e.message:"读取失败");});
-    },150);
+        .catch(e=>{if(!c.signal.aborted){set(undefined);fail(e instanceof Error?e.message:"读取失败");}});
+    },q.trim()?150:0);
     return ()=>{clearTimeout(timer);c.abort();};
-  },[params,revision,view]);
+  },[params,revision,view,q]);
   const total=data?.summary.reduce((a,b)=>a+b.requests,0)??0;
   const count=(f:(r:Data["summary"][number])=>number)=>data?.summary.reduce((a,r)=>a+f(r),0)??0;
   const eligible=total-count(r=>r.legacy);
@@ -107,8 +107,6 @@ export default function ObservationsTab({onConfigure}:{onConfigure:(id:string)=>
   const rate=(n:number,d:number)=>d?Math.round(100*n/d)+"%":"—";
   return <section className="space-y-4 text-sm">
     <div className={panel+" space-y-4 p-4"}>
-      <div className="flex flex-wrap gap-2">{(Object.keys(views) as View[]).map(v=>
-        <button key={v} aria-pressed={view===v} className={"rounded-lg px-3 py-2 font-medium "+(view===v?"bg-cyan-700 text-white":"hover:bg-slate-400/10")} onClick={()=>open(v)}>{views[v]}</button>)}</div>
       <div className="flex flex-wrap items-center gap-3">
         <Select className="w-60" ariaLabel="节点" value={agent} onChange={v=>{node(v);turn(1);}}
           options={[{label:"全部节点",value:""},...agents.map(a=>({value:a.id,label:a.name}))]}/>
@@ -121,12 +119,12 @@ export default function ObservationsTab({onConfigure}:{onConfigure:(id:string)=>
       </div>
       <p className={muted}>{help[view]}</p>
     </div>
-    {view==="marks"&&<MarkRules key={agent} agent={agent} revision={revision} refresh={refresh}/>}
+    {view==="marks"&&<MarkRules setAgents={setAgents} key={agent} agent={agent} revision={revision} refresh={refresh}/>}
     {view==="traffic"&&data&&<div className={panel+" flex flex-wrap items-center gap-4 p-5"}>
       <div><p className={muted}>用途识别覆盖分</p><strong className="text-2xl text-cyan-700 dark:text-cyan-300">{eligible?Math.round(100*(eligible-unknown)/eligible)+" / 100":"样本不足"}</strong></div>
-      <div className="flex-1 space-y-1"><p>已识别 {eligible-unknown} / {eligible}　未知 {rate(unknown,eligible)}　人工标记或纠正 {rate(count(r=>r.manual),eligible)}</p>
+      <div className="flex-1 space-y-1"><p>已识别 {eligible-unknown} / {eligible}　用途待确认 {rate(unknown,eligible)}　人工标记或纠正 {rate(count(r=>r.manual),eligible)}</p>
         <p className={muted}>按有分类依据的请求计算，分数表示覆盖率，不代表正确率。另有 {total-eligible} 条旧记录未计分。</p></div>
-      <button className={button} onClick={()=>open("suggest")}>查看待标记</button>
+      <button className={button} onClick={()=>onExplore?.("suggest")}>查看待标记</button>
     </div>}
     {view==="traffic" && data && <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
       {["",...categories].map(c=>{
@@ -141,7 +139,8 @@ export default function ObservationsTab({onConfigure}:{onConfigure:(id:string)=>
     </div>}
     {view!=="marks"&&<div className={panel+" divide-y divide-slate-200 dark:divide-slate-800"}>
       {!data?.rows.length && <p role="status" className={muted+" p-6"}>{error||(!data?"正在加载…":risk?"暂无匹配线索。采集缺口和样本不足可能影响判断。":"暂无匹配记录")}</p>}
-      {data?.rows.map((r,i)=><article key={params+(r.id??i)} className="space-y-3 break-words p-4 sm:p-5">
+      <PageViewport page={page} pageSize={12} total={data?.total??0} loading={paging} className="divide-y divide-slate-200 dark:divide-slate-800">
+        {data?.rows.map((r,i)=><article key={params+(r.id??i)} className="space-y-3 break-words p-4 sm:p-5">
         <div className={"flex flex-wrap items-center gap-3 "+muted}>
           <b>{data.agents.find(a=>a.id===r.agentId)?.name}</b>
           <span>{stamp(r.latest??r.lastAt??r.at??r.until)}{view==="allows"?" 到期":""}</span>
@@ -175,7 +174,7 @@ export default function ObservationsTab({onConfigure}:{onConfigure:(id:string)=>
           </div>
           <p>{r.groups} 组 · 发出 {bytes(r.tx)} · 收到 {bytes(r.rx)}</p>
           <p className={muted}>最近 5 分钟发出 {bytes(r.recent)} · {r.base&&r.base.days>=3&&r.base.windows>=6?"历史中位数 "+bytes(r.base.median):"基线积累中"} · {r.base?.days??0} / 3 天，{r.base?.windows??0} / 6 个窗口 {r.deviation&&" · 偏离基线"}</p>
-          <MarkButton target={r} refresh={refresh}/> <button className={button} onClick={()=>{node(r.agentId);open("peers",r.subject);}}>查看通信记录</button>
+          <MarkButton target={r} refresh={refresh}/> <button className={button} onClick={()=>onExplore?.("peers",r.subject,r.agentId)}>查看通信记录</button>
         </>}
         {view==="traffic" && <>
           <div className="flex flex-wrap items-center gap-3"><strong>{trafficNames[r.trafficClass]}</strong>
@@ -195,8 +194,8 @@ export default function ObservationsTab({onConfigure}:{onConfigure:(id:string)=>
           <details><summary className="cursor-pointer text-cyan-700 dark:text-cyan-300">查看证据</summary>
             {r.evidence.details.map((d,k)=><p className={muted+" mt-2 break-all"} key={k}>{d}</p>)}
           </details>
-          {r.evidence.related.map(id=><button key={id} className={button+" mr-2"} onClick={()=>open("reading",id)}>关联读取 · {id.slice(-6)}</button>)}
-          <button className={button} onClick={()=>open(view==="reading"?"profiles":"peers",r.subject)}>{view==="reading"?"近两小时画像":"查看外联记录"}</button>
+          {r.evidence.related.map(id=><button key={id} className={button+" mr-2"} onClick={()=>onExplore?.("reading",id,r.agentId)}>关联读取 · {id.slice(-6)}</button>)}
+          <button className={button} onClick={()=>onExplore?.(view==="reading"?"profiles":"peers",r.subject,r.agentId)}>{view==="reading"?"近两小时画像":"查看外联记录"}</button>
         </>}
         {view==="profiles"&&<>
           <p className="break-all font-mono">{r.actor}</p><p className={muted}>此处按指纹统计。跨会话账号与权限请看 API 资产中的「主体画像与权限」。</p><p>{r.businesses.join("、")}</p>
@@ -213,6 +212,7 @@ export default function ObservationsTab({onConfigure}:{onConfigure:(id:string)=>
         {((view==="traffic"&&!!r.classReason)||view==="allows"||(risk&&["open","observed"].includes(r.status))) &&
           <Review r={r} view={view} refresh={refresh}/>}
       </article>)}
+      </PageViewport>
       {data && data.total>12 && <Pagination page={page} total={data.total} pageSize={12} onPageChange={turn} className="px-4"/>}
     </div>}
   </section>;

@@ -1,3 +1,4 @@
+import { evidenceSummaries } from "@/lib/evidence-summary";
 import { factPortGroups } from "@/lib/fact-groups";
 import { factReview } from "@/lib/risk-review";
 import { NextResponse } from "next/server";
@@ -93,8 +94,6 @@ export async function GET(req: Request) {
         matchedDataTypes: true,
         matchedPaths: true,
         matchedCount: true,
-        maskedRequestJson: true,
-        maskedResponseSnippet: true,
       },
     },
   } satisfies Prisma.RiskFactInclude;
@@ -122,13 +121,13 @@ export async function GET(req: Request) {
         })
       : initialFacts;
 
+  const summaries = await evidenceSummaries(facts.flatMap(f => f.evidences.map(e => e.id)));
   const items = facts.map(({ evidences, ...fact }) => {
     const latest = evidences[0];
-    const review = factReview(fact, latest);
+    const review = factReview(fact, latest && { ...latest, maskedRequestJson: summaries.get(latest.id)?.meta });
     if (!latest) return { ...fact, review, latestEvidence: null };
-    const { maskedRequestJson: _request, ...latestEvidence } = latest;
     const ports=groups?.get(fact.id);
-    return { ...fact, review, latestEvidence, ...(ports && {ports}) };
+    return { ...fact, review, latestEvidence: latest, ...(ports && {ports}) };
   });
 
   return NextResponse.json({

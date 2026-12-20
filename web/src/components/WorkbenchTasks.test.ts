@@ -12,7 +12,10 @@ it("keeps blocked attempts out of the queue without hiding unlinked alerts",()=>
   expect(html).toContain("暂无未结业务事件");
   expect(html).toContain("3 条进行中的告警尚未关联事件");
   expect(html).not.toContain("攻击记录");
-  expect(renderToStaticMarkup(createElement(RecentChanges,{...props,data}))).toContain("已拦截 12 条");
+  const changes=renderToStaticMarkup(createElement(RecentChanges,{...props,data}));
+  expect(changes).toContain("已拦截 12 条");
+  expect(changes).toContain("风险研判");
+  expect(changes).not.toContain("安全态势");
 });
 
 it("prioritizes confirmed findings and observed impacts separately",()=>{

@@ -63,3 +63,18 @@ func TestReportingHeartbeatAndAcknowledgements(t *testing.T) {
 		t.Fatalf("missing acknowledgements: %+v", stats)
 	}
 }
+
+func TestProxyPacketRevocationBeforeRetry(t *testing.T) {
+	var current atomic.Pointer[protocol.ReportingPolicy]
+	r := New(Config{Reporting: &current, ServerURL: "https://test.example", Token: "test", Mode: protocol.ModeUnified})
+	e := []protocol.IngestEvent{{ReportingRevision: "one", PacketRouteID: "a", CapturePort: 6002, HasPacket: true, Packet: &protocol.RiskPacket{}, PasswordCheck: "short", SampleReady: true}}
+	r.applyReporting(&protocol.ReportingPolicy{Revision: "one", Packets: true, ProxyScopes: []protocol.ProxyScope{{ID: "a"}}}, true)
+	if !r.authorizedEvents(e)[0].HasPacket {
+		t.Fatal("missing approved route")
+	}
+	r.applyReporting(&protocol.ReportingPolicy{Revision: "one", Packets: true, ProxyScopes: []protocol.ProxyScope{{ID: "b"}}}, true)
+	got := r.authorizedEvents(e)[0]
+	if got.CapturePort != 6002 || got.PacketRouteID != "" || got.HasPacket || got.Packet != nil || got.PasswordCheck != "" || got.SampleReady {
+		t.Fatal("route revocation did not reduce retry to metadata")
+	}
+}

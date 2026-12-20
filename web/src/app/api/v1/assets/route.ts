@@ -2,7 +2,7 @@ import { visibleFields } from "@/lib/field-review";
 import { isIP } from "node:net";
 import { NextResponse } from "next/server";
 import { routeMap } from "@/lib/api-routing";
-import { packetCoverage } from "@/lib/packet-coverage";
+import { inventoryScope, packetCoverage } from "@/lib/packet-coverage";
 import { logicalPage } from "@/lib/api-inventory";
 import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
@@ -46,7 +46,10 @@ export async function GET(req: Request) {
       : {}),
   };
 
-  const view = searchParams.get("view");
+  const view = searchParams.get("view") ?? "summary";
+  if(view==="summary" && searchParams.get("pending")==="1"){
+    where.endpoints={some:{sensitiveFields:{some:{reviewState:"pending"}}}};
+  }
   if (view === "endpoint-options") {
     const endpoints = await prisma.apiEndpoint.findMany({
       where: { resourceKind: "api", asset: { inventoryExcluded: false },
@@ -100,14 +103,22 @@ export async function GET(req: Request) {
     if(packetFilter&&!["ready","logs","waiting","off","related"].includes(packetFilter))return jsonError("无效的报文筛选");
     const api=resourceKind==="api";
     const map=api&&searchParams.get("physical")!=="1"?await routeMap(prisma,assetId):null;
-    const coverage=api?await packetCoverage(assetId,!map,packetFilter):null;
-    if(map&&coverage){
-      const result=await logicalPage(assetId,map,searchParams,page,pageSize,coverage.ids);
-      return NextResponse.json({...result,coverage:coverage.counts,
-        rows:result.rows.map(row=>({...row,packet:coverage.states.get(row.id)}))});
+    const business=searchParams.get("business")??"",path=searchParams.get("path")?.trim()??"";
+    if(business.length>100||path.length>1024)return jsonError("接口筛选条件过长");
+    // Only an explicit packet filter (including "all") needs asset-wide packet statistics.
+    const coverage=api && packetFilter!==null ? await packetCoverage(assetId,!map,packetFilter,business,path) : null;
+    const scope=coverage??(api?await inventoryScope(assetId,!map,business,path):null);
+    const overview={coverage:coverage?.counts,businesses:scope?.businesses,riskCount:coverage?.riskCount};
+    const pageStates=async(ids:string[])=>coverage?.states??(api&&ids.length
+      ?(await packetCoverage(assetId,!map,null,business,path,ids)).states:undefined);
+    if(map){
+      const result=await logicalPage(assetId,map,searchParams,page,pageSize,scope?.ids);
+      const states=await pageStates(result.rows.flatMap(row=>row.members.map(m=>m.id)));
+      return NextResponse.json({...result,...overview,
+        rows:result.rows.map(row=>({...row,packet:states?.get(row.id)}))});
     }
     const filter = {
-      ...(coverage?.ids&&{id:{in:coverage.ids}}),
+      ...(scope?.ids&&{id:{in:scope.ids}}),
       assetId, resourceKind, asset: { inventoryExcluded: false },
       ...(resourceKind === "api" && searchParams.get("sensitive") === "1" ? { sensitiveFields: { some: visibleFields } } : {}),
       ...(resourceKind === "api" && searchParams.get("shadow") === "1" ? { isShadow: true } : {}),
@@ -122,34 +133,16 @@ export async function GET(req: Request) {
         isShadow: true, hitCount: true, lastSeenAt: true, ...details,
       },
     }) : [];
-    return NextResponse.json({ pagination, coverage:coverage?.counts, rows: rows.map(({_count, ...row}) => ({
-      ...row, packet:coverage?.states.get(row.id), activeRiskFactsCount: _count.riskFacts,
+    const states=await pageStates(rows.map(row=>row.id));
+    return NextResponse.json({ pagination, ...overview, rows: rows.map(({_count, ...row}) => ({
+      ...row, packet:states?.get(row.id), activeRiskFactsCount: _count.riskFacts,
     })) });
   }
 
-  const summary = view === "summary";
-  const assetInclude = {
-    endpoints: {
-      orderBy: [{ lastSeenAt: "desc" as const }],
-      include: details,
-    },
-    _count: {
-      select: {
-        riskFacts: {
-          where: ACTIONABLE_FACT_WHERE,
-        },
-      },
-    },
-  } satisfies Prisma.AssetInclude;
-
-  const loadPage = async (offset: number) => {
-    const query = { where, orderBy: [{ lastSeenAt: "desc" }, { id: "asc" }], skip: offset, take } satisfies Prisma.AssetFindManyArgs;
-    if (summary) {
-      const list = await prisma.asset.findMany({ ...query, include: { _count: assetInclude._count } });
-      return list.map(asset => ({ ...asset, endpoints: [] }));
-    }
-    return prisma.asset.findMany({ ...query, include: assetInclude });
-  };
+  const loadPage = (offset: number) => prisma.asset.findMany({
+    where, orderBy: [{ lastSeenAt: "desc" }, { id: "asc" }], skip: offset, take,
+    include: { _count: { select: { riskFacts: { where: ACTIONABLE_FACT_WHERE } } } },
+  });
   const [total, initialAssets] = await Promise.all([prisma.asset.count({ where }), loadPage(skip)]);
   const pagination = buildPaginationMeta(total, page, pageSize);
   const assets = total > 0 && page > pagination.totalPages
@@ -157,7 +150,12 @@ export async function GET(req: Request) {
     : initialAssets;
 
   const counts = new Map<string, Record<string, number>>();
-  if (summary && assets.length) {
+  const pending=new Map<string,number>();
+  if (assets.length) {
+    const reviews=await prisma.$queryRaw<{assetId:string;total:number}[]>`
+      SELECT e."assetId",count(*)::int AS total FROM "SensitiveField" f JOIN "ApiEndpoint" e ON e.id=f."endpointId"
+      WHERE f."reviewState"='pending' AND e."assetId"=ANY(${assets.map(a=>a.id)}::text[]) GROUP BY 1`;
+    for(const r of reviews)pending.set(r.assetId,r.total);
     const logical=await prisma.$queryRaw<{assetId:string;total:number;shadow:number}[]>`
       SELECT i."assetId",count(DISTINCT i."logicalId")::int AS total,
         count(DISTINCT i."logicalId") FILTER (WHERE e."isShadow")::int AS shadow
@@ -178,30 +176,7 @@ export async function GET(req: Request) {
   }
 
   const items = assets.map((asset) => {
-    const rows = asset.endpoints.map((ep) => ({
-      resourceKind: ep.resourceKind,
-      id: ep.id,
-      assetId: ep.assetId,
-      method: ep.method,
-      normalizedPath: ep.normalizedPath,
-      observedPort: ep.observedPort || null,
-      authType: ep.authType,
-      isShadow: ep.isShadow,
-      hitCount: ep.hitCount,
-      avgResponseBytes: ep.avgResponseBytes,
-      statusCodesJson: ep.statusCodesJson,
-      requestKeysJson: ep.requestKeysJson,
-      responseKeysJson: ep.responseKeysJson,
-      firstSeenAt: ep.firstSeenAt,
-      lastSeenAt: ep.lastSeenAt,
-      sensitiveFields: ep.sensitiveFields,
-      activeRiskFactsCount: ep._count.riskFacts,
-    }));
-
     const resourceCounts = counts.get(asset.id) ?? {};
-    const endpoints = rows.filter(ep => ep.resourceKind === "api");
-    const shadowEndpointsCount = endpoints.filter((ep) => ep.isShadow).length;
-
     return {
       id: asset.id,
       host: asset.host,
@@ -217,12 +192,12 @@ export async function GET(req: Request) {
       lastScannedAt: asset.lastScannedAt,
       firstSeenAt: asset.firstSeenAt,
       lastSeenAt: asset.lastSeenAt,
-      endpointsCount: summary ? resourceCounts.api ?? 0 : endpoints.length,
-      shadowEndpointsCount: summary ? resourceCounts.shadow ?? 0 : shadowEndpointsCount,
-      ...(summary ? { resourceCounts } : {}),
+      endpointsCount: resourceCounts.api ?? 0,
+      shadowEndpointsCount: resourceCounts.shadow ?? 0,
+      resourceCounts, pendingFields: pending.get(asset.id) ?? 0,
       activeRiskFactsCount: asset._count.riskFacts,
-      endpoints,
-      otherResources: rows.filter(ep => ep.resourceKind !== "api"),
+      endpoints: [],
+      otherResources: [],
     };
   });
 

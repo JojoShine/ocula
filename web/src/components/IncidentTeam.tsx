@@ -5,7 +5,7 @@ import { ChevronRight, Inbox, Mail, MailOpen } from "lucide-react";
 import { actions, roles, roleLabel } from "@/lib/incident-workflow";
 import { apiFetch, formatDateTime, type PaginationMeta } from "@/lib/ui-types";
 import { Checkbox, Input } from "./ui/Input";
-import { Pagination } from "./ui/Pagination";
+import { Pagination, PageViewport } from "./ui/Pagination";
 import { Select } from "./ui/Select";
 
 const panel="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900";
@@ -74,12 +74,14 @@ export function IncidentMembers() {
       </form>
       <section className={panel+" divide-y divide-slate-200 dark:divide-slate-800"}>
         <h2 className="p-4 font-semibold">协作成员 · {data.pagination.total}</h2>
-        {data.members.map(m=><button key={m.username} className="flex w-full items-center justify-between gap-3 p-4 text-left hover:bg-slate-400/10"
+        <PageViewport compact {...data.pagination} className="divide-y divide-slate-200 dark:divide-slate-800">
+          {data.members.map(m=><button key={m.username} className="flex w-full items-center justify-between gap-3 p-4 text-left hover:bg-slate-400/10"
           disabled={busy} onClick={()=>{edit({...m,businessIds:m.businessIds.filter(id=>data.businesses.some(b=>b.id===id))});warn("");}}>
           <span className="min-w-0 break-all">{m.username} · {roleLabel(m.role)}{!m.enabled && " · 已停用"}
             <span className={muted+" mt-1 block"}>{m.email && m.email+" · "}{data.businesses.filter(b=>m.businessIds.includes(b.id)).map(b=>b.name).join("、")||"无授权业务"}</span>
           </span><span className="shrink-0 text-cyan-600 dark:text-cyan-300">编辑</span>
         </button>)}
+        </PageViewport>
         <Pagination label="协作成员分页" compact className="px-4" page={data.pagination.page} pageSize={size}
           total={data.pagination.total} onPageChange={turn} onPageSizeChange={n=>{resize(n);turn(1);}} />
       </section>
@@ -97,7 +99,7 @@ export function IncidentInbox({onOpen}:{onOpen:(id:string)=>void}) {
   useEffect(()=>{
     const c=new AbortController();
     const load=()=>apiFetch<Inbox>(url+"?page="+page+"&pageSize="+size,{signal:c.signal})
-      .then(value=>{setData(value);warn("");}).catch(e=>{if(!c.signal.aborted) warn(e.message);});
+      .then(value=>{if(!c.signal.aborted){setData(value);warn("");}}).catch(e=>{if(!c.signal.aborted) warn(e.message);});
     void load();
     const timer=setInterval(load,30000);
     return ()=>{c.abort();clearInterval(timer);};
@@ -121,7 +123,8 @@ export function IncidentInbox({onOpen}:{onOpen:(id:string)=>void}) {
           {data.unread ? <Mail size={26}/> : <MailOpen size={26}/>}
         </div>
       </div>
-      {data.rows.map(r=><button key={r.id} className={"flex w-full items-center gap-3 p-4 text-left transition-colors hover:bg-slate-400/10 sm:px-7 "+(r.read?"text-slate-600 dark:text-slate-400":"bg-cyan-500/5 font-medium")} onClick={async()=>{
+      <PageViewport page={page} pageSize={size} total={data.total} className="divide-y divide-slate-200 dark:divide-slate-800">
+        {data.rows.map(r=><button key={r.id} className={"flex w-full items-center gap-3 p-4 text-left transition-colors hover:bg-slate-400/10 sm:px-7 "+(r.read?"text-slate-600 dark:text-slate-400":"bg-cyan-500/5 font-medium")} onClick={async()=>{
         try {
           if (!r.read) await apiFetch(url,{method:"POST",body:JSON.stringify({id:r.id})});
           onOpen(r.incidentId);
@@ -132,6 +135,7 @@ export function IncidentInbox({onOpen}:{onOpen:(id:string)=>void}) {
           <span className={muted+" mt-1 block"}>{r.actor} · {formatDateTime(r.at)}</span>
         </span><ChevronRight size={16}/>
       </button>)}
+      </PageViewport>
       <Pagination page={page} total={data.total} pageSize={size} className="px-4" onPageChange={turn} onPageSizeChange={n=>{resize(n);turn(1);}}/>
     </>}
   </section>;

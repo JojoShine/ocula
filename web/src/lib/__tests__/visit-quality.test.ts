@@ -38,3 +38,16 @@ it("holds unparsed request tokens and generic envelope matches without suppressi
   expect(check("cn_phone","$.body.phone")).toBeNull();
   expect(check("bank_card","$.body.cardNumber")).toBeNull();
 });
+
+it("recognises health routes behind prefixes without treating ordinary calls as probes",()=>{
+  const e=IngestEventSchema.parse({host:"example.test",occurredAt:new Date().toISOString(),method:"GET",
+    rawPath:"/healthz",normalizedPath:"/healthz",statusCode:200,authType:"none",quality:{family:"absent",client:"absent"}});
+  const check=(normalizedPath:string,method="GET")=>visitQuality({...e,normalizedPath,method},"n",false);
+  for(const path of ["/custom-app/healthz","/a/api/v1/health","/api/health","/svc/actuator/health/","/api/readyz"])
+    expect(check(path)).toMatchObject({trafficClass:"health",classConfidence:"medium"});
+  for(const path of ["/app/healthz/data","/app/nothealthz","/app/login","/app/ping"])
+    expect(check(path).trafficClass).not.toBe("health");
+  expect(check("/custom-app/healthz","POST").trafficClass).toBe("unknown");
+  expect(visitQuality({...e,normalizedPath:"/app/healthz",quality:{family:"browser"}},"n",false).trafficClass).toBe("user");
+  expect(visitQuality({...e,normalizedPath:"/app/healthz",quality:{family:"other",client:"scanner"}},"n",false).trafficClass).toBe("scanner");
+});

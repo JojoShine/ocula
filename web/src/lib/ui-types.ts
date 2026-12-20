@@ -8,11 +8,11 @@ export type NavTabId =
   | "inbox"
   | "members"
   | "alerts"
-  | "overview"
   | "graph"
   | "businesses"
   | "topology"
   | "assets"
+  | "field-review"
   | "facts"
   | "behavior"
   | "baselines"
@@ -23,7 +23,8 @@ export type NavTabId =
   | "attack-events"
   | "scans"
   | "agents"
-  | "collectors";
+  | "collectors"
+  | "engines";
 
 export type FactSource = "external" | "passive_traffic" | "active_probe" | "both";
 
@@ -277,6 +278,7 @@ export interface AssetEndpointDTO {
 }
 
 export interface AssetItemDTO {
+  pendingFields?: number;
   id: string;
   host: string;
   hostType: "domain" | "ip";
@@ -329,7 +331,6 @@ export interface FactLatestEvidenceDTO {
   matchedDataTypes: string[];
   matchedPaths: string[];
   matchedCount: number;
-  maskedResponseSnippet: string | null;
 }
 
 export interface RawHttpPacketDTO {
@@ -355,8 +356,7 @@ export interface FactEvidenceDTO {
   matchedDataTypes: string[];
   matchedPaths: string[];
   matchedCount: number;
-  maskedRequestJson: unknown;
-  maskedResponseSnippet: string | null;
+  summary: unknown;
   businessAvailable?: boolean;
   packetAvailable?: boolean;
   unavailable?: keyof typeof import("./packet-state").missingLabels;
@@ -366,10 +366,8 @@ export interface FactEvidenceDTO {
   rawStorageMode?: "database_encrypted" | "memory" | "none";
   rawPacket?: RawHttpPacketDTO | null;
   agent?: {
-    id: string;
     name: string;
     mode: string;
-    tokenPrefix: string;
   } | null;
 }
 

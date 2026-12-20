@@ -8,7 +8,7 @@ import {appPath} from "@/lib/app-path";
 import {Input,Textarea} from "./ui/Input";
 import {Select} from "./ui/Select";
 import {ConfirmButton,ConfirmDialog} from "./ui/ConfirmDialog";
-import {Pagination} from "./ui/Pagination";
+import { Pagination, PageViewport, usePageData } from "./ui/Pagination";
 
 const control="rounded-lg border border-slate-200 px-3 py-2 disabled:opacity-50 dark:border-slate-700 aria-pressed:border-cyan-500 aria-pressed:text-cyan-600 dark:aria-pressed:text-cyan-400";
 const box="space-y-3 rounded-xl border border-slate-200 p-4 dark:border-slate-800";
@@ -18,24 +18,50 @@ const clients:Record<string,string>={mini:"小程序",app:"App",browser:"浏览�
 const time=(d:Date)=>new Date(d).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false});
 const rank=(list:{value:string;count:number}[])=>list.map(x=>(clients[x.value]??x.value)+" × "+x.count).join("、")||"未观测";
 type WriteResult={sourceId?:string;token?:string;added?:number;duplicates?:number};
-export function IdentityPanel({assetId}:{assetId:string}){
+export function UserBehavior(){
+  type Asset={id:string;host:string;serviceName:string|null};
+  const [assets,setAssets]=useState<Asset[]>();
+  const [selected,select]=useState(""),[search,filter]=useState(""),[error,fail]=useState("");
+  useEffect(()=>{
+    const c=new AbortController();
+    const timer=setTimeout(()=>{
+      apiFetch<{assets:Asset[]}>("/api/v1/assets?"+new URLSearchParams({view:"options",limit:"200",search}),{signal:c.signal})
+        .then(r=>{if(!c.signal.aborted){setAssets(r.assets);fail("");}})
+        .catch(()=>{if(!c.signal.aborted)fail("读取资产失败，请刷新后重试。");});
+    },search?200:0);
+    return ()=>{clearTimeout(timer);c.abort();};
+  },[search]);
+  const current=assets?.find(a=>a.id===selected)??assets?.[0];
+  return <div className="space-y-3">
+    <div className={box}>
+      <div className="flex flex-wrap items-center gap-2">
+        <Input size="sm" aria-label="筛选服务资产" containerClassName="w-full sm:w-56" placeholder="搜索域名或服务名" value={search}
+          onChange={event=>{filter(event.target.value);setAssets(undefined);select("");fail("");}}/>
+        {current&&assets&&<Select size="sm" ariaLabel="分析资产" className="w-full sm:w-72" value={current.id} onChange={select}
+          options={assets.map(a=>({value:a.id,label:a.serviceName?a.serviceName+" · "+a.host:a.host}))}/>}
+      </div>
+      <p className={muted}>查看谁访问了业务、读取了哪些敏感数据，以及访问是否符合已核实的权限。未接入身份来源时，只能查看匿名指纹和访问汇总。</p>
+    </div>
+    {error?<p role="alert">{error}</p>:current?<IdentityPanel key={current.id} assetId={current.id}/>:<p role="status">{assets?"没有匹配的资产":"正在读取资产…"}</p>}
+  </div>;
+}
+
+function IdentityPanel({assetId}:{assetId:string}){
   const url="/api/v1/identities?assetId="+encodeURIComponent(assetId);
-  const [open,toggle]=useState(false),[manage,expand]=useState(false),[busy,save]=useState(false);
+  const [manage,expand]=useState(false),[busy,save]=useState(false);
   const [page,turn]=useState(1),[revision,refresh]=useState(0);
   const [view,choose]=useState("all"),[q,query]=useState(""),[text,edit]=useState("");
-  const [data,set]=useState<IdentityReport>(),[error,fail]=useState(""),[message,info]=useState("");
+  const [data,set,paging]=usePageData<IdentityReport>(page,url,view,q,revision),[error,fail]=useState(""),[message,info]=useState("");
   const [issuer,name]=useState(""),[kind,type]=useState("sso"),[sourceId,select]=useState("");
   const [binding,setBinding]=useState<{id:string;issuer:string;records:unknown[]}>();
   const [token,show]=useState(""),[draft,fill]=useState("");
   useEffect(()=>{
-    if(!open)return;
     const c=new AbortController();
-    set(undefined);
     apiFetch<IdentityReport>(url+"&"+new URLSearchParams({view,q,page:String(page)}),{signal:c.signal})
       .then(r=>{if(!c.signal.aborted)set(r);})
-      .catch(e=>{if(!c.signal.aborted)fail(e instanceof Error?e.message:"读取失败");});
+      .catch(e=>{if(!c.signal.aborted){set(undefined);fail(e instanceof Error?e.message:"读取失败");}});
     return ()=>c.abort();
-  },[open,url,view,q,page,revision]);
+  },[url,view,q,page,revision]);
   const source=data?.sources.find(s=>s.id===sourceId)??data?.sources[0];
   const sourceName=(id:string)=>data?.sources.find(s=>s.id===id)?.issuer;
   const node=(id:string)=>data?.agents.find(a=>a.id===id)?.name??id;
@@ -67,10 +93,7 @@ export function IdentityPanel({assetId}:{assetId:string}){
   </div>;
   const summary=data?.summary;
   return <section className={box+" text-xs leading-relaxed"}>
-    <button className="flex w-full justify-between gap-2" onClick={()=>{toggle(!open);show("");}} aria-expanded={open}>
-      <strong>主体画像与权限</strong><span className={muted}>{open?"收起":"查看账号、匿名访问和身份来源"}</span>
-    </button>
-    {open&&<>
+    <h3 className="text-sm font-semibold">主体画像与权限</h3>
       <p className={muted}>本资产近 30 天的 API 与文件访问 · 北京时间。仅凭认证证据关联账号，同一出口 IP 下的访问独立核对。终端按客户端类型统计。</p>
       <div className="flex flex-wrap gap-2">{Object.entries(tabs).map(([k,v])=><button className={control} aria-pressed={view===k}
         key={k} onClick={()=>{choose(k);turn(1);query("");edit("");fail("");}}>{v}</button>)}
@@ -126,7 +149,8 @@ export function IdentityPanel({assetId}:{assetId:string}){
         <button className={control+" shrink-0"}>查询</button>
       </form>
       {data?.total===0&&<p className={muted}>{view==="known"?"尚无符合时间和指纹条件的账号映射，请先接入身份来源。":"暂无匹配记录"}</p>}
-      {data?.history.map(record)}
+      <PageViewport page={page} pageSize={10} total={data?.total??0} loading={paging} className="space-y-3">
+        {data?.history.map(record)}
       {data?.rows.map(p=><article key={p.key} className={box+" break-words"}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <strong className="break-all text-sm">{p.binding?sourceName(p.binding.sourceId)+" / "+p.binding.subject:p.actor?"匿名指纹 · "+p.actor:"无可用指纹 · 仅汇总访问"}</strong>
@@ -151,7 +175,7 @@ export function IdentityPanel({assetId}:{assetId:string}){
           <p>近 24 小时与此前至少 3 天、10 次有效访问比较。明确禁止和疑似共享单独核查。仅显示最近 8 条关联证据，全部请查映射记录。</p>
           {p.evidence.map(record)}</details>}
       </article>)}
+      </PageViewport>
       {data&&<Pagination compact pageSize={10} page={page} total={data.total} onPageChange={turn}/>}
-    </>}
   </section>;
 }

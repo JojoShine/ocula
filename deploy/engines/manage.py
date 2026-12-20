@@ -47,6 +47,22 @@ def run(*cmd, optional=False, timeout=35, cwd=None):
     return p.stdout.decode(errors='replace').strip() if not p.returncode else ''
 
 
+def interface_ipv4():
+    try:
+        raw = run('ip','-j','-4','address','show',optional=True,timeout=5)
+        if not raw:
+            # Older iproute2 releases have one-line output but no JSON support.
+            data = run('ip','-o','-4','address','show',optional=True,timeout=5)
+            addresses = {}
+            for name,ip in re.findall(r'^\d+:\s+([\w.-]+)\s+inet\s+([\d.]+)/',data,re.M):
+                addresses.setdefault(name,[]).append(ip)
+            return {name:ips[0] for name,ips in addresses.items() if len(ips)==1}
+        interfaces = json.loads(raw)
+        return {i['ifname']:i['addr_info'][0]['local'] for i in interfaces if len(i.get('addr_info',[]))==1}
+    except (OSError,subprocess.TimeoutExpired,ValueError):
+        return {}
+
+
 def active(unit):
     return run('systemctl','is-active',unit,optional=True)=='active'
 
@@ -86,6 +102,22 @@ def system_name():
             if line.startswith('PRETTY_NAME='):
                 return line.split('=',1)[1].strip('"')[:128]
     return platform.system()+' '+platform.release()
+
+
+def live_scope():
+    cfg = read(LIVE/'relay/config.json')
+    routes = cfg.get('Routes')
+    if not routes:
+        unit = UNITS/SENSOR[1]
+        match = re.search(r'--af-packet=([\w.-]+)\s',unit.read_text()) if unit.is_file() else None
+        if not match or not all(k in cfg for k in ('Address','Port','Host','Paths')):
+            return {}
+        routes = [dict(cfg,Iface=match.group(1))]
+    scope = dict(routes=[{k:r[k] for k in ('Iface','Address','Port','Host','Paths','Dedicated') if k in r}
+                         for r in routes])
+    if cfg.get('Routes') or read(LIVE/'managed.json').get('multiPort'):
+        scope['revision'] = hashlib.sha256(json.dumps(cfg,sort_keys=True).encode()).hexdigest()
+    return scope
 
 
 def inspect(c):
@@ -145,13 +177,15 @@ def inspect(c):
                         rules=rules,at=number(row.get('at')),checked=number(row.get('checked')),
                         alerts=number(row.get('alerts')),memory=resource.get('MemoryCurrent'),
                         cpu=resource.get('CPUUsageNSec'),logs=logs[-10:]))
+        if edge and installed:
+            result[-1].update(live_scope())
     issues = [v for v in state.get('errors',[]) if re.fullmatch(r'[a-zA-Z.]{1,64}',v)]
     return dict(arch=platform.machine(),os=system_name(),cores=os.cpu_count() or 1,
                 free=shutil.disk_usage('/opt').free,ram=int(mem.get('MemAvailable',0))*1024,
                 docker=docker,systemd=systemd,web=settings['web'],db=settings['db'],port=settings['port'],
                 ready=settings['web'] in containers and settings['db'] in containers,
                 conflicts=[u for u in ('suricata.service','crowdsec.service') if systemd and active(u)],
-                ifaces=os.listdir('/sys/class/net'),errors=issues,rows=result)
+                ifaces=os.listdir('/sys/class/net'),ipv4=interface_ipv4(),errors=issues,rows=result)
 
 
 def unpack(archive, dest):
@@ -280,6 +314,8 @@ class Changes:
         for unit in reversed(self.units):
             if active(unit):
                 run('systemctl','stop',unit)
+            if not self.units[unit][1] and any(p==UNITS/unit and not bak.exists() for p,bak in self.saved):
+                run('systemctl','disable',unit)
         for p,bak in reversed(self.saved):
             if bak.exists():
                 if p.is_dir():
@@ -434,21 +470,75 @@ def batch(c, folder, tx, previous):
                 run('systemctl','daemon-reload')
 
 
+def sensor_dirs(root):
+    # The installer's private umask also applies to intermediate directories.
+    for d in ('dev','var','var/log','var/log/suricata','tmp','run'):
+        path = root/d
+        path.mkdir(exist_ok=True)
+        path.chmod(0o755 if d in ('dev','var','var/log') else 0o700)
+    shutil.chown(root/'var/log/suricata',user='ocula-ids')
+
+
+def sensor_unit(text, iface, version):
+    if version < 229:
+        text = text.replace('AmbientCapabilities=CAP_NET_RAW','Capabilities=cap_net_raw+eip')
+    if version < 233:
+        text = text.replace('BindReadOnlyPaths=/opt/ocula-ids/root/run:/run\n','')
+    if iface is None:
+        return text.replace('--af-packet=eth0 --runmode single','--af-packet --runmode workers')
+    return text.replace('--af-packet=eth0','--af-packet='+iface)
+
+
+def wait_sensor(since):
+    # systemd reports active while the rules are still loading. The relay logs
+    # statistics even on an idle interface, once the whole local path works.
+    deadline = time.monotonic()+180
+    while time.monotonic()<deadline:
+        require(all(active(u) for u in SENSOR))
+        logs = run('journalctl','-u',SENSOR[0],'--since=@'+str(since),'--no-pager','-o','cat','-n','10')
+        if re.search(r'\bpackets=\d+ kernel=\d+ kernelDrops=\d+',logs):
+            return
+        time.sleep(3)
+    raise TimeoutError('sensor statistics')
+
+
+def verify_sensor(root, relay):
+    step('sensorFeed')
+    run('runuser','-u','ocula-send','--','./send','--check',cwd=relay)
+    step('sensorRules')
+    run('chroot',str(root),'/usr/bin/suricata','-T','-c','/etc/suricata/suricata.yaml','-S','/etc/suricata/et.rules',timeout=210)
+
+
 def sensor(c, folder, tx, previous):
     action = c['action']
     root = LIVE/'root'
     relay = LIVE/'relay'
     if action=='verify':
-        step('verify')
-        run('runuser','-u','ocula-send','--','./send','--check',cwd=relay)
-        run('chroot',str(root),'/usr/bin/suricata','-T','-c','/etc/suricata/suricata.yaml','-S','/etc/suricata/et.rules',timeout=180)
+        verify_sensor(root,relay)
         return
+    if action=='configure' or (action=='install' and c['sensor']['config'].get('Routes')):
+        step('scopeCheck')
+        routes = c['routes'] if action=='configure' else c['sensor']['config']['Routes']
+        require(1 <= len(routes) <= 32 and 'suricata.service' not in previous['conflicts'])
+        for r in routes:
+            require(r['Iface'] in previous['ifaces'] and previous.get('ipv4',{}).get(r['Iface'],r['Address'])==r['Address'])
+        if action=='configure':
+            require(c.get('revision') and live_scope().get('revision')==c['revision'])
+            cfg = read(relay/'config.json')
+            config = dict(Server=cfg['Server'],Base=cfg.get('Base',''),Routes=routes)
+            script = folder/'config.py'
+            script.write_text(c['files']['live/config.py'])
+            path = root/'etc/suricata/suricata.yaml'
+            yaml = run(sys.executable,'-I','-B',str(script),'--update-routes',json.dumps(routes),str(path))
+            version = int(run('systemctl','--version').split()[1])
+    if action=='upgrade' and read(relay/'config.json').get('Routes'):
+        require(c['catalog']['live'].get('multiPort'))
     tx.record(SENSOR)
     if action=='install':
         require(not LIVE.exists() and not any((UNITS/u).exists() for u in SENSOR))
     elif action=='remove':
         require(not LIVE.is_symlink())
-    if action in ('stop','remove','upgrade','rules'):
+    if action in ('stop','remove','upgrade','rules','configure'):
         for unit in reversed(SENSOR):
             run('systemctl','disable' if action in ('stop','remove') else 'stop',
                 *(['--now'] if action in ('stop','remove') else []),unit)
@@ -459,6 +549,13 @@ def sensor(c, folder, tx, previous):
             run('systemctl','daemon-reload')
         if action in ('stop','remove'):
             return
+    if action=='configure':
+        step('configure')
+        tx.put(path,yaml+'\n',0o644)
+        tx.put(relay/'config.json',json.dumps(config))
+        shutil.chown(relay/'config.json',user='ocula-send')
+        tx.put(UNITS/SENSOR[1],sensor_unit(c['files']['live/'+SENSOR[1]],None,version),0o644)
+        run('systemctl','daemon-reload')
     if action in ('install','upgrade','rules'):
         step('configure')
         staged = folder/'live'
@@ -477,10 +574,13 @@ def sensor(c, folder, tx, previous):
             relay.mkdir(mode=0o755)
             relay.chmod(0o755)
             cfg = c['sensor']
-            iface = cfg['iface']
-            require(iface in previous['ifaces'] and not previous['conflicts'].count('suricata.service'))
+            routes = cfg['config'].get('Routes')
+            iface = None if routes else cfg['iface']
+            ifaces = {r['Iface'] for r in routes} if routes else {iface}
+            require(ifaces.issubset(previous['ifaces']) and not previous['conflicts'].count('suricata.service'))
+            version = int(run('systemctl','--version').split()[1])
             for u in SENSOR:
-                tx.put(UNITS/u,c['files']['live/'+u].replace('--af-packet=eth0','--af-packet='+iface),0o644)
+                tx.put(UNITS/u,sensor_unit(c['files']['live/'+u],iface,version),0o644)
             tx.put(relay/'config.json',json.dumps(cfg['config']))
             tx.put(relay/'web.crt',c['cert'])
             tx.put(relay/'feed',c['tokens']['live'])
@@ -498,14 +598,13 @@ def sensor(c, folder, tx, previous):
             if action=='install':
                 script = staged/'config.py'
                 script.write_text(c['files']['live/config.py'])
-                yaml = run('python3','-I','-B',str(script),cfg['config']['Address'],str(cfg['config']['Port']),
-                           iface,str(staged/'base.yaml'))
+                args = ['--routes',json.dumps(routes)] if routes else [cfg['config']['Address'],str(cfg['config']['Port']),iface]
+                yaml = run(sys.executable,'-I','-B',str(script),*args,str(staged/'base.yaml'))
                 (etc/'suricata.yaml').write_text(yaml+'\n')
             else:
                 shutil.copyfile(root/'etc/suricata/suricata.yaml',etc/'suricata.yaml')
             (etc/'suricata.yaml').chmod(0o644)
-            for d in ('dev','tmp','run','var/log/suricata'):
-                (newroot/d).mkdir(mode=0o755,parents=True,exist_ok=True)
+            sensor_dirs(newroot)
             for name,minor in [('null',3),('urandom',9),('random',8)]:
                 run('mknod','-m','666',str(newroot/'dev'/name),'c','1',str(minor))
             shutil.chown(newroot/'run',user='ocula-send',group='ocula-ids')
@@ -514,15 +613,21 @@ def sensor(c, folder, tx, previous):
             tx.move(relay/'send',staged/'send')
             (relay/'send').chmod(0o755)
         tx.move(root/'etc/suricata/et.rules',staged/'et.rules')
-        tx.put(LIVE/'managed.json',json.dumps({k:pkg[k] for k in ('versions','counts','sha256')}))
-    step('verify')
-    run('runuser','-u','ocula-send','--','./send','--check',cwd=relay)
-    run('chroot',str(root),'/usr/bin/suricata','-T','-c','/etc/suricata/suricata.yaml','-S','/etc/suricata/et.rules',timeout=210)
+        meta = {k:pkg[k] for k in ('versions','counts','sha256')}
+        meta['multiPort'] = (read(LIVE/'managed.json') if action=='rules' else pkg).get('multiPort',False)
+        tx.put(LIVE/'managed.json',json.dumps(meta))
+    verify_sensor(root,relay)
     if action in ('start','install') or tx.units[SENSOR[1]][0]:
+        step('sensorStart')
+        since = int(time.time())
         for unit in SENSOR:
             run('systemctl','enable','--now',unit)
-        time.sleep(4)
-        require(all(active(u) for u in SENSOR))
+        if action=='configure' or (action=='install' and pkg.get('relayBase')):
+            step('sensorStats')
+            wait_sensor(since)
+        else:
+            time.sleep(4)
+            require(all(active(u) for u in SENSOR))
 
 
 def main():

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildPaginationMeta,
   optionalPagination,
+  samePageScope,
   getVisiblePageNumbers,
   parsePaginationParams,
 } from "../pagination";
@@ -175,20 +176,18 @@ describe("getVisiblePageNumbers", () => {
     expect(getVisiblePageNumbers(4, 7)).toEqual([1, 2, 3, 4, 5, 6, 7]);
   });
 
-  it("renders leading pages with trailing ellipsis near the start", () => {
-    expect(getVisiblePageNumbers(1, 10)).toEqual([1, 2, "ellipsis", 10]);
-    expect(getVisiblePageNumbers(2, 10)).toEqual([1, 2, 3, "ellipsis", 10]);
-    expect(getVisiblePageNumbers(3, 10)).toEqual([1, 2, 3, 4, "ellipsis", 10]);
-    // Gap between 1 and 3 is only 1 page (page 2), so no redundant ellipsis
-    expect(getVisiblePageNumbers(4, 10)).toEqual([
-      1,
-      2,
-      3,
-      4,
-      5,
-      "ellipsis",
-      10,
-    ]);
+  it("keeps both arrows stationary as the page window moves", () => {
+    for (const siblings of [0, 1, 2]) {
+      for (const total of [2, 4, 5, 7, 8, 12, 101]) {
+        for (let page = 1; page <= total; page++) {
+          const tokens = getVisiblePageNumbers(page, total, siblings);
+          expect(tokens).toHaveLength(Math.min(total, 5 + siblings * 2));
+          expect(tokens).toContain(page);
+          expect(tokens[0]).toBe(1);
+          expect(tokens.at(-1)).toBe(total);
+        }
+      }
+    }
   });
 
   it("renders double ellipsis when current page is in the middle", () => {
@@ -214,20 +213,9 @@ describe("getVisiblePageNumbers", () => {
     ]);
   });
 
-  it("renders trailing pages with leading ellipsis near the end", () => {
-    expect(getVisiblePageNumbers(10, 10)).toEqual([1, "ellipsis", 9, 10]);
-    expect(getVisiblePageNumbers(9, 10)).toEqual([1, "ellipsis", 8, 9, 10]);
-    expect(getVisiblePageNumbers(8, 10)).toEqual([1, "ellipsis", 7, 8, 9, 10]);
-    // Gap between 8 and 10 is only 1 page (page 9), so no redundant ellipsis
-    expect(getVisiblePageNumbers(7, 10)).toEqual([
-      1,
-      "ellipsis",
-      6,
-      7,
-      8,
-      9,
-      10,
-    ]);
+  it("fills the window at both ends", () => {
+    expect(getVisiblePageNumbers(1, 10)).toEqual([1, 2, 3, 4, 5, "ellipsis", 10]);
+    expect(getVisiblePageNumbers(10, 10)).toEqual([1, "ellipsis", 6, 7, 8, 9, 10]);
   });
 });
 
@@ -243,4 +231,11 @@ describe("opt-in list pagination", () => {
     expect(result.range).toEqual({skip:50, take:50});
     expect(result.pagination?.page).toBe(2);
   });
+});
+
+it("keeps only the same list while a page is pending", () => {
+  expect(samePageScope("?page=1&kind=api", "?page=2&kind=api")).toBe(true);
+  expect(samePageScope("asset=A&page=1", "asset=B&page=2")).toBe(false);
+  expect(samePageScope("page=2&q=a", "page=1&q=b")).toBe(false);
+  expect(samePageScope("id=1", "page=1")).toBe(false);
 });

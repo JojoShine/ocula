@@ -1,3 +1,4 @@
+import { evidenceSummaries } from "@/lib/evidence-summary";
 import { missingPacketState } from "@/lib/packet-state";
 import { affectsEvidence, changeField, FieldConflict, fieldSelection, matchesField, visibleFields } from "@/lib/field-review";
 import { factKnowledge } from "@/lib/knowledge";
@@ -8,7 +9,7 @@ import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
-import { getBatchPersistentRawEvidenceStatus, revealBatchPersistentRawEvidence } from "@/lib/ephemeral-vault";
+import { getBatchPersistentRawEvidenceStatus } from "@/lib/ephemeral-vault";
 import {
   jsonError,
   parseJsonBody,
@@ -19,7 +20,7 @@ import {
   buildBaselineSignatureFromFact,
   computeExpiresAtFromTtlDays,
 } from "@/lib/governance";
-import { RISK_EVIDENCE_WHERE, isFactEligible } from "@/lib/fact-eligibility";
+import { ELIGIBLE_FACT_WHERE, RISK_EVIDENCE_WHERE, isFactEligible } from "@/lib/fact-eligibility";
 
 const PatchFactSchema = z.object({
   verification: verificationInput.optional(),
@@ -47,6 +48,17 @@ export async function GET(
   const { id } = await context.params;
   if (!id) return jsonError("Missing fact id", 400);
 
+  const evidenceId = new URL(req.url).searchParams.get("evidenceId");
+  if (evidenceId !== null) {
+    if (!evidenceId || evidenceId.length > 128) return jsonError("无效的证据编号", 400);
+    const evidence = await prisma.factEvidence.findFirst({
+      where: { ...RISK_EVIDENCE_WHERE, id: evidenceId, factId: id, fact: ELIGIBLE_FACT_WHERE },
+      select: { id: true, maskedRequestJson: true, maskedResponseSnippet: true },
+    });
+    if (!evidence) return jsonError("证据不可用", 404);
+    return NextResponse.json({ evidence }, { headers: { "Cache-Control": "no-store" } });
+  }
+
   const fact = await prisma.riskFact.findUnique({
     where: { id },
     include: {
@@ -62,16 +74,11 @@ export async function GET(
       evidences: {
         where: RISK_EVIDENCE_WHERE,
         orderBy: [{ occurredAt: "desc" }],
-        include: {
-          vault: {select:{expiresAt:true}},
-          agent: {
-            select: {
-              id: true,
-              name: true,
-              mode: true,
-              tokenPrefix: true,
-            },
-          },
+        select: {
+          id: true, occurredAt: true, httpStatus: true, authType: true, actorHash: true, sourceIp: true,
+          matchedDataTypes: true, matchedPaths: true, matchedCount: true,
+          vault: { select: { expiresAt: true } },
+          agent: { select: { name: true, mode: true } },
         },
       },
       _count: {
@@ -97,21 +104,19 @@ export async function GET(
   const { _count: _factCount, ...factData } = fact;
   void _factCount;
 
-  const businessIds = new Set(factData.evidences.filter(ev => {
-    const meta = ev.maskedRequestJson;
-    return meta && typeof meta==="object" && !Array.isArray(meta) && meta.businessSnapshot===true;
-  }).map(ev=>ev.id));
-  const masked = new URL(req.url).searchParams.get("masked") === "1";
-  const legacyIds = masked ? [] : factData.evidences.filter(ev=>!businessIds.has(ev.id)).map(ev=>ev.id);
-  const [revealedMap, snapshotStatus, verifications, knowledge] = await Promise.all([
-    revealBatchPersistentRawEvidence(legacyIds),
-    getBatchPersistentRawEvidenceStatus(masked ? factData.evidences.map(ev=>ev.id) : [...businessIds]),
+  const ids = factData.evidences.map(ev => ev.id);
+  const [summaries, snapshotStatus, verifications, knowledge] = await Promise.all([
+    evidenceSummaries(ids),
+    getBatchPersistentRawEvidenceStatus(ids),
     ["confirmed", "fixed"].includes(fact.status) ? verificationHistory(prisma, id, fact.reopenCount) : [],
     factKnowledge(prisma,id,fact.reopenCount),
   ]);
 
-  const review = factReview(factData, factData.evidences[0]);
-  if (factData.status === "observing" && evidenceReview(factData.evidences[0]?.maskedRequestJson)?.confidence!=="watch") {
+  const timeline = factData.evidences.map(ev => ({
+    ...ev, maskedRequestJson: summaries.get(ev.id)?.meta ?? {},
+  }));
+  const review = factReview(factData, timeline[0]);
+  if (factData.status === "observing" && evidenceReview(timeline[0]?.maskedRequestJson)?.confidence!=="watch") {
     const audit = await prisma.auditLog.findFirst({
       where: {targetType:"risk_fact",targetId:id,action:"fact.review.v1"},
       orderBy:{createdAt:"desc"},select:{detailJson:true},
@@ -122,73 +127,31 @@ export async function GET(
   const disputed=fact.endpoint.sensitiveFields.filter(f=>!visibleFields.reviewState.in.includes(f.reviewState));
   fact.endpoint.sensitiveFields=fact.endpoint.sensitiveFields.filter(f=>visibleFields.reviewState.in.includes(f.reviewState));
   const factWithEphemeralFlags = {
-    disputedEvidence:fact.evidences.filter(ev=>disputed.some(f=>affectsEvidence(f,ev))).map(ev=>ev.id),
+    disputedEvidence:timeline.filter(ev=>disputed.some(f=>affectsEvidence(f,ev))).map(ev=>ev.id),
     ...factData,
-    reviewFields:fact.endpoint.sensitiveFields.filter(f=>fact.evidences.some(ev=>matchesField(f,ev))),
+    reviewFields:fact.endpoint.sensitiveFields.filter(f=>timeline.some(ev=>matchesField(f,ev))),
     verifications,
     knowledge,
     review,
-    evidences: factData.evidences.map(({vault,...ev}) => {
-      const unavailable=missingPacketState(ev.maskedRequestJson,vault?.expiresAt,!!ev.maskedResponseSnippet || ev.agent?.mode!=="unified");
-      if (masked || businessIds.has(ev.id)) {
-        const snapshot = snapshotStatus.get(ev.id);
-        const meta=ev.maskedRequestJson;
-        const packetAvailable=!!snapshot && !!meta && typeof meta==="object" && !Array.isArray(meta) && meta.packetSnapshot===true;
-        return {...ev, unavailable:snapshot?undefined:unavailable, packetAvailable, businessAvailable:!packetAvailable && businessIds.has(ev.id) && !!snapshot, ephemeralAvailable:!!snapshot, rawPacket:null,
-          ephemeralExpiresAt:snapshot?.expiresAt ?? null,rawStorageMode:snapshot?.storage ?? "none"};
-      }
-      const revealed = revealedMap.get(ev.id);
-      if (revealed) {
-        return {
-          ...ev,
-          hasEphemeralPlaintext: true,
-          ephemeralAvailable: true,
-          ephemeralExpiresAt: revealed.expiresAt,
-          rawStorageMode: revealed.storage,
-          rawPacket: revealed.raw,
-        };
-      }
-
+    evidences: timeline.map(ev => {
+      const { maskedRequestJson: meta, vault } = ev;
+      const snapshot = snapshotStatus.get(ev.id);
+      const packetAvailable = !!snapshot && meta.packetSnapshot === true;
+      const unavailable = snapshot ? undefined : missingPacketState(meta, vault?.expiresAt,
+        summaries.get(ev.id)?.hasSummary || ev.agent?.mode !== "unified");
       return {
-        ...ev,
-        unavailable,
-        hasEphemeralPlaintext: false,
-        ephemeralAvailable: false,
-        ephemeralExpiresAt: null,
-        rawStorageMode: "none" as const,
-        rawPacket: null,
+        id: ev.id, occurredAt: ev.occurredAt, httpStatus: ev.httpStatus, authType: ev.authType,
+        actorHash: ev.actorHash, sourceIp: ev.sourceIp, agent: ev.agent,
+        matchedDataTypes: ev.matchedDataTypes, matchedPaths: ev.matchedPaths, matchedCount: ev.matchedCount,
+        summary: { riskReview: meta.riskReview, authClue: meta.authClue, behavior: meta.behavior, plaintextHttp: meta.plaintextHttp },
+        unavailable, packetAvailable, businessAvailable: !packetAvailable && meta.businessSnapshot === true && !!snapshot,
+        ephemeralAvailable: !!snapshot, rawPacket: null, ephemeralExpiresAt: snapshot?.expiresAt ?? null,
+        rawStorageMode: snapshot?.storage ?? "none",
       };
     }),
   };
-
-  const hasAnyRawPacket = revealedMap.size > 0;
-  if (hasAnyRawPacket) {
-    await writeAuditLog({
-      actor: auth.username,
-      action: "evidence.view_raw_batch",
-      targetType: "risk_fact",
-      targetId: id,
-      detailJson: {
-        factId: id,
-        revealedCount: revealedMap.size,
-        evidenceIds: Array.from(revealedMap.keys()),
-      },
-    });
-  }
-
-  return NextResponse.json(
-    {
-      fact: factWithEphemeralFlags,
-      sensitiveFields: fact.endpoint.sensitiveFields,
-    },
-    masked || hasAnyRawPacket || businessIds.size > 0
-      ? {
-          headers: {
-            "Cache-Control": "no-store",
-          },
-        }
-      : undefined
-  );
+  return NextResponse.json({ fact: factWithEphemeralFlags, sensitiveFields: fact.endpoint.sensitiveFields },
+    { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function PATCH(

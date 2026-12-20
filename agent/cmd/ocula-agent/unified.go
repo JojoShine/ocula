@@ -5,6 +5,7 @@ import (
 	"log"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +19,10 @@ import (
 // The heartbeat owns configuration changes. Capture can fail or stop independently
 // without interrupting log receipts, discovery or host monitoring.
 type moduleManager struct {
+	discover  func() ([]uint16, error)
+	portMu    sync.Mutex
+	inventory *protocol.PortInventory
+	stream    *capture.HTTPStreamReassembler
 	flows     capture.FlowMeter
 	ctx       context.Context
 	cfg       AgentConfig
@@ -35,7 +40,7 @@ type moduleManager struct {
 }
 
 func newModuleManager(ctx context.Context, cfg AgentConfig, logger *log.Logger) *moduleManager {
-	m := &moduleManager{ctx: ctx, cfg: cfg, logger: logger, run: capture.RunSniff}
+	m := &moduleManager{ctx: ctx, cfg: cfg, logger: logger, discover: capture.DiscoverLocalHTTPPorts, run: capture.RunSniff}
 	m.state.Store("off")
 	return m
 }
@@ -52,7 +57,11 @@ func (m *moduleManager) Enqueue(event protocol.IngestEvent) bool {
 func (m *moduleManager) status() protocol.ModuleStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return protocol.ModuleStatus{Applied: m.applied, NetworkState: m.state.Load().(string), Captured: m.captured.Load(), Interface: m.cfg.Iface, Ports: m.cfg.Ports}
+	inventory := m.inventory
+	if !strings.HasPrefix(m.cfg.Server, "https://") {
+		inventory = nil
+	}
+	return protocol.ModuleStatus{Applied: m.applied, PortInventory: inventory, NetworkState: m.state.Load().(string), Captured: m.captured.Load(), Interface: m.cfg.Iface, Ports: m.cfg.Ports}
 }
 
 func (m *moduleManager) sample() *hostmetrics.Snapshot {
@@ -98,6 +107,10 @@ func (m *moduleManager) apply(p protocol.CollectionPolicy) {
 			m.host = hostmetrics.New(c)
 		}
 	}
+	if p.Network {
+		m.refreshPorts(p)
+	}
+	p.PortRules = nil
 	m.applied = p
 	if !p.Network {
 		if m.cancel != nil {
@@ -105,6 +118,8 @@ func (m *moduleManager) apply(p protocol.CollectionPolicy) {
 			<-m.done
 			m.cancel = nil
 		}
+		m.inventory = nil
+		m.stream = nil
 		m.state.Store("off")
 		return
 	}
@@ -121,7 +136,7 @@ func (m *moduleManager) apply(p protocol.CollectionPolicy) {
 		if u, err := url.Parse(m.cfg.Server); err == nil {
 			base = strings.TrimRight(u.Path, "/")
 		}
-		opts := capture.SniffConfig{Flows: &m.flows, Reporting: m.reporting.Load, RiskBusinessFields: m.cfg.RiskBusinessFields && strings.HasPrefix(m.cfg.Server, "https://"), Iface: m.cfg.Iface, Ports: m.cfg.Ports, OculaBasePath: base, MaxInspectBytes: m.cfg.MaxInspectBytes, Salt: m.cfg.Salt, Logger: m.logger, OnReady: func() { m.state.Store("running") }}
+		opts := capture.SniffConfig{BindPorts: m.bindPorts, Flows: &m.flows, Reporting: m.reporting.Load, RiskBusinessFields: m.cfg.RiskBusinessFields && strings.HasPrefix(m.cfg.Server, "https://"), Iface: m.cfg.Iface, Ports: m.cfg.Ports, OculaBasePath: base, MaxInspectBytes: m.cfg.MaxInspectBytes, Salt: m.cfg.Salt, Logger: m.logger, OnReady: func() { m.state.Store("running") }}
 		if opts.RiskBusinessFields && m.cfg.Token != "" && !m.cfg.DryRun && m.cfg.PassiveHTTPHost != "" {
 			opts.RiskHTTPPackets = m.cfg.RiskHTTPPackets
 			opts.RawEvidenceHost = m.cfg.PassiveHTTPHost
@@ -141,4 +156,56 @@ func (m *moduleManager) apply(p protocol.CollectionPolicy) {
 			}
 		}
 	}()
+}
+
+// The initial socket open and a heartbeat can race. Bind the current list
+// before the first packet, then change the filter without restarting capture.
+func (m *moduleManager) bindPorts(stream *capture.HTTPStreamReassembler) {
+	m.portMu.Lock()
+	defer m.portMu.Unlock()
+	m.stream = stream
+	stream.SetPorts(m.inventory.Active)
+}
+
+func (m *moduleManager) refreshPorts(p protocol.CollectionPolicy) {
+	auto, base, err := capture.ParsePortsFlag(m.cfg.Ports)
+	if err != nil {
+		return // RunSniff reports invalid local configuration.
+	}
+	candidates := []uint16{}
+	if auto || p.Discovery {
+		found, err := m.discover()
+		if err == nil {
+			candidates = append(candidates, found...)
+		} else if m.inventory != nil {
+			candidates = m.inventory.Candidates
+		}
+	}
+	if auto {
+		base = candidates
+	}
+	selected := make(map[uint16]bool, len(base))
+	for _, port := range base {
+		selected[port] = true
+	}
+	if p.PortRules != nil && strings.HasPrefix(m.cfg.Server, "https://") {
+		for port, enabled := range *p.PortRules {
+			if !enabled || selected[port] || slices.Contains(candidates, port) {
+				selected[port] = enabled
+			}
+		}
+	}
+	active := make([]uint16, 0, len(selected))
+	for port, on := range selected {
+		if on {
+			active = append(active, port)
+		}
+	}
+	slices.Sort(active)
+	m.portMu.Lock()
+	defer m.portMu.Unlock()
+	if m.stream != nil && !slices.Equal(active, m.inventory.Active) {
+		m.stream.SetPorts(active)
+	}
+	m.inventory = &protocol.PortInventory{Auto: auto, Candidates: candidates, Active: active}
 }

@@ -141,7 +141,7 @@ export function isFactEligible(fact: {
 }
 
 export const AUTH_ISSUANCE_PATH_RE =
-  /(?:^|\/)(?:auth|login|signin|sign-in|token|oauth|session)(?:\/|$)/i;
+  /(?:^|\/)(?:auth|login|signin|sign-in|token|oauth2?|oidc|session)(?:\/|$)/i;
 
 export function isBenignAuthJwtOnlyResponse(
   pathTemplate: string,

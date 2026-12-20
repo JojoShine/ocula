@@ -25,7 +25,12 @@ CPUQuota 按单核计。当前传感器上限为单核的 40%，内存 1850 MiB�
 
 ## 配置与迁移
 
+- 没有系统 Python 3 的旧节点可在 `/opt/ocula-engine-runtime/bin/python3` 放置独立解释器和配套标准库。`/opt/ocula-engine-runtime` 应归 root 所有，权限为 0700。控制台通过 SSH 调用该解释器，无需替换系统 Python。旧版 iproute2 通过单行输出识别网卡地址。
+- 在「系统设置 → 检测引擎」展开「实时采集范围」可查看上次检查的配置。连接并检查环境，勾选「Suricata · 实时」，进入「编辑采集端口」。支持添加、复制、移除，最多 32 条。保存会替换整份范围，短暂重启运行中的实时服务并校验，失败自动回滚。已停用的实时服务保持停用。离线 PCAP 检测单独启停。
+- 通过运维安装脚本配置时，传入 `sensor.config.Routes`。每项明确填写 `Iface`、`Address`、`Port`、`Host` 和 `Paths`。使用网卡实际看到的后端地址、端口和反代改写后的 HTTP 路径。仅当整个后端端口专用于该业务且已获整端口授权时，才允许在该项显式设 `"Dedicated": true, "Paths": ["/"]`。加密回源流量不能按 HTTP 路径归属，需结合入口访问日志。
+- 多业务部署使用本目录的新版转发器和安装脚本。升级前核对安装包是否支持 `Routes`，旧版单端口转发器无法读取此配置。配置保存在节点的 `/opt/ocula-ids/relay/config.json`，与采集过滤器配套生成。变更端口或网卡时需要同时更新采集过滤器和转发范围。新增业务后请手动补充采集范围。旧单端口部署要先升级到支持多端口的转发器，打包清单中仅对支持 Routes 的版本设置 multiPort 和 relayBase 为 true。
+
 - 配置模板基于 Suricata 8。使用同版本基础配置运行 `python3 config.py <本机IPv4> <端口> eth0`，将结果写入隔离目录内的 /etc/suricata/suricata.yaml。网卡名须与服务单元一致。规则文件放在隔离目录内的 /etc/suricata/et.rules。上线前执行同参数的 Suricata 配置测试。
 - 隔离根目录为 /opt/ocula-ids/root，包含程序及其运行库、配置和所需设备文件。传感器使用禁止登录的 ocula-ids 用户，仅保留 CAP_NET_RAW。root/run 由 ocula-send 拥有，属组 ocula-ids，权限 2750，使本机套接字只向传感器组开放写权限。
-- 在本目录用 Go 1.22 或更高版本执行 `GO111MODULE=off go test` 和 `CGO_ENABLED=0 go build -trimpath -o send relay.go`。转发器以禁止登录的 ocula-send 用户运行。/opt/ocula-ids/relay 下的 send 由管理员管理，config.json 包含 Server、Address、Port、Host 和 Paths。Server 为控制台 HTTPS IPv4，Address 为本机业务 IPv4。Host 和 Paths 对应授权域名和路径前缀，变更时需同步更新。
+- 在本目录用 Go 1.22 或更高版本执行 `GO111MODULE=off go test` 和 `CGO_ENABLED=0 go build -trimpath -o send relay.go`。转发器以禁止登录的 ocula-send 用户运行。/opt/ocula-ids/relay 下的 send 由管理员管理，config.json 包含 Server、Base 和 Routes。Server 为控制台 HTTPS 主机，Base 为部署子路径，Routes 中的 Address 为本机业务 IPv4。Host 和 Paths 对应授权域名和路径前缀，变更时需同步更新。
 - web.crt 只信任指定控制台的证书。feed 放置 Suricata 专用推送凭据，仅转发用户可读。证书或密钥更新后，在该目录以转发用户执行 `./send --check` 校验 HTTPS 和空批次鉴权，通过后重启转发器。不要将生产配置或推送凭据提交到仓库。

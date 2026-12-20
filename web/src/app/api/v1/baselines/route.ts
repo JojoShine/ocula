@@ -9,7 +9,7 @@ import prisma from "@/lib/prisma";
 const id=z.string().regex(/^[a-f0-9]{64}$/);
 const page=z.coerce.number().int().min(1).max(100000).default(1);
 const filters=z.object({id:id.optional(),page,kind:z.enum(["api","business","actor","ip","process","host","network"]).optional(),
-  state:z.enum(["waiting","learning","stable","initial","pending","frozen","blocked","watch","confirmed","recovered"]).optional(),
+  state:z.enum(["waiting","learning","mature","stable","initial","basic","observe","pending","frozen","blocked","watch","confirmed","recovered"]).optional(),
   agent:z.string().max(128).optional(),q:z.string().trim().max(100).default(""),pending:z.literal("1").optional()});
 const send=(data:unknown)=>Response.json(data,{headers:{"Cache-Control":"private, no-store"}});
 export async function GET(req:Request){
@@ -34,6 +34,8 @@ export async function GET(req:Request){
   const base=Prisma.sql`WITH entries AS (
     SELECT o.*,s.decision,s.reasons,s.blockers,s.priority,s.period,s.reference->>'state' stage,
       (s.reference->>'days')::int days,(s.reference->>'windows')::int windows,
+      (s.reference->>'elapsed')::float8 elapsed,(s.reference->>'eligible')::int eligible,
+      (s.reference->>'observationOnly')::boolean "observationOnly",s.reference->>'basis' basis,s.reference->>'confidence' confidence,
       p.pending,p.peak,coalesce(n.name,d.name,'历史节点') AS node,
       CASE WHEN o.control ? 'frozen' THEN 'frozen'
         WHEN (o.control->>'since')::bigint>extract(epoch from o.latest)*1000 THEN 'waiting'
@@ -50,11 +52,11 @@ export async function GET(req:Request){
       WHEN state='frozen' THEN 'frozen' WHEN decision IN ('blocked','watch','confirmed') THEN decision
       WHEN decision IN ('ready','normal') AND EXISTS(SELECT FROM "BaselineSample" old WHERE old."objectId"=entries.id
         AND old.at<entries.latest AND old.priority>0 AND old.decision IN ('confirmed','normal','excluded')) THEN 'recovered' ELSE state END AS status FROM entries)`;
-  const condition=q.state?Prisma.sql`WHERE ${["stable","initial","learning","waiting","frozen"].includes(q.state)?Prisma.sql`state`:Prisma.sql`status`}=${q.state}`:Prisma.empty;
+  const condition=q.state?Prisma.sql`WHERE ${["mature","stable","initial","basic","observe","learning","waiting","frozen"].includes(q.state)?Prisma.sql`state`:Prisma.sql`status`}=${q.state}`:Prisma.empty;
   const [counts,rows,agents]=await Promise.all([
     prisma.$queryRaw`${base} SELECT (SELECT count(*)::int FROM "BaselineRecheck" WHERE (${q.agent??""}='' OR "agentId"=${q.agent??""})) rechecking,
-      count(*)::int objects,count(*) FILTER(WHERE state IN ('stable','initial'))::int covered,
-      count(*) FILTER(WHERE state='stable')::int stable,count(*) FILTER(WHERE state='learning')::int learning,
+      count(*)::int objects,count(*) FILTER(WHERE state IN ('mature','stable','initial','basic'))::int covered,
+      count(*) FILTER(WHERE state IN ('stable','mature'))::int stable,count(*) FILTER(WHERE state IN ('learning','observe'))::int learning,
       count(*) FILTER(WHERE status='pending')::int pending,count(*) FILTER(WHERE status='blocked')::int blocked,
       count(*) FILTER(${q.state?condition:Prisma.sql`WHERE true`})::int total,max(latest) latest FROM summary`,
     prisma.$queryRaw`${base} SELECT * FROM summary ${condition} ORDER BY peak DESC,latest DESC,id LIMIT ${take} OFFSET ${skip}`,

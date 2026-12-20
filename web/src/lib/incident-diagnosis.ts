@@ -1,3 +1,4 @@
+import { networkMonitorKinds } from "@/lib/availability";
 import { Prisma, type Incident, type IncidentSignal } from "@prisma/client";
 import { z } from "zod";
 import { assignEndpoint, businessRule } from "./business";
@@ -55,7 +56,7 @@ async function networkEvidence(businessId:string,at:number,monitorIds:string[]) 
     prisma.sshDevice.findMany({where:bound,select}),
     prisma.hostSample.findMany({where:{at:range,OR:[{agent:bound},{ssh:bound}]},
       select:{agentId:true,sshId:true,at:true,rxBps:true,txBps:true,retransPerSec:true,cpu:true,memory:true}}),
-    prisma.serviceMonitor.findMany({where:{OR:[bound,{id:{in:monitorIds}}],kind:{in:["icmp","tcp","snmp2","snmp3"]}},
+    prisma.serviceMonitor.findMany({where:{OR:[bound,{id:{in:monitorIds}}],kind:{in:networkMonitorKinds}},
       select:{id:true,name:true,kind:true,ifIndex:true,checks:{where:{at:range},select:{at:true,ok:true,metrics:true}}}}),
   ]);
   const sources=[...agents.map(a=>({...a,type:"探针"})),...devices.map(d=>({...d,type:"SSH"}))];

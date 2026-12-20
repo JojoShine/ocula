@@ -2,6 +2,10 @@ import { internalHost } from "./internal-networks";
 import { visitSource } from "./attack-trace";
 import type { IngestEvent } from "./protocol";
 
+// The whole final segment must be a probe route, not a business path containing "health".
+export const prefixedHealth=/^\/(?:[^/?#]+\/)+(?:healthz?|readyz|livez)\/?$/i;
+export const pathReason="业务前缀后的健康检查路径";
+
 // Labels describe observed signals only. They never exempt traffic from security rules.
 export function visitQuality(event:IngestEvent,agentId:string,logOnly:boolean) {
   const {sourceIp,sourceBasis,peerIp}=visitSource(event,agentId);
@@ -33,7 +37,10 @@ export function visitQuality(event:IngestEvent,agentId:string,logOnly:boolean) {
   if(["mini","wechat","app","browser"].includes(clientType)||browser)return result("user",clientType!==client?"客户端与应用路径组合推断":"浏览器或移动端标记",clientType!==client?"low":"medium");
   if(service && trustedLocal && sourceBasis==="proxy")return result("internal","可信代理还原内网来源，使用服务客户端");
   if(client==="script" || service)return result("automation","脚本或服务客户端，归属待核实","low");
+  if(/^(GET|HEAD)$/i.test(event.method)&&event.authType==="none"&&!uaSeen&&prefixedHealth.test(path)
+    &&event.statusCode>=200&&event.statusCode<400&&!event.findings.length&&!event.securitySignals?.length&&!event.traversalAudit?.length)
+    return result("health",pathReason);
   if(/\/(?:mini-?program|wxapp|wx-mini)\//i.test(path))return {...result("user","小程序业务路径推测，无法确认真实终端","low"),clientType:"mini"};
   if(/\/(?:app|mobile)\//i.test(path))return {...result("user","移动应用路径推测，无法确认真实终端","low"),clientType:"app"};
-  return result("unknown",uaSeen?"客户端未匹配，缺少明确用途特征":"客户端与调用关系不足","low");
+  return result("unknown",uaSeen?"客户端类型未知，缺少明确的调用用途":"未采集到客户端标识，缺少可匹配的调用特征","low");
 }

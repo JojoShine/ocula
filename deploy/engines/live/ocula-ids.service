@@ -8,6 +8,7 @@ Type=simple
 User=ocula-ids
 Group=ocula-ids
 RootDirectory=/opt/ocula-ids/root
+BindReadOnlyPaths=/opt/ocula-ids/root/run:/run
 ExecStart=/usr/bin/suricata --af-packet=eth0 --runmode single -c /etc/suricata/suricata.yaml -S /etc/suricata/et.rules --init-errors-fatal
 Restart=on-failure
 RestartSec=60
@@ -16,7 +17,7 @@ StartLimitBurst=2
 NoNewPrivileges=yes
 SecureBits=keep-caps
 CapabilityBoundingSet=CAP_NET_RAW
-Capabilities=cap_net_raw+eip
+AmbientCapabilities=CAP_NET_RAW
 CPUAccounting=yes
 MemoryAccounting=yes
 MemoryLimit=1850M

@@ -169,3 +169,32 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("compares API, sensitive reads an
   await prisma.baselineObject.updateMany({where,data:{control:{mode:"activity",from:now-1000,until:now+day,name:"临时活动"}}});
   expect(await get()).toEqual([undefined,undefined,undefined]);
 },30000);
+
+it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("compares completed windows on day one and keeps unclassified traffic separate",async()=>{
+  const db=new URL(process.env.DATABASE_URL!);
+  expect([db.hostname,db.pathname]).toEqual(["127.0.0.1","/unified"]);
+  const uid=randomUUID(),start=Math.floor(Date.now()/step)*step-7*step;
+  const agentId=(await prisma.agentNode.create({data:{name:uid,mode:"unified",tokenHash:uid,tokenPrefix:"test"}})).id;
+  const asset=await prisma.asset.create({data:{host:uid+".test"}});
+  const ep=await prisma.apiEndpoint.create({data:{assetId:asset.id,method:"GET",normalizedPath:"/daily"}});
+  const visit={agentId,endpointId:ep.id,sourceBasis:"peer",ip:"192.0.2.1",identitySeen:false,httpStatus:200,
+    classConfidence:"medium",classReason:"browser",uaSeen:true,bytes:20,learnable:true,sensitive:0,hashes:[],
+    incomplete:false,anonymous:false,resumed:false,alerts:[],fingerprint:uid};
+  for(let i=0;i<=6;i++){
+    const at=start+i*step;
+    await prisma.apiVisit.createMany({data:["user","unknown"].flatMap(trafficClass=>
+      Array.from({length:trafficClass==="user"?1:2},()=>({...visit,trafficClass,id:randomUUID(),occurredAt:new Date(at+100)})))});
+    await prisma.$transaction(tx=>analyzeBaselineWindow(tx,at));
+  }
+  const cookie=SESSION_COOKIE_NAME+"="+createSessionToken(getAdminCredentials().username);
+  const res=await GET(new Request("http://localhost/api/v1/baselines?kind=api&state=observe&agent="+agentId,{headers:{cookie}}));
+  expect(res.status).toBe(200);
+  const list=await res.json();
+  expect(list.counts[0]).toMatchObject({covered:0,total:2,blocked:1});
+  expect(list.rows).toContainEqual(expect.objectContaining({eligible:6,elapsed:6*step,confidence:"low",basis:"recent"}));
+  for(const cohort of ["user","unknown"]){
+    const sample=await prisma.baselineSample.findFirstOrThrow({where:{at:new Date(start+6*step),object:{agentId,kind:"api",cohort}}});
+    expect(sample).toMatchObject({decision:cohort==="user"?"ready":"blocked",reference:{
+      observationOnly:cohort==="unknown",windows:6,metrics:{requests:{median:cohort==="user"?1:2}}}});
+  }
+},30000);

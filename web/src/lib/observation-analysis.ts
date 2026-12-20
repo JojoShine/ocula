@@ -1,3 +1,4 @@
+import { classifyHealthChecks } from "./health-checks";
 import { learningGate } from "./baseline-admission";
 import { activeMarks,peerInfo } from "./traffic-marks";
 import { outboundBases,volumeDeviation } from "./traffic-insights";
@@ -175,6 +176,7 @@ export async function analyzeObservations(now=Date.now()){
   await prisma.$transaction(async db=>{
     const [lock]=await db.$queryRaw<{ok:boolean}[]>`SELECT pg_try_advisory_xact_lock(48151726) AS ok`;
     if(!lock.ok)return;
+    await classifyHealthChecks(db,new Date(now-30*minute),new Date(now));
     await classifyPatterns(db,now);
     const actors=await profiles(db,now);
     for(const a of actors){

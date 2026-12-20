@@ -2,7 +2,7 @@ import {isIP} from "node:net";
 import {randomBytes} from "node:crypto";
 import prisma from "@/lib/prisma";
 import {requireAdminSession,jsonError,parseJsonBody} from "@/lib/api-auth";
-import {engineRequest,engineRow,type Engine,type EngineRequest,type EngineEvent,type EngineInventory} from "@/lib/engines";
+import {engineRequest,engineRow,routeError,sensorError,type Engine,type EngineRequest,type EngineEvent,type EngineInventory} from "@/lib/engines";
 import {catalog,catalogView,certificate,identity,InstallError,origin,ticket,validTicket} from "@/lib/engine-packages";
 import {executeEngine} from "@/lib/engine-ssh";
 import {digest} from "@/lib/external-alerts";
@@ -99,7 +99,12 @@ export async function POST(req:Request){
   const body=await parseJsonBody(req);
   if(!body.ok)return body.response;
   const parsed=engineRequest.safeParse(body.data);
-  if(!parsed.success)return jsonError("请检查 SSH 凭据、引擎选择与配置");
+  if(!parsed.success){
+    const routeIssue=parsed.error.issues.find(i=>i.path[0]==="routes");
+    if(routeIssue)return jsonError(routeError(routeIssue));
+    const issue=parsed.error.issues.find(i=>i.path[0]==="sensor");
+    return jsonError(issue?sensorError(issue):"请检查 SSH 凭据、引擎选择与配置");
+  }
   const s=parsed.data;
   if(s.action!=="inspect"&&!validTicket(identity(s),s.proof))return jsonError("检查已过期，请重新连接",409);
   if(busy.has(s.fingerprint))return jsonError("该主机已有操作进行中",409);

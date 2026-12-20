@@ -119,7 +119,7 @@ export function RuleSourcesPanel({onBack}:{onBack:()=>void}) {
       <Input type="file" className="hidden" accept=".json,application/json" ref={update} onChange={e=>{
         const f=e.target.files?.[0];e.target.value="";if(f && target) void run("sync",target,f);
       }}/>
-      <DataTable label="外部规则源列表" header={<><th>来源</th><th>版本与规则</th><th>状态</th><th>最近检查</th><th className="text-right">操作</th></>}>
+      <DataTable pagination={{page,pageSize:size,total:result?.pagination.total??0}} label="外部规则源列表" header={<><th>来源</th><th>版本与规则</th><th>状态</th><th>最近检查</th><th className="text-right">操作</th></>}>
         {!result?.sources.length && <tr><td colSpan={5}><p className={muted+" py-8 text-center"}>{result ? "暂无规则源，可先下载示例或填入示例订阅地址" : error ? "暂时无法读取规则源" : "正在加载…"}</p></td></tr>}
         {result?.sources.map(s=><tr key={s.id}>
           <td className="max-w-xs break-all"><strong>{s.name}</strong><p className={muted}>{s.url || "离线导入"}</p></td>

@@ -92,6 +92,8 @@ export const EphemeralRawSchema = z.object({
 export type EphemeralRaw = z.infer<typeof EphemeralRawSchema>;
 
 export const IngestEventSchema = z.object({
+  capturePort:z.number().int().min(1).max(65535).optional(),
+  packetRouteId:z.string().min(1).max(100).optional(),
   hasBusiness: z.boolean().optional(),
   hasPacket: z.boolean().optional(),
   sampleReady: z.boolean().optional(),

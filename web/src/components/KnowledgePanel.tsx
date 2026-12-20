@@ -6,7 +6,7 @@ import {apiFetch,FACT_STATUS_LABEL,SEVERITY_LABEL,SEVERITY_BADGE_CLASS,formatDat
 import {entryTopic,ruleTopic,topics,topicKeys,type Topic} from "@/lib/passive-topics";
 import {Input} from "./ui/Input";
 import {Select} from "./ui/Select";
-import {Pagination} from "./ui/Pagination";
+import { Pagination, PageViewport } from "./ui/Pagination";
 import {ConfirmButton} from "./ui/ConfirmDialog";
 
 const endpoint="/api/v1/knowledge";
@@ -138,10 +138,10 @@ export function KnowledgePanel({onFact,pick,disabled,initialTopic,initialSource,
         {topic?"同类参考只按主题筛选，需核对产品、版本和证据。":"直接关联为零时，仍可按主题查阅同类参考。"}
         {topic&&<button className="underline" onClick={()=>{setTopic("");turn(1);}}>查看全部主题</button>}
       </div>
-      {error?<p role="alert">{error} <button className={action} onClick={()=>reload(v=>v+1)}>重试</button></p>:loading?<p role="status" className={muted}>正在读取知识库…</p>:
-      !edition?<p className={muted}>{pick?"暂无知识条目，请先在「采集与规则 → 被动检测 → 知识目录」导入目录。":"暂无知识条目，可在上方导入 JSON 目录。"}</p>:!data?.rows.length?
+      {error?<p role="alert">{error} <button className={action} onClick={()=>reload(v=>v+1)}>重试</button></p>:loading&&!data?<p role="status" className={muted}>正在读取知识库…</p>:
+      !edition?<p className={muted}>{pick?"暂无知识条目，请先在「检测规则 → 被动检测 → 知识目录」导入目录。":"暂无知识条目，可在上方导入 JSON 目录。"}</p>:!data?.rows.length?
         <p className={muted}>{linked?"暂无关联。仅按已有风险的 CVE、资产 CVE 标签、明确的服务名、被动条件或人工选择关联。":"没有符合条件的条目"}</p>:
-        <div className="divide-y divide-slate-200 dark:divide-slate-800">
+        <PageViewport {...data.pagination} compact={!!pick} loading={loading} className="divide-y divide-slate-200 dark:divide-slate-800">
           {data.rows.map(item=><details key={edition.id+":"+item.id} className="py-3">
             <summary className="cursor-pointer list-none">
               <span className="flex items-start gap-3">
@@ -162,8 +162,8 @@ export function KnowledgePanel({onFact,pick,disabled,initialTopic,initialSource,
               {pick&&<button className={primary} disabled={disabled} onClick={()=>pick(edition.id,item)}>关联到当前风险</button>}
             </div>
           </details>)}
-        </div>}
-      {data&&!loading&&!error&&<Pagination page={data.pagination.page} pageSize={data.pagination.pageSize} total={data.pagination.total} onPageChange={turn} compact={!!pick}/>}
+        </PageViewport>}
+      {data&&!error&&<Pagination page={data.pagination.page} pageSize={data.pagination.pageSize} total={data.pagination.total} onPageChange={turn} compact={!!pick}/>}
     </div>
   </div>;
 }
@@ -237,7 +237,7 @@ export function PassivePanel({onFact,onAttacks,onReference}:Pick<Props,"onFact">
         {data.source?<>目录 {data.version} · 共 {data.catalog} 条，按主题归类 {data.classified} 条，含明确被动条件 {data.checks} 条。仅主题相同不计为关联。</>:"未导入知识目录，内置检测仍在运行。"}
       </div>}
     </section>
-    {error?<p role="alert" className={panel}>{error}</p>:loading||!data?<p role="status" className={panel}>正在汇总流量证据…</p>:<>
+    {error?<p role="alert" className={panel}>{error}</p>:!data?<p role="status" className={panel}>正在汇总流量证据…</p>:<>
       <div className="grid min-w-0 gap-3 lg:grid-cols-2">
         <div className={panel}>
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -264,7 +264,7 @@ export function PassivePanel({onFact,onAttacks,onReference}:Pick<Props,"onFact">
         </div>
         <p className={muted}>按风险事实汇总保留的证据，同一时刻只计一次。已修复、已接受与误报不再列出。</p>
         {!data.rows.length&&<p className={muted}>当前范围暂无可复核的流量证据。请核对采集状态或切换筛选条件。</p>}
-        <div className="divide-y divide-slate-200 dark:divide-slate-800">
+        <PageViewport {...data.pagination} loading={loading} className="divide-y divide-slate-200 dark:divide-slate-800">
           {data.rows.map(row=><div key={row.id} className="flex flex-wrap items-center gap-3 py-4">
             <div className="min-w-0 flex-1 basis-64 space-y-1">
               <div className="flex flex-wrap gap-2 font-medium">
@@ -280,7 +280,7 @@ export function PassivePanel({onFact,onAttacks,onReference}:Pick<Props,"onFact">
             {row.references>0&&<button className={action} onClick={()=>onReference(data.source??"",row.topic??"")}>同类参考 {row.references}</button>}
             {onFact&&<button className={primary} onClick={()=>onFact(row.id)}>查看证据与处置</button>}
           </div>)}
-        </div>
+        </PageViewport>
         <Pagination page={data.pagination.page} pageSize={data.pagination.pageSize} total={data.pagination.total} onPageChange={turn}/>
       </section>
     </>}

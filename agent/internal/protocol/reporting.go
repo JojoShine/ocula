@@ -8,12 +8,21 @@ type ReportingScope struct {
 	Port uint16 `json:"port,omitempty"`
 }
 
+type ProxyScope struct {
+	ID            string `json:"id"`
+	Host          string `json:"host"`
+	Port          uint16 `json:"port"`
+	BackendPrefix string `json:"backendPrefix"`
+	PublicPrefix  string `json:"publicPrefix"`
+}
+
 type ReportingPolicy struct {
-	Revision string           `json:"revision"`
-	Passive  bool             `json:"passive"`
-	Packets  bool             `json:"packets"`
-	Scopes   []ReportingScope `json:"scopes"`
-	Until    time.Time        `json:"-"`
+	ProxyScopes []ProxyScope     `json:"proxyScopes,omitempty"`
+	Revision    string           `json:"revision"`
+	Passive     bool             `json:"passive"`
+	Packets     bool             `json:"packets"`
+	Scopes      []ReportingScope `json:"scopes"`
+	Until       time.Time        `json:"-"`
 }
 
 type ReportingStats struct {

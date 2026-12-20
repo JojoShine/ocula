@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { AppShell, type AppShellProps } from "./AppShell";
+import { AppShell, availableItems, type AppShellProps } from "./AppShell";
 
 function shell(props: Partial<AppShellProps> = {}) {
   return renderToStaticMarkup(createElement(AppShell, {
@@ -24,27 +24,27 @@ describe("console navigation", () => {
     }
   });
 
-  it("keeps five work areas and settings flat, with notifications in the header", () => {
+  it("keeps five primary menus, with notifications in the header", () => {
     const props = {activeTab:"agents", badges:{inbox:4, facts:120}} as const;
     const nav = navigation(props);
-    expect(nav.match(/<button\b/g)).toHaveLength(6);
-    expect(nav.match(/aria-expanded="false"/g)).toHaveLength(5);
+    expect(nav.match(/<button\b/g)).toHaveLength(5);
+    expect(nav.match(/aria-expanded="false"/g)).toHaveLength(4);
     expect(nav).not.toMatch(/我的通知|风险事实|Agent 管理/);
     expect(nav.match(/aria-current="page"/g)).toHaveLength(1);
-    for (const name of ["工作台","事件中心","业务系统","资产中心","安全分析","设置"]) expect(nav).toContain(name);
+    for (const name of ["工作台","事件中心","资产中心","安全分析","系统设置"]) expect(nav).toContain(name);
     const html=shell(props);
     expect(html).toContain("我的通知 4");
-    expect(html).not.toContain("采集与规则");
-    expect(shell({activeTab:"collectors"})).toContain("采集与规则");
-    expect(html).not.toContain("攻击记录");
+    expect(html).not.toContain("检测规则");
+    expect(shell({activeTab:"collectors"})).toContain("检测规则");
+    expect(html).not.toContain("攻击分析");
   });
 
   it("shows only the active page title without a second navigation row",()=>{
     const security=shell({activeTab:"attack-events"});
     expect(security.match(/<nav\b/g)).toHaveLength(1);
-    expect(security).not.toContain("风险发现");
-    expect(security).toContain("攻击记录");
-    expect(security).not.toContain("采集与规则");
+    expect(security).not.toContain("风险研判");
+    expect(security).toContain("攻击分析");
+    expect(security).not.toContain("检测规则");
     expect(security).not.toContain("告警明细");
     expect(shell({activeTab:"incidents"})).toContain("业务事件");
     expect(shell({activeTab:"alerts"})).toContain("告警明细");
@@ -58,15 +58,48 @@ describe("console navigation", () => {
     expect(nav).toContain("我的通知");
     expect(shell({role:"ops",activeTab:"incidents"})).not.toContain("告警明细");
     expect(nav).toContain(">9<");
-    expect(nav).not.toMatch(/设置|Agent 管理|搜索菜单|风险发现|>88</);
+    expect(nav).not.toMatch(/设置|Agent 管理|搜索菜单|风险研判|>88</);
   });
 });
 
 it("limits the demo menu and marks it read-only without granting extra member access", () => {
-  const demoTabs = ["health", "overview", "network"] as const;
+  const demoTabs = ["health", "facts", "network"] as const;
   const html = shell({demoTabs});
   expect(html).toContain("只读访客");
   expect(html).toContain("退出演示");
   expect(html).not.toMatch(/协作成员|设置|退出登录/);
   expect(navigation({demoTabs,role:"ops"})).not.toContain("业务总览");
+});
+
+it("exposes four investigation destinations, preserving drill-down search and permissions",()=>{
+  const items=availableItems({});
+  const group=(name:string)=>items.filter(i=>i.group===name).map(i=>i.label);
+  expect(group("安全分析")).toEqual(["风险研判","攻击分析","行为分析","外联分析"]);
+  expect(group("资产中心")).toEqual(["业务系统","API 资产","主机设备","服务监控","主动自查"]);
+  expect(group("系统设置")).toEqual(["Agent 管理","检测规则","检测引擎","协作成员"]);
+  for(const id of ["graph","baselines","topology","field-review","network"] as const){
+    expect(items.some(i=>i.id===id)).toBe(false);
+    expect(availableItems({},true).some(i=>i.id===id)).toBe(true);
+    expect(availableItems({role:"ops"},true).some(i=>i.id===id)).toBe(false);
+    expect(navigation({activeTab:id}).match(/aria-current="page"/g)).toHaveLength(1);
+  }
+});
+
+it("presents service availability without an SNMP entry",()=>{
+  const menu=availableItems({},true);
+  expect(menu.find(item=>item.id==="monitors")?.label).toBe("服务监控");
+  expect(JSON.stringify(menu)).not.toContain("SNMP");
+});
+
+it("keeps the asset parent highlighted on all three nested views",()=>{
+  for(const [id,title] of [["topology","业务系统"],["field-review","API 资产"],["network","主机设备"]] as const){
+    expect(navigation({activeTab:id})).toMatch(/<button[^>]*aria-current="page"[^>]*>资产中心/);
+    expect(shell({activeTab:id})).toContain(">"+title+"</h1>");
+  }
+});
+
+it("keeps one dashboard in navigation and search",()=>{
+  const items=availableItems({},true);
+  expect(items.filter(i=>i.group==="工作台" && i.id!=="inbox").map(i=>i.id)).toEqual(["health"]);
+  expect(JSON.stringify(items)).not.toContain("安全态势");
 });

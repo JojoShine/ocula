@@ -473,6 +473,37 @@ describe("ingest.ts", () => {
   const demo=makeEvent({method:"POST",authType:"none",rawPath:demoPath,normalizedPath:demoPath,
     responseKeys:[access.jsonPath,"$.data.tokenType","$.data.expiresIn"],findings:[access]});
 
+  const wechat=makeEvent({method:"POST",authType:"none",rawPath:"/auth/wechat",normalizedPath:"/auth/wechat",
+    statusCode:201, requestKeys:["$.code"],responseKeys:["$.accessToken","$.expiresIn","$.refreshToken"],
+    findings:[{...access,jsonPath:"$.accessToken"}]});
+
+  it.each(["/auth/wechat","/task-sprite/api/auth/wechat","/api/oauth/github/callback","/oauth2/callback","/oidc/callback"])(
+    "recognizes one code exchange on %s and retains API inventory",async path=>{
+      await ingestEvents([{...wechat,normalizedPath:path,rawPath:path}],{db,windowStore});
+      expect(store.riskFacts).toHaveLength(0);
+      expect(store.sensitiveFields).toContainEqual(expect.objectContaining({jsonPath:"$.accessToken",dataType:"jwt"}));
+    });
+
+  it.each([
+    {...wechat,method:"GET" as const}, {...wechat,statusCode:403}, {...wechat,requestKeys:[]},
+    {...wechat,normalizedPath:"/api/orders",rawPath:"/api/orders"},
+    {...wechat,findings:[{...wechat.findings[0],matchedCount:2}]},
+    {...wechat,responseKeys:[...wechat.responseKeys,"$.users[*].accessToken"]},
+    {...wechat,responseKeys:["$.accessToken","$.expiresIn","$.data.refreshToken"]},
+    {...wechat,findings:[...wechat.findings,{...access,dataType:"private_key" as const,jsonPath:"$.key"}]},
+    {...wechat,responseValuesIncomplete:true},
+  ])("keeps suspicious third-party token response %# actionable",async event=>{
+    await ingestEvents([event],{db,windowStore});
+    const rule=store.riskRules.find(r=>r.code==="SECRET_KEY_RESPONSE_LEAK");
+    expect(store.riskFacts.find(f=>f.ruleId===rule?.id)).toMatchObject({status:"open"});
+  });
+
+  it("retains unrelated PII findings during a code exchange",async()=>{
+    await ingestEvents([{...wechat,findings:[...wechat.findings,phones]}],{db,windowStore});
+    expect(store.factEvidences.length).toBeGreaterThan(0);
+    for(const evidence of store.factEvidences)expect(evidence.matchedDataTypes).toEqual(["cn_phone"]);
+  });
+
   it("keeps a demo session field in inventory without reporting a leak, anonymous disclosure or shadow flow",async()=>{
     await ingestEvents([demo],{db,windowStore});
     expect(store.sensitiveFields).toContainEqual(expect.objectContaining({jsonPath:access.jsonPath,dataType:"jwt"}));

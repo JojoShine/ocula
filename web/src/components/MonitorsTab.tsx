@@ -1,15 +1,16 @@
 "use client";
 
+import { samePageScope } from "@/lib/pagination";
 import { useEffect, useState, type FormEvent } from "react";
-import { ArrowLeft, ChevronRight, Globe, Network, Plus, RefreshCw } from "lucide-react";
+import { Activity, ArrowLeft, Cable, ChevronRight, Globe, Network, Plus, RefreshCw } from "lucide-react";
 import { Input } from "./ui/Input";
 import { Select } from "./ui/Select";
 import { ConfirmButton } from "./ui/ConfirmDialog";
-import { Pagination } from "./ui/Pagination";
+import { Pagination, PageViewport } from "./ui/Pagination";
 import { DataTable } from "./ui/DataTable";
 import { rate } from "./HostMetrics";
 import { apiFetch, formatDateTime } from "@/lib/ui-types";
-import { kinds, monitorBinding, type Monitor, type MonitorInput } from "@/lib/availability";
+import { enabledMonitorKinds, kinds, monitorBinding, type Monitor, type MonitorInput } from "@/lib/availability";
 import { sealBoundCredential } from "@/lib/device-seal";
 
 type Bucket = {bucket:number;total:number;success:number;ms:number|null};
@@ -47,7 +48,7 @@ function AddMonitor({data,done}:{data:Result;done:()=>void}) {
     <div className="grid gap-4 sm:grid-cols-2">
       <label>名称<Input className="mt-1.5 block" required name="name" maxLength={100} placeholder="例如 业务健康检查"/></label>
       <div>检查方式<Select<Kind> className="mt-1.5" ariaLabel="检查方式" value={kind} onChange={change}
-        options={(Object.keys(kinds) as Kind[]).map(value=>({value,label:kinds[value]}))}/></div>
+        options={enabledMonitorKinds.map(value=>({value,label:kinds[value]}))}/></div>
       <div>授权目标<Select className="mt-1.5" ariaLabel="授权目标" value={host} onChange={setHost}
         placeholder="暂无授权目标" options={data.hosts.map(value=>({value,label:value}))}/></div>
       {kind!=="icmp" && <label>端口<Input key={kind} className="mt-1.5 block" type="number" name="port" defaultValue={ports[kind]} min={1} max={65535} required/></label>}
@@ -68,24 +69,55 @@ function AddMonitor({data,done}:{data:Result;done:()=>void}) {
   </form>;
 }
 
-function Summary({row,range}:{row:Monitor;range:string}) {
+export function MonitorSummary({row,range,compact=false}:{row:Monitor;range:string;compact?:boolean}) {
   const last = row.checks[0];
   const fresh = last && Date.now()-Date.parse(last.at)<=120000;
-  const snmp = row.kind.startsWith("snmp");
-  const Icon = snmp?Network:Globe;
+  const Icon = row.kind.startsWith("snmp")?Network:row.kind==="tcp"?Cable:row.kind==="icmp"?Activity:Globe;
   const status = row.paused?"已暂停":!last?"待采样":!fresh?"采样过期":last.ok?"正常":"异常";
   const m = last?.metrics;
+  const target = kinds[row.kind]+" · "+row.host+(row.port?":"+row.port:"")+row.path+(row.ifIndex?" · ifIndex "+row.ifIndex:"");
+  const days = m?.expires ? Math.ceil((Date.parse(m.expires)-Date.now())/86400000) : undefined;
+  const rates = compact && row.ifIndex>0 && status==="正常" && (m?.rxBps!==undefined||m?.txBps!==undefined);
+  const metrics = [
+    [range+"可用率",row.total?(100*row.success/row.total).toFixed(2)+"%":"—"],
+    ...(rates ? [["入站",rate(m.rxBps,true)],["出站",rate(m.txBps,true)]]
+      : [["平均耗时",row.avgMs===null?"—":row.avgMs+" ms"],["成功 / 总计",row.success+" / "+row.total]]),
+  ];
+  const summary = <>
+    <span className="block space-y-1">
+      <span className="flex items-center justify-between gap-2">
+        <span className="flex min-w-0 items-center gap-2"><Icon size={18} className="shrink-0 text-cyan-600"/>
+          <strong className={compact?"truncate text-base":"break-all text-base"} title={row.name}>{row.name}</strong>
+        </span>
+        <span className={"shrink-0 rounded-full px-2.5 py-1 text-xs "+(status==="正常"?"bg-emerald-500/10 text-emerald-700 dark:text-emerald-300":status==="异常"?"bg-rose-500/10 text-rose-600 dark:text-rose-300":"bg-slate-500/10")}>{status}</span>
+      </span>
+      <span className={muted+" flex items-center justify-between gap-2"}>
+        <span className={compact?"truncate":"break-all"} title={target}>{target}</span>
+        {compact && days!==undefined && Number.isFinite(days) && <span className="shrink-0" title={"TLS 证书到期 "+formatDateTime(m.expires)}>
+          {days<=0?"证书已过期":"证书剩余 "+days+" 天"}</span>}
+      </span>
+    </span>
+    <span className={compact?"grid grid-cols-[minmax(max-content,1fr)_minmax(0,1fr)_auto] items-start gap-1 min-[360px]:gap-2":"grid grid-cols-3 gap-2"}>
+      {metrics.map(([key,val])=><span key={key} className="min-w-0">
+        <span className={muted+" block"}>{key}</span>
+        <strong className="mt-1 block text-sm min-[360px]:text-base">{val}</strong>
+      </span>)}
+    </span>
+  </>;
+  const time = formatDateTime(last?.at);
+  const result = last?time+" · "+last.message+" · "+last.ms+" ms":"等待首次检查";
+  if (compact) return <>
+    {summary}
+    <span className="mt-auto flex items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+      <span title={result} className={"truncate "+(status==="异常"?"text-xs text-rose-600 dark:text-rose-300":muted)}>
+        {last ? time.slice(fresh?11:5)+" · "+(rates&&m.iface?m.iface:last.message)+" · "+last.ms+" ms" : result}
+      </span>
+      <span className="inline-flex shrink-0 items-center gap-1 text-cyan-700 dark:text-cyan-300">查看详情<ChevronRight size={15}/></span>
+    </span>
+  </>;
   return <div className="min-w-0 space-y-3">
-    <div className="flex items-center justify-between gap-3">
-      <span className="flex min-w-0 items-center gap-2 font-semibold"><Icon size={18} className="shrink-0 text-cyan-600"/><span className="break-all">{row.name}</span></span>
-      <span className={"shrink-0 rounded-full px-2.5 py-1 text-xs "+(status==="正常"?"bg-emerald-500/10 text-emerald-700 dark:text-emerald-300":status==="异常"?"bg-rose-500/10 text-rose-600 dark:text-rose-300":"bg-slate-500/10")}>{status}</span>
-    </div>
-    <p className={muted+" break-all"}>{kinds[row.kind]} · {row.host}{row.port?":"+row.port:""}{row.path}{row.ifIndex?" · ifIndex "+row.ifIndex:""}</p>
-    <div className="grid grid-cols-3 gap-2">
-      {[[range+"可用率",row.total?(100*row.success/row.total).toFixed(2)+"%":"—"],["平均耗时",row.avgMs===null?"—":row.avgMs+" ms"],["成功 / 总计",row.success+" / "+row.total]].map(([key,val])=>
-        <div key={key}><span className={muted}>{key}</span><strong className="mt-1 block text-base">{val}</strong></div>)}
-    </div>
-    {m?.expires && <p className={muted}>TLS 证书到期 {formatDateTime(m.expires)} · 剩余 {Math.ceil((Date.parse(m.expires)-Date.now())/86400000)} 天</p>}
+    {summary}
+    {m?.expires && <p className={muted}>TLS 证书到期 {formatDateTime(m.expires)} · 剩余 {days} 天</p>}
     {m?.uptime!==undefined && <div className={muted+" space-y-1 break-words"}>
       <p>{m.sysName || "SNMP"} · 管理进程运行 {Math.floor(m.uptime/86400)} 天 {Math.floor(m.uptime%86400/3600)} 时 {Math.floor(m.uptime%3600/60)} 分 · {m.interfaces??"—"} 个接口</p>
       {!!row.ifIndex && <>
@@ -93,7 +125,7 @@ function Summary({row,range}:{row:Monitor;range:string}) {
         <p>累计接收错误 {m.inErrors??"—"} · 发送错误 {m.outErrors??"—"}</p>
       </>}
     </div>}
-    <p className={muted}>{last?formatDateTime(last.at)+" · "+last.message+" · "+last.ms+" ms":"等待首次检查"}</p>
+    <p className={muted}>{result}</p>
   </div>;
 }
 
@@ -126,7 +158,7 @@ export function MonitorsTab({initialId,backToAlerts,fromBusiness}:{initialId:str
   const [error,warn] = useState("");
   const [state,set] = useState<{query:string;data:Result}>();
   const query = "?page="+page+"&pageSize="+size+"&hours="+hours+"&id="+encodeURIComponent(id);
-  const data = state?.query===query ? state.data : undefined;
+  const data = state && (state.query===query || (!error && samePageScope(state.query,query))) ? state.data : undefined;
   const selected = id && data?.rows[0];
   const label = hours<168?hours+" 小时":hours/24+" 天";
   useEffect(()=>{
@@ -166,7 +198,7 @@ export function MonitorsTab({initialId,backToAlerts,fromBusiness}:{initialId:str
     {error && <p role="alert" className="text-rose-500">{error}</p>}
     {!data ? !error && <p>正在读取监控…</p> : adding ? <AddMonitor data={data} done={()=>{add(false);turn(Math.ceil((data.total+1)/size));refresh(v=>v+1);}}/> : id ?
       selected ? <>
-        <div className={panel}><Summary row={selected} range={label}/>
+        <div className={panel}><MonitorSummary row={selected} range={label}/>
           <div className="mt-4 flex gap-2">
             <button className={button} disabled={busy} onClick={()=>void action(selected.paused?"resume":"pause")}>{selected.paused?"恢复监控":"暂停监控"}</button>
             <ConfirmButton title="移除监控？" target={selected.name+" · "+selected.host} disabled={busy}
@@ -182,13 +214,14 @@ export function MonitorsTab({initialId,backToAlerts,fromBusiness}:{initialId:str
         </DataTable>
       </> : <p>监控目标不存在。</p> : <>
         <p className={muted}>每分钟检查一次，按实际采样计算可用率，耗时仅统计成功检查。连续 3 次失败告警，连续 2 次成功恢复。</p>
-        {!data.rows.length && <p className={panel}>尚未添加监控。请选择授权目标，添加服务或网络设备。</p>}
-        <div className="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">{data.rows.map(row=>
-          <button key={row.id} className={panel+" flex min-w-0 flex-col justify-between gap-4 text-left transition hover:border-cyan-500"} onClick={()=>choose(row.id)}>
-            <div className="w-full"><Summary row={row} range={label}/></div>
-            <span className="inline-flex items-center gap-1 self-end text-cyan-700 dark:text-cyan-300">查看详情<ChevronRight size={15}/></span>
-          </button>)}</div>
-        <Pagination label="服务监控分页" page={data.page} pageSize={size} total={data.total} onPageChange={turn} onPageSizeChange={n=>{resize(n);turn(1);}}/>
+        {!data.rows.length && <p className={panel}>尚未添加监控。请选择授权目标，添加 HTTP、HTTPS、TCP 或 ICMP 检查。</p>}
+        <PageViewport page={data.page} pageSize={size} total={data.total} loading={state?.query!==query}>
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,20.5rem),1fr))] gap-4">{data.rows.map(row=>
+            <button type="button" key={row.id} className={panel+" flex min-w-0 flex-col gap-3 text-left transition hover:border-cyan-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"} onClick={()=>choose(row.id)}>
+              <MonitorSummary row={row} range={label} compact/>
+            </button>)}</div>
+        </PageViewport>
+        <Pagination label="服务监控分页" page={state?.query===query?data.page:page} pageSize={size} total={data.total} onPageChange={turn} onPageSizeChange={n=>{resize(n);turn(1);}}/>
       </>}
   </section>;
 }

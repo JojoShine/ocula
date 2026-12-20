@@ -28,7 +28,7 @@ export async function windowReference(db: Prisma.TransactionClient, endpointId: 
 }
 
 type Stats = { comparable:number; requests: number; actor: number; ip: number; anonymous: number; dormant: boolean };
-type Unified = { tx:Prisma.TransactionClient; source:string; match:Observation|null };
+type Unified = { tx:Prisma.TransactionClient; source:string; match:Observation|null; backend?:{proxyRouteId:string;backendPath:string;backendPort:number} };
 
 type Context = {
   unified?: Unified;
@@ -89,6 +89,7 @@ export async function recordVisit({ endpointId, agentId, event, findings, path, 
       !["health","internal","scheduled"].includes(quality.predicted) &&
       downloadResponse(event.method,event.statusCode,path,event.responseContentType??"");
     const values = {
+      ...unified?.backend,
       download,
       passwordCheck:unified?.source==="network" && event.hasPacket ? event.passwordCheck : undefined,
       occurredAt: end, fingerprint, actor, ...quality,

@@ -9,7 +9,7 @@ import {Select} from "./ui/Select";
 const muted="text-xs leading-5 text-slate-500 dark:text-slate-400";
 const action="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium hover:border-cyan-500 disabled:opacity-50 dark:border-slate-700";
 type Data={agents:RouteAgent[];mapping:RouteMap|null};
-export function ApiRouting({id,host,onSave}:{id:string;host:string;onSave:()=>void}) {
+export function ApiRouting({id,host,onSave,onClose}:{id:string;host:string;onSave:()=>void;onClose:()=>void}) {
   const [data,setData]=useState<Data>();
   const [entries,setEntries]=useState("");
   const [nodes,setNodes]=useState<RouteMap["nodes"]>([]);
@@ -42,10 +42,11 @@ export function ApiRouting({id,host,onSave}:{id:string;host:string;onSave:()=>vo
     } catch(e) {setError(e instanceof Error?e.message:"保存失败");}
     finally {setBusy(false);}
   }
-  return <details className="shrink-0 rounded-xl border border-slate-200 bg-white px-5 py-4 text-sm dark:border-slate-800 dark:bg-slate-900">
-    <summary className="cursor-pointer font-medium">API 入口与节点映射
+  return <section className="shrink-0 rounded-xl border border-slate-200 bg-white px-5 py-4 text-sm dark:border-slate-800 dark:bg-slate-900">
+    <div className="flex flex-wrap items-center gap-2 font-medium">API 入口与节点映射
       <span className={"ml-3 "+muted}>{data?.mapping ? data.mapping.entries.join(" · ")+" → "+data.mapping.nodes.length+" 个后端" : data?"按观测端口分别展示":"读取中…"}</span>
-    </summary>
+      <button className={"ml-auto "+action} onClick={onClose}>收起映射</button>
+    </div>
     {error && <p role="alert" className="mt-3 text-xs text-rose-500">{error}</p>}
     {data && <fieldset disabled={busy} className="mt-4 space-y-3">
       <p className={muted}>仅归并 {host} 下指定端口、相同方法和规范路径的 API。保留原始记录，不改变转发配置。</p>
@@ -68,7 +69,7 @@ export function ApiRouting({id,host,onSave}:{id:string;host:string;onSave:()=>vo
         {data.mapping && <button className={action} onClick={()=>void save(true)}>取消归并，恢复分端口展示</button>}
       </div>
     </fieldset>}
-  </details>;
+  </section>;
 }
 
 export function MemberDetails({members,entries}:{members:ApiMemberInfo[];entries:string[]}) {

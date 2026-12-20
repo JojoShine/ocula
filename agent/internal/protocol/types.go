@@ -159,6 +159,8 @@ type PassiveHTTP struct {
 
 // IngestEvent aligns 1:1 with web/src/lib/protocol.ts IngestEventSchema.
 type IngestEvent struct {
+	CapturePort           uint16             `json:"capturePort,omitempty"`
+	PacketRouteID         string             `json:"packetRouteId,omitempty"`
 	Quality               *VisitQuality      `json:"quality,omitempty"`
 	ReportingRevision     string             `json:"-"`
 	Packet                *RiskPacket        `json:"-"`
@@ -206,19 +208,29 @@ type IngestBatchRequest struct {
 	Events       []IngestEvent `json:"events"`
 }
 
+type PortRules map[uint16]bool
+
+type PortInventory struct {
+	Auto       bool     `json:"auto"`
+	Candidates []uint16 `json:"candidates"`
+	Active     []uint16 `json:"active"`
+}
+
 type CollectionPolicy struct {
-	Host      bool `json:"host"`
-	Network   bool `json:"network"`
-	Discovery bool `json:"discovery"`
-	Logs      bool `json:"logs"`
+	PortRules *PortRules `json:"portRules,omitempty"`
+	Host      bool       `json:"host"`
+	Network   bool       `json:"network"`
+	Discovery bool       `json:"discovery"`
+	Logs      bool       `json:"logs"`
 }
 
 type ModuleStatus struct {
-	Applied      CollectionPolicy `json:"applied"`
-	NetworkState string           `json:"networkState"`
-	Interface    string           `json:"iface"`
-	Ports        string           `json:"ports"`
-	Captured     int64            `json:"captured"`
+	PortInventory *PortInventory   `json:"portInventory,omitempty"`
+	Applied       CollectionPolicy `json:"applied"`
+	NetworkState  string           `json:"networkState"`
+	Interface     string           `json:"iface"`
+	Ports         string           `json:"ports"`
+	Captured      int64            `json:"captured"`
 }
 
 // HeartbeatStats reports runtime health metrics of the capture agent.

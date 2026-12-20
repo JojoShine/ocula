@@ -79,6 +79,8 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("groups only configured API route
     } finally {
       await prisma.businessSystem.delete({where:{id:system.id}});
     }
+    const assets=await (await inventory(request("assets?search="+encodeURIComponent(host)))).json();
+    expect(assets.assets).toMatchObject([{id,endpointsCount:2,endpoints:[],otherResources:[]}]);
     const list=async(extra:string)=>(await inventory(request("assets?view=resources&assetId="+id+extra))).json();
     expect((await list("&pageSize=1")).pagination.total).toBe(2);
     const diff=await list("&mismatch=1");

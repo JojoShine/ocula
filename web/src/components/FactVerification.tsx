@@ -62,7 +62,7 @@ export function FactVerification({fact,saving,onSave}:Props) {
   const canExport=confirmed || (fact.status==="fixed" && !!confirmation);
   const selected = fact.evidences.find(ev=>ev.id===evidenceId);
   const partialKey = selected?.matchedDataTypes.includes("private_key") &&
-    evidenceReview(selected.maskedRequestJson)?.keyEvidence !== "pem_parsed";
+    evidenceReview(selected.summary)?.keyEvidence !== "pem_parsed";
   return <div className="space-y-3 text-xs">
     <div className="flex flex-wrap items-center gap-2">
       {fact.status!=="fixed" && <button type="button" disabled={saving} onClick={()=>open("confirm")}
@@ -84,7 +84,7 @@ export function FactVerification({fact,saving,onSave}:Props) {
         <div>确认依据 · 选择一条已核对的证据</div>
         <Select size="sm" ariaLabel="确认依据" value={evidenceId} onChange={setEvidenceId}
           options={fact.evidences.map((ev,index)=>{
-            const kind=evidenceReview(ev.maskedRequestJson)?.keyEvidence;
+            const kind=evidenceReview(ev.summary)?.keyEvidence;
             return {value:ev.id,label:"#"+(index+1)+" · "+formatDateTime(ev.occurredAt)+(ev.httpStatus?" · HTTP "+ev.httpStatus:" · 未提供状态码")+
               (kind?" · "+KEY_LABEL[kind]:""),description:ev.matchedPaths.slice(0,3).join("、")};
           })} />

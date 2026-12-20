@@ -14,7 +14,7 @@ const cache=process.env.OCULA_ENGINE_CACHE||path.join(os.tmpdir(),"ocula-engine-
 const entry=z.object({size:z.number().int().positive().max(1500*1024**2),sha256:z.string().regex(/^[a-f0-9]{64}$/),
   arch:z.enum(["x86_64","aarch64"]),image:z.string().regex(/^sha256:[a-f0-9]{64}$/).nullable(),
   versions:z.record(z.string().max(60)),counts:z.record(z.number().int().nonnegative()),
-  relayBase:z.boolean().optional(),
+  relayBase:z.boolean().optional(),multiPort:z.boolean().optional(),
   url:z.string().regex(/^https:\/\/[\w.-]+(:\d+)?\/[\w./-]+$/).optional()}).strict();
 export type Package=z.infer<typeof entry>;
 export type Catalog=Partial<Record<Bundle,Package>>;
@@ -60,7 +60,7 @@ export async function catalogView(data:Catalog){
     const item=data[k];if(!item)continue;
     const {size,arch,sha256,versions}=item;
     const local=!!await packageFile(k,item);
-    view[k]={size,arch,sha256,versions,local,online:!!item.url||!!packageUrl(k)&&local};
+    view[k]={size,arch,sha256,versions,local,multiPort:item.multiPort,online:!!item.url||!!packageUrl(k)&&local};
   }
   return view;
 }

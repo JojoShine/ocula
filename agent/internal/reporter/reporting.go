@@ -41,12 +41,22 @@ func (r *Reporter) authorizedEvents(events []protocol.IngestEvent) []protocol.In
 		if !e.HasBusiness && !e.HasPacket && e.PassiveHTTP == nil {
 			continue
 		}
-		if active && e.ReportingRevision == p.Revision && !e.HasBusiness && (p.Packets || !e.HasPacket) && (p.Passive || e.PassiveHTTP == nil) {
+		validRoute := e.PacketRouteID == ""
+		if !validRoute {
+			for _, route := range p.ProxyScopes {
+				if route.ID == e.PacketRouteID {
+					validRoute = true
+					break
+				}
+			}
+		}
+		if active && validRoute && e.ReportingRevision == p.Revision && !e.HasBusiness && (p.Packets || !e.HasPacket) && (p.Passive || e.PassiveHTTP == nil) {
 			continue
 		}
 		if copyEvents == nil {
 			copyEvents = append([]protocol.IngestEvent(nil), events...)
 		}
+		e.PacketRouteID = ""
 		e.PassiveHTTP, e.Packet, e.Business = nil, nil, nil
 		e.HasBusiness, e.HasPacket = false, false
 		e.SampleReady, e.PasswordCheck = false, ""

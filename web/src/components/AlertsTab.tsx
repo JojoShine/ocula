@@ -1,5 +1,7 @@
 "use client";
 
+import { AlertMailSettings } from "./AlertMailSettings";
+
 import { useEffect, useState } from "react";
 import { Activity, BellRing, RefreshCw, Server, ShieldAlert, SlidersHorizontal } from "lucide-react";
 import { Input } from "./ui/Input";
@@ -55,7 +57,7 @@ export function AlertsTab({onDevice,onFact,onService,unlinked}:{unlinked?:boolea
   const counts = [
     ["all","全部进行中",data && data.hostCount+data.apiCount+data.serviceCount,BellRing],
     ["host","主机告警",data?.hostCount,Server],
-    ["service","服务与 SNMP",data?.serviceCount,Activity],
+    ["service","服务监控",data?.serviceCount,Activity],
     ["api","API 风险",data?.apiCount,ShieldAlert],
   ] as const;
   return <section className="min-w-0 space-y-4 text-sm tabular-nums">
@@ -69,7 +71,8 @@ export function AlertsTab({onDevice,onFact,onService,unlinked}:{unlinked?:boolea
       <div className="flex flex-wrap items-center gap-1">{Object.entries(statuses).map(([id,name])=>
         <button key={id} aria-pressed={status===id} onClick={()=>{filter(id);turn(1);}}
           className={"rounded-lg px-2.5 py-2 text-xs "+(status===id?"bg-cyan-700 text-white":"hover:bg-slate-400/10")}>{name}</button>)}</div>
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
+        <AlertMailSettings className={button}/>
         <button className={button} aria-expanded={editing} onClick={()=>{edit(!editing);notify("");}}><SlidersHorizontal size={15}/>主机阈值</button>
         <button className={button} aria-label="刷新告警" onClick={()=>refresh(n=>n+1)}><RefreshCw size={15}/></button>
       </div>
@@ -90,8 +93,8 @@ export function AlertsTab({onDevice,onFact,onService,unlinked}:{unlinked?:boolea
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert" className="text-rose-500">{error}</p>}
     {data ? <div className={panel+border+" min-w-0 p-3"}>
-      <div className={muted+" mb-3"}>上方为进行中的告警数 · 每 30 秒刷新 · 确认后仍持续监测，API 风险在风险发现中处置</div>
-      <DataTable label="告警列表" header={<><th>级别</th><th>告警与来源</th><th>状态</th><th>时间</th><th className="text-right">操作</th></>}>
+      <div className={muted+" mb-3"}>上方为进行中的告警数 · 每 30 秒刷新 · 确认后仍持续监测，API 风险在风险研判中处置</div>
+      <DataTable pagination={{page:data.page,pageSize:size,total:data.total}} label="告警列表" header={<><th>级别</th><th>告警与来源</th><th>状态</th><th>时间</th><th className="text-right">操作</th></>}>
         {!data.rows.length && <tr><td colSpan={5} className="text-center"><p className={muted+" py-8"}>当前筛选下暂无告警</p></td></tr>}
         {data.rows.map(r=><tr key={(r.deviceId||r.monitorId?"monitor":"api")+r.id}>
           <td className={"whitespace-nowrap font-medium "+(r.severity==="critical"?"text-rose-500":r.severity==="high"?"text-amber-600 dark:text-amber-400":"")}>{levels[r.severity]??r.severity}</td>

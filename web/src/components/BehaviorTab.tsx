@@ -1,17 +1,18 @@
 "use client";
 
+import { samePageScope } from "@/lib/pagination";
 import { useEffect, useState } from "react";
 import { MapPin, Search } from "lucide-react";
 import { Input } from "@/components/ui/Input";
 import { MethodBadge } from "@/components/ui/MethodBadge";
-import { Pagination } from "@/components/ui/Pagination";
+import { Pagination, PageViewport, usePageData } from "@/components/ui/Pagination";
 import { apiFetch, formatDateTime, formatTraffic } from "@/lib/ui-types";
 import { BEHAVIOR_RULES } from "@/lib/behavior-rules";
 
 type Endpoint = { id: string; host: string; method: string; normalizedPath: string; observedPort: number; requests: number; anomalies: number; total: number };
 type Rank = { name: string; count: number; location?: string };
 type Detail = {
-  nodes?:{name:string;port:number;mappedPort?:number;requests:number;bytes:number;errors:number;anomalies:number}[];
+  nodes?:{name:string;port:number;backendPorts?:number[];mappedPort?:number;requests:number;bytes:number;errors:number;anomalies:number}[];
   requests: number; actorCount: number; bytes: number; sensitive: number; distinct: number; incomplete: boolean;
   mature: boolean; current: number; ref: { median: number; days: number; samples: number } | null;
   trend: { time: number; requests: number; median: number | null; abnormal: boolean }[];
@@ -34,11 +35,11 @@ function useBehavior<T>(query: string, sample?: (query: URLSearchParams) => T) {
     if (sample) { set({query, data: sample(new URLSearchParams(query))}); return; }
     const controller = new AbortController();
     apiFetch<T>("/api/v1/behavior?" + query, { signal: controller.signal })
-      .then(data => set({ query, data }))
+      .then(data => { if (!controller.signal.aborted) set({ query, data }); })
       .catch(() => { if (!controller.signal.aborted) set({ query, error: "读取行为统计失败" }); });
     return () => controller.abort();
   }, [query, sample]);
-  return state?.query === query ? state : undefined;
+  return state && samePageScope(state.query,query) ? state : undefined;
 }
 
 function Range({ days, change }: { days: number; change: (n: number) => void }) {
@@ -100,7 +101,8 @@ export function BehaviorDetail({ endpointId, endpoint, range, onSelectFact, samp
     {!!d.nodes?.length && <details className="rounded-lg border border-slate-200 p-3 dark:border-slate-800" open={d.nodes.length>1}>
       <summary className="cursor-pointer font-medium">节点对比 · 当前时间范围</summary>
       {d.nodes.map((n,i)=><div key={i} className={"mt-3 flex flex-wrap gap-x-4 gap-y-1 "+muted}>
-        <strong>{n.name} · {n.port || (n.mappedPort ? "映射至 "+n.mappedPort : "端口未上报")}</strong>
+        <strong>{n.name} · {n.backendPorts?.length?"已观测后端 "+n.backendPorts.join(" / "):
+          n.port?"观测端口 "+n.port:n.mappedPort?"映射至 "+n.mappedPort:"入口未显式指定端口"}</strong>
         <span>{n.requests} 次请求</span><span>{n.bytes.toLocaleString()} 字节</span><span>5xx {n.errors} 次</span><span>异常 {n.anomalies} 项</span>
       </div>)}
     </details>}
@@ -156,10 +158,11 @@ export function BehaviorTab({ onSelectFact, sample, initialEndpoint }: { initial
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [selected, setSelected] = useState(initialEndpoint ?? "");
-  const state = useBehavior<{ endpoints: Endpoint[] }>(`days=${days}&page=${page}&pageSize=${pageSize}&q=${encodeURIComponent(search)}`, sample?.list);
+  const query = `days=${days}&page=${page}&pageSize=${pageSize}&q=${encodeURIComponent(search)}`;
+  const state = useBehavior<{ endpoints: Endpoint[] }>(query, sample?.list);
   const rows = state?.data?.endpoints;
   useEffect(() => { if (page > 1 && rows?.length === 0) setPage(1); }, [page, rows]);
-  const current = rows?.find(x => x.id === selected) || rows?.[0];
+  const current = rows?.find(x => x.id === selected) ?? (sample ? rows?.[0] : undefined);
   return (
     <section className="flex w-full flex-col gap-3.5 text-sm lg:h-full lg:min-h-0 lg:overflow-y-auto">
       <div className={panel + " flex shrink-0 flex-wrap items-center justify-between gap-3 p-3.5 shadow-sm"}>
@@ -171,7 +174,7 @@ export function BehaviorTab({ onSelectFact, sample, initialEndpoint }: { initial
       </div>
       {reads && !sample && <Reads key={days} days={days} select={q=>{setSearch(q);setSelected("");setPage(1);toggle(false);}}/>}
       <p className={muted + " shrink-0 px-1 leading-5"}>统计公网及暴露范围未知接口，包含统一 Agent 合并的访问日志，排除回放。按工作日、周末分组，优先比较近 7 天同时段，样本不足时扩至 30 天。匿名主体按 IP 统计。</p>
-      {!rows || !current ? (
+      {!rows?.length ? (
         <div role="status" className={panel + " border-dashed p-8 text-center " + muted}>
           {state?.error || (!rows ? "加载接口中…" : "所选时段暂无匹配的实时流量。")}
         </div>
@@ -180,11 +183,11 @@ export function BehaviorTab({ onSelectFact, sample, initialEndpoint }: { initial
           <div className="risk-list">
             <div className={muted + " flex items-center justify-between px-1 font-medium"}>
               <span>接口列表（按异常次数、请求量排序）</span>
-              <span>共 {current.total.toLocaleString()} 条</span>
+              <span>共 {rows[0].total.toLocaleString()} 条</span>
             </div>
-            <div className="risk-list-scroll" aria-label="接口列表" role="group">
+            <div key={page+"-"+pageSize} aria-busy={state?.query!==query} inert={state?.query!==query} className="risk-list-scroll aria-busy:opacity-50" aria-label="接口列表" role="group">
               {rows.map(e => (
-                <button key={e.id} type="button" aria-pressed={e.id === current.id}
+                <button key={e.id} type="button" aria-pressed={e.id === current?.id}
                   onClick={() => setSelected(e.id)} className="risk-list-item">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <MethodBadge method={e.method} />
@@ -203,12 +206,14 @@ export function BehaviorTab({ onSelectFact, sample, initialEndpoint }: { initial
               ))}
             </div>
             <Pagination label="行为接口分页" compact className="rounded-xl border bg-white px-3 dark:bg-slate-900"
-              page={page} pageSize={pageSize} total={current.total}
+              page={page} pageSize={pageSize} total={rows[0].total}
               onPageChange={setPage} onPageSizeChange={setPageSize} />
           </div>
-          <div key={current.id} className="min-w-0 flex-1 lg:overflow-y-auto">
+          {current ? <div key={current.id} className="min-w-0 flex-1 lg:overflow-y-auto">
             <BehaviorDetail sample={sample} endpointId={current.id} endpoint={current} range={days} onSelectFact={onSelectFact} />
-          </div>
+          </div> : <div className={panel+" flex flex-1 items-center justify-center border-dashed p-8 "+muted}>
+            请选择一个接口查看访问趋势和来源分布
+          </div>}
         </div>
       )}
     </section>
@@ -218,27 +223,27 @@ export function BehaviorTab({ onSelectFact, sample, initialEndpoint }: { initial
 type ReadSignal={occurredAt:string;host:string;method:string;normalizedPath:string;resourceKind:string;name:string|null;code:string;reason:string;total:number};
 function Reads({days,select}:{days:number;select:(q:string)=>void}){
   const [page,change]=useState(1);
-  const [rows,set]=useState<ReadSignal[]>();
+  const [rows,set,paging]=usePageData<ReadSignal[]>(page,days);
   const [error,fail]=useState("");
   useEffect(()=>{
     const c=new AbortController();
-    set(undefined);fail("");
+    fail("");
     apiFetch<{rows:ReadSignal[]}>("/api/v1/behavior/reads?days="+days+"&page="+page+"&pageSize=10",{signal:c.signal})
       .then(r=>{if(!c.signal.aborted)set(r.rows);})
-      .catch(e=>{if(!c.signal.aborted)fail(e instanceof Error?e.message:"读取失败");});
+      .catch(e=>{if(!c.signal.aborted){set(undefined);fail(e instanceof Error?e.message:"读取失败");}});
     return ()=>c.abort();
   },[days,page]);
   return <section className={panel+" shrink-0 space-y-4 p-4"}>
     <h3 className="font-semibold">全部接口与文件 · 近 {days} 天的读取线索</h3>
     <p className={muted+" leading-5"}>同一节点和接口的 5 分钟窗口内，集中读取超过 100 个不同高敏值，分批读取至少 5 批且去重达到 30 个，重复下载至少 3 次且合计达到 50 MiB。后两项要求同一凭据，默认仅观察。</p>
     {!rows?.length ? <p role="status">{error || (rows?"暂无读取线索":"加载中…")}</p> :
-      <div className="max-h-64 divide-y divide-slate-200 overflow-auto dark:divide-slate-800">{rows.map((r,i)=>
+      <PageViewport compact page={page} pageSize={10} total={rows[0].total} loading={paging} className="max-h-64 divide-y divide-slate-200 overflow-auto dark:divide-slate-800">{rows.map((r,i)=>
         <article key={i} className="space-y-2 py-3">
           <p className={muted}>{formatDateTime(r.occurredAt)} · {r.name} · {BEHAVIOR_RULES.find(rule=>rule.code===r.code)?.name}</p>
           {r.resourceKind==="api"?<button className={accent+" break-all text-left"} onClick={()=>select(r.method+" "+r.host+r.normalizedPath)}>{r.method} {r.host}{r.normalizedPath}</button>
             :<p className="break-all">{r.method} {r.host}{r.normalizedPath}</p>}
           <p>{r.reason}</p>
-        </article>)}</div>}
+        </article>)}</PageViewport>}
     {!!rows?.length && <Pagination compact page={page} pageSize={10} total={rows[0].total} onPageChange={change}/>}
   </section>;
 }

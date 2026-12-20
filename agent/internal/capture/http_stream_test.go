@@ -421,3 +421,22 @@ func TestHTTPStreamPairIntegrity(t *testing.T) {
 		})
 	}
 }
+
+func TestEmptyPortSetStopsHTTP(t *testing.T) {
+	r := NewHTTPStreamReassembler(StreamConfig{Ports: []uint16{3188}}, nil)
+	syn := buildEthIPv4TCPFrame("127.0.0.1", "127.0.0.1", 54321, 3188, 1000, 0x02, nil, 0)
+	r.ProcessPacket(syn)
+	if r.ActiveFlows() != 1 {
+		t.Fatal("initial port not monitored")
+	}
+	r.SetPorts(nil)
+	r.ProcessPacket(syn)
+	if r.ActiveFlows() != 0 {
+		t.Fatal("empty allowlist retained or accepted a flow")
+	}
+	r.SetPorts([]uint16{3188})
+	r.ProcessPacket(syn)
+	if r.ActiveFlows() != 1 {
+		t.Fatal("failed to resume")
+	}
+}

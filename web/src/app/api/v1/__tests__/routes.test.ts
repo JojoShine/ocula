@@ -10,6 +10,7 @@ const { mockPrisma, mockIngestEvents } = vi.hoisted(() => ({
     },
     riskFact: { count: vi.fn(), findMany: vi.fn(), findUnique: vi.fn() },
     $transaction: vi.fn(),
+    $queryRaw: vi.fn(),
     asset: { findUnique: vi.fn(), update: vi.fn(), findUniqueOrThrow: vi.fn() },
     apiEndpoint: { findMany: vi.fn(), updateMany: vi.fn() },
     factEvidence: { findFirst: vi.fn() },
@@ -152,25 +153,12 @@ describe("Ocula /api/v1 Route Handlers", () => {
     await expect(delRes.json()).resolves.toEqual({ shredded: true, removed: true });
   });
 
-  it("returns decrypted full rawPacket directly from GET /api/v1/facts/[id] with no-store and batch audit log", async () => {
+  it("keeps masked bodies and encrypted payloads out of the fact timeline even without masked=1", async () => {
     const session = createSessionToken(getAdminCredentials().username);
-    const largeResponse = JSON.stringify({ data: "Z".repeat(20_000) });
-    const rawPacket = {
-      requestLine: "POST /api/auth/login HTTP/1.1",
-      requestHeaders: {
-        Authorization: "Bearer SecretBearerToken",
-        Cookie: "sid=cookie_value_raw",
-      },
-      requestBody: JSON.stringify({ password: "PlaintextPassword999" }),
-      responseStatus: 200,
-      responseHeaders: {
-        "Set-Cookie": "refresh=refresh_raw_token; HttpOnly",
-      },
-      responseBody: largeResponse,
-      truncated: false,
-    };
-    const blob = encryptRawPayload(rawPacket);
-
+    mockPrisma.$queryRaw.mockResolvedValue([
+      {id:"ev_raw_1",meta:{authClue:"认证请求头"},hasSummary:true},
+      {id:"ev_no_raw",meta:{},hasSummary:false},
+    ]);
     mockPrisma.knowledgeLink.findUnique.mockResolvedValue(null);
     mockPrisma.riskFact.findUnique.mockResolvedValue({
       id: "fact_raw_1",
@@ -215,15 +203,7 @@ describe("Ocula /api/v1 Route Handlers", () => {
       ],
       _count: { evidences: 2 },
     });
-    mockPrisma.evidenceVault.findMany.mockResolvedValue([
-      {
-        evidenceId: "ev_raw_1",
-        iv: blob.iv,
-        authTag: blob.authTag,
-        ciphertext: blob.ciphertext,
-        expiresAt: null,
-      },
-    ]);
+    mockPrisma.evidenceVault.findMany.mockResolvedValue([{evidenceId:"ev_raw_1",expiresAt:null}]);
 
     const res = await factDetailGet(
       new Request("https://console.example.test/api/v1/facts/fact_raw_1", {
@@ -237,19 +217,13 @@ describe("Ocula /api/v1 Route Handlers", () => {
     const body = await res.json();
     expect(body.fact.knowledge).toBeNull();
     expect(body.fact.evidences).toHaveLength(2);
-    expect(body.fact.evidences[0].hasEphemeralPlaintext).toBe(true);
-    expect(body.fact.evidences[0].rawStorageMode).toBe("database_encrypted");
-    expect(body.fact.evidences[0].rawPacket).toEqual(rawPacket);
-    expect(body.fact.evidences[0].rawPacket.responseBody.length).toBeGreaterThan(16_384);
-    expect(body.fact.evidences[1].hasEphemeralPlaintext).toBe(false);
-    expect(body.fact.evidences[1].rawPacket).toBeNull();
-
-    expect(mockPrisma.auditLog.create).toHaveBeenCalledTimes(1);
-    const auditCall = mockPrisma.auditLog.create.mock.calls[0][0];
-    expect(auditCall.data.action).toBe("evidence.view_raw_batch");
-    expect(JSON.stringify(auditCall)).not.toContain("PlaintextPassword999");
-    expect(JSON.stringify(auditCall)).not.toContain("SecretBearerToken");
-    mockPrisma.auditLog.create.mockClear();
+    expect(mockPrisma.riskFact.findUnique.mock.calls[0][0].include.evidences.select).not.toHaveProperty("maskedRequestJson");
+    expect(mockPrisma.riskFact.findUnique.mock.calls[0][0].include.evidences.select).not.toHaveProperty("maskedResponseSnippet");
+    expect(body.fact.evidences[0]).toMatchObject({ephemeralAvailable:true,rawPacket:null,summary:{authClue:"认证请求头"}});
+    expect(JSON.stringify(body)).not.toMatch(/maskedRequestJson|maskedResponseSnippet/);
+    expect(mockPrisma.evidenceVault.findMany).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.evidenceVault.findMany.mock.calls[0][0].select).toEqual({evidenceId:true,expiresAt:true});
+    expect(mockPrisma.auditLog.create).not.toHaveBeenCalled();
     const preview = await factDetailGet(
       new Request("https://console.example.test/api/v1/facts/fact_raw_1?masked=1", {
         headers: { cookie: `${SESSION_COOKIE_NAME}=${session}` },

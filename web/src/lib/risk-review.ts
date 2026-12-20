@@ -208,9 +208,27 @@ export function factReview(fact:{status:string;severity?:string;rule:{code:strin
   return {confidence:"suspected",reason:"规则已命中，请结合访问权限、用途和响应证据核实影响。"};
 }
 
-export function observedCredentialContext(event:Pick<IngestEvent,"method"|"statusCode"|"responseKeys"|"maskedResponseSnippet">,
-  path:string,fields:IngestFinding[],findings:IngestFinding[]) {
+export function observedCredentialContext(event:Pick<IngestEvent,"method"|"statusCode"|"responseKeys"|"maskedResponseSnippet"|"requestKeys"|"responseValuesIncomplete">,
+  path:string,fields:IngestFinding[],findings:IngestFinding[]):RiskReview|null {
   if (!fields.length) return null;
+  // A provider name alone is not evidence of successful code exchange.
+  if(/\/(?:auth|oauth2?|oidc)\/(?:(?:wechat|weixin|wx|google|github|apple|sso|oidc)(?:\/callback)?|callback)\/?$/i.test(path)){
+    if(event.method!=="POST" || ![200,201].includes(event.statusCode) || event.responseValuesIncomplete ||
+      /(?:unbind|export|list)/i.test(path) || !event.requestKeys.some(k=>/^\$\.(?:code|authorization_?code|id_?token)$/i.test(k)) ||
+      fields.some(f=>f.dataType!=="jwt" || f.matchedCount!==1) || fields.length>2)return null;
+    const access=fields.find(f=>/^\$(?:\.data)?\.access_?token$/i.test(f.jsonPath));
+    if(!access)return null;
+    const prefix=access.jsonPath.slice(0,access.jsonPath.lastIndexOf(".")+1);
+    const keys=event.responseKeys;
+    const names=keys.filter(k=>k.startsWith(prefix) && !k.slice(prefix.length).includes(".")).map(leaf);
+    if(keys.length>=500 || !fields.every(f=>keys.includes(f.jsonPath)) ||
+      (fields.length===2 && !fields.some(f=>f.jsonPath.startsWith(prefix) && leaf(f.jsonPath)==="refreshtoken")) ||
+      keys.some(k=>k.includes("[") || (/token$/i.test(k) && (!k.startsWith(prefix) ||
+        !/^(?:access|refresh)_?token$/i.test(k.slice(prefix.length))))) ||
+      names.filter(n=>n==="accesstoken").length!==1 || names.filter(n=>n==="refreshtoken").length>1 ||
+      !names.includes("expiresin") || !(names.includes("refreshtoken") || names.includes("tokentype")))return null;
+    return {confidence:"watch",reason:"第三方授权成功，单组会话令牌与有效期同层返回。"};
+  }
   return credentialContext(event.method,path,event.statusCode,[...new Set(fields.map(f=>f.dataType))],
     fields.map(f=>f.jsonPath),event.maskedResponseSnippet,
     findings.some(f=>f.direction==="request_body" && f.dataType==="password"),

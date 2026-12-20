@@ -1,3 +1,4 @@
+import { resolveProxyRoute } from "./proxy-routes";
 import { visitSource } from "./attack-trace";
 import { changeField, detectorVersion, fieldConcern, signalRank } from "./field-review";
 import { KEY_LABEL, keyReview, QUERY_RULE, queryAssessment, AUTH_REVIEW, PII_REVIEW, authClue, businessIdentifier, passiveReview, ambiguousNumber, observedCredentialContext, distinctResponseCount, passwordMetadata, isMetadataField, RESPONSE_RULES, reviewHit, SHADOW_FLOW, type RiskReview } from "./risk-review";
@@ -1150,6 +1151,7 @@ export class PrismaIngestStore implements IngestStore {
 }
 
 export interface IngestOptions {
+  proxyRoutes?:Parameters<typeof resolveProxyRoute>[0];
   samplePackets?:boolean;
   businessRequests?: {index:number;id:string;packet?:boolean}[];
   packetScope?:(host:string,path:string,port:number)=>boolean;
@@ -1215,7 +1217,7 @@ export async function ingestEvents(
   const candidatesForSampling=new Map<string,SampleCandidate>();
   for (const [index,input] of events.entries()) {
     const ip=agentId && (input.quality?.peerIp || input.attackTrace?.peerIp) ? visitSource(input,agentId).sourceIp : null;
-    const event=ip && ip!==input.sourceIp ? {...input,sourceIp:ip,...(input.authType==="none" && {actorHash:""})} : input;
+    let event=ip && ip!==input.sourceIp ? {...input,sourceIp:ip,...(input.authType==="none" && {actorHash:""})} : input;
     const occurredAt = new Date(event.occurredAt);
     const occurredAtMs = Number.isNaN(occurredAt.getTime()) ? Date.now() : occurredAt.getTime();
     const safeOccurredAt = Number.isNaN(occurredAt.getTime()) ? new Date(occurredAtMs) : occurredAt;
@@ -1225,12 +1227,20 @@ export async function ingestEvents(
     if (!authority) continue;
     const { host } = authority;
     const { unifiedSource: source, captureScope: scope } = options;
-    const observedPort = source === "network" && !authority.port && scope?.hosts.includes(host)
-      ? scope.port : authority.port;
     const method = event.method.trim().toUpperCase();
-    const normalizedPath = event.normalizedPath?.trim()
-      ? event.normalizedPath.trim()
-      : normalizePath(event.rawPath);
+    const observedPath = event.normalizedPath?.trim() || normalizePath(event.rawPath);
+    const route=source==="network" && !authority.port
+      ? resolveProxyRoute(options.proxyRoutes??[],host,event.capturePort,observedPath,event.rawPath) : undefined;
+    const normalizedPath=route?.publicPath??observedPath;
+    const observedPort = !route && source === "network" && !authority.port && scope?.hosts.includes(host)
+      ? scope.port : authority.port;
+    // A mapping alone must never grant packet access, including after revocation or reassignment.
+    if(event.packetRouteId || route){
+      const allowed=route && options.packetScope?.(host,normalizedPath,observedPort) &&
+        (event.packetRouteId ? route.approved && route.visit.proxyRouteId===event.packetRouteId :
+          options.packetScope?.(host,observedPath,event.capturePort!));
+      event={...event,hasBusiness:false,...(!allowed && {hasPacket:false,sampleReady:false,passwordCheck:undefined})};
+    }
     // These two routes are protected by the application's management signature guard.
     const reviewedManagementRoute = host === "tbtparent.me" && observedPort === 0 &&
       method === "GET" && event.rawPath === normalizedPath &&
@@ -1471,7 +1481,7 @@ export async function ingestEvents(
         endpointId:endpoint.id, agentId, event, findings:sanitizedFindings, path:normalizedPath,
         host:observedPort ? host+":"+observedPort : host, anonymous:eventAuthType==="none", now:nowMs,
         enabled:code=>(resourceKind==="api" || (resourceKind==="file" && code==="BEHAVIOR_DOWNLOAD")) && !!snapshot?.rules.has(code),
-        unified:{tx:db,source,match},saved:id=>{visitId=id;},
+        unified:{tx:db,source,match,backend:route?.visit},saved:id=>{visitId=id;},
       }) : [];
       if (!counted) {
         await upsertGraphEdge(db, "asset", asset.id, "EXPOSES", "endpoint", endpoint.id, safeOccurredAt, {
@@ -1597,7 +1607,7 @@ export async function ingestEvents(
       if (hit.code === "SHADOW_API_SENSITIVE_FLOW" && rule.severity === "high" && !rule.inTheWild &&
           !parseLocalOverride(rule.localOverrideJson)?.severity && sanitizedSignals.length === 0 &&
           host === "tbtparent.me" && observedPort === 0 && method === "POST" &&
-          event.rawPath === normalizedPath && normalizedPath === "/task-sprite/sync" &&
+          event.rawPath === observedPath && observedPath === "/task-sprite/sync" &&
           event.statusCode === 200 && eventAuthType === "bearer" && !event.responseValuesIncomplete &&
           event.maskedRequest.headerKeys.some(key => key.toLowerCase() === "authorization") &&
           hit.affectedRecords <= 2 && hit.matchedFindings.length === 1 && field.direction === "response_body" &&

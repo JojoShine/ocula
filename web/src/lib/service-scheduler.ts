@@ -1,6 +1,6 @@
 import type { ServiceMonitor } from "@prisma/client";
 import prisma from "./prisma";
-import { checkState, snmpRate, type CheckMetrics } from "./availability";
+import { enabledMonitorKinds, checkState, snmpRate, type CheckMetrics } from "./availability";
 import { checkService } from "./service-check";
 
 const state = globalThis as typeof globalThis & { oculaServiceTimer?:NodeJS.Timeout };
@@ -40,7 +40,7 @@ async function poll(row:ServiceMonitor) {
 
 async function tick() {
   const now = Date.now();
-  const due = await prisma.serviceMonitor.findMany({where:{paused:false,nextPollAt:{lte:new Date(now)}},orderBy:{nextPollAt:"asc"},take:6});
+  const due = await prisma.serviceMonitor.findMany({where:{kind:{in:enabledMonitorKinds},paused:false,nextPollAt:{lte:new Date(now)}},orderBy:{nextPollAt:"asc"},take:6});
   const results = await Promise.allSettled(due.map(poll));
   if (results.some(r=>r.status==="rejected")) console.warn("[ocula] service sample unavailable");
   if (now>=cleanupAt) {

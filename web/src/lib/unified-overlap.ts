@@ -16,8 +16,10 @@ export interface CaptureScope {
 // Only a single, explicitly monitored listener can supply a missing Host port.
 export function captureScope(agent: Pick<AgentNode, "statsJson" | "logCollection">): CaptureScope | undefined {
   const modules = z.object({ modules: moduleStatus }).safeParse(agent.statsJson).data?.modules;
-  if (!modules?.applied.network || !/^\d{1,5}$/.test(modules.ports)) return;
-  const port = Number(modules.ports);
+  if (!modules?.applied.network) return;
+  const listener=modules.portInventory?.active.join(",")??modules.ports;
+  if (!/^\d{1,5}$/.test(listener)) return;
+  const port = Number(listener);
   if (!port || port > 65535) return;
   const hosts = new Set<string>();
   const ips = new Set<string>();

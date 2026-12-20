@@ -39,8 +39,9 @@ export async function GET(req:Request){
     const from=Prisma.sql`FROM "ApiVisit" v JOIN "ApiEndpoint" e ON e.id=v."endpointId"
       JOIN "Asset" a ON a.id=e."assetId" JOIN "AgentNode" n ON n.id=v."agentId"
       WHERE n.status='active' AND NOT a."inventoryExcluded" AND v."occurredAt">${new Date(now-86400000)}
-        AND v."occurredAt"<=${new Date(now)} AND (${agent}='' OR v."agentId"=${agent})
-        AND strpos(lower(a.host||e."normalizedPath"||' '||coalesce(v.ip,'')),lower(${q}))>0`;
+        AND v."occurredAt"<=${new Date(now)}
+        ${agent?Prisma.sql`AND v."agentId"=${agent}`:Prisma.empty}
+        ${q?Prisma.sql`AND strpos(lower(a.host||e."normalizedPath"||' '||coalesce(v.ip,'')),lower(${q}))>0`:Prisma.empty}`;
     const data=Prisma.sql`WITH raw AS (SELECT v."agentId",v."endpointId",v."clientType",v."trafficClass",v."classReason",v."classConfidence",
         v.ip,v."sourceBasis",a.host,e.method,e."normalizedPath",e."observedPort",v."occurredAt",${expr} AS rule ${from}),
       classified AS (SELECT *,coalesce(${categoriesById}::jsonb->>rule,"trafficClass") AS effective FROM raw)`;

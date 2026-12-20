@@ -29,6 +29,7 @@ const (
 
 // SniffConfig configures passive AF_PACKET HTTP sniffing.
 type SniffConfig struct {
+	BindPorts           func(*HTTPStreamReassembler)
 	Flows               *FlowMeter
 	Iface               string
 	Ports               string
@@ -92,17 +93,18 @@ type dirState struct {
 }
 
 type parsedHTTPReq struct {
-	occurredAt time.Time
-	method     string
-	host       string
-	authority  string
-	rawPath    string
-	rawQuery   string
-	headers    http.Header
-	body       string
-	hasBody    bool
-	truncated  bool
-	sourceIP   string
+	encodedPath bool
+	occurredAt  time.Time
+	method      string
+	host        string
+	authority   string
+	rawPath     string
+	rawQuery    string
+	headers     http.Header
+	body        string
+	hasBody     bool
+	truncated   bool
+	sourceIP    string
 }
 
 type tcpFlow struct {
@@ -166,6 +168,17 @@ func (r *HTTPStreamReassembler) SetPorts(ports []uint16) {
 		}
 	}
 	r.ports = next
+	for key := range r.flows {
+		if !r.acceptsPort(key.a.port, key.b.port) {
+			delete(r.flows, key)
+		}
+	}
+}
+
+func (r *HTTPStreamReassembler) acceptsPort(src, dst uint16) bool {
+	_, from := r.ports[src]
+	_, to := r.ports[dst]
+	return from || to
 }
 
 // ActiveFlows returns the current number of tracked TCP connections.
@@ -222,13 +235,9 @@ func (r *HTTPStreamReassembler) ProcessPacket(raw []byte) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	// Port whitelist filtering
-	if len(r.ports) > 0 {
-		_, srcMatch := r.ports[src.port]
-		_, dstMatch := r.ports[dst.port]
-		if !srcMatch && !dstMatch {
-			return
-		}
+	// No selected ports means no HTTP capture.
+	if !r.acceptsPort(src.port, dst.port) {
+		return
 	}
 
 	var key flowKey
@@ -448,6 +457,17 @@ func (r *HTTPStreamReassembler) tryParseFlowLocked(flow *tcpFlow, now time.Time)
 			Truncated:           headReq.truncated || resTruncated,
 		})
 		passive, packets, revision, managed := reportingScope(r.cfg, headReq, serverEP.port)
+		// A forwarded Host alone cannot identify a backend route.
+		if r.cfg.Reporting != nil && !headReq.encodedPath && strings.EqualFold(headReq.authority, headReq.host) {
+			ev.CapturePort = serverEP.port
+			if managed && !packets {
+				if policy := r.cfg.Reporting(); policy != nil {
+					if route := approvedPacketRoute(policy, headReq, serverEP.port); route != "" {
+						packets, revision, ev.PacketRouteID = true, policy.Revision, route
+					}
+				}
+			}
+		}
 		ev.ReportingRevision = revision
 		if passive || packets {
 			if packets {
@@ -580,17 +600,18 @@ func tryParseHTTPRequest(buf []byte, clientEP, serverEP tcpEndpoint, now time.Ti
 	}
 
 	return &parsedHTTPReq{
-		occurredAt: now,
-		method:     req.Method,
-		host:       host,
-		authority:  req.Host,
-		rawPath:    req.URL.Path,
-		rawQuery:   req.URL.RawQuery,
-		headers:    req.Header,
-		body:       bodyText,
-		hasBody:    len(rawBody) > 0,
-		truncated:  truncated,
-		sourceIP:   sourceIP,
+		occurredAt:  now,
+		method:      req.Method,
+		host:        host,
+		authority:   req.Host,
+		rawPath:     req.URL.Path,
+		encodedPath: strings.Contains(req.URL.EscapedPath(), "%"),
+		rawQuery:    req.URL.RawQuery,
+		headers:     req.Header,
+		body:        bodyText,
+		hasBody:     len(rawBody) > 0,
+		truncated:   truncated,
+		sourceIP:    sourceIP,
 	}, consumed, true
 }
 

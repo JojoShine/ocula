@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { apiFetch, getDataTypeLabel } from "@/lib/ui-types";
 import { Checkbox, Input } from "./ui/Input";
-import { Pagination } from "./ui/Pagination";
+import { Pagination, PageViewport, usePageData } from "./ui/Pagination";
 
 const labels:Record<string,string>={all:"全部",active:"有效",confirmed:"已确认",pending:"待复核",excluded:"已排除"};
 const direction:Record<string,string>={request_body:"请求体",response_body:"响应体",header:"请求头",query:"请求参数"};
@@ -16,25 +16,23 @@ type Result={
 };
 const control="rounded-lg border border-slate-200 px-3 py-2 disabled:opacity-50 dark:border-slate-700 aria-pressed:border-cyan-500 aria-pressed:text-cyan-600 dark:aria-pressed:text-cyan-400";
 const path="/api/v1/assets/fields";
-export function FieldReview({assetId,refresh}:{assetId:string;refresh:()=>void}){
-  const [open,toggle]=useState(false);
-  const [state,filter]=useState("all");
+export function FieldReview({assetId,host,pending,refresh}:{assetId:string;host:string;pending:boolean;refresh:()=>void}){
+  const [state,filter]=useState(pending?"pending":"all");
   const [page,turn]=useState(1);
   const [revision,reload]=useState(0);
-  const [data,set]=useState<Result>();
+  const [data,set,paging]=usePageData<Result>(page,assetId,state,revision);
   const [selected,select]=useState<string[]>([]);
   const [reason,describe]=useState("");
   const [busy,save]=useState(false);
   const [error,fail]=useState("");
   useEffect(()=>{
-    set(undefined);select([]);fail("");describe("");
-    if(!open)return;
+    select([]);fail("");describe("");
     const c=new AbortController();
     apiFetch<Result>(path+"?"+new URLSearchParams({assetId,state,page:String(page)}),{signal:c.signal})
       .then(r=>{if(!c.signal.aborted)set(r);})
-      .catch(e=>{if(!c.signal.aborted)fail(e instanceof Error?e.message:"复核列表读取失败");});
+      .catch(e=>{if(!c.signal.aborted){set(undefined);fail(e instanceof Error?e.message:"复核列表读取失败");}});
     return ()=>c.abort();
-  },[assetId,state,page,open,revision]);
+  },[assetId,state,page,revision]);
   const count=data?.counts.find(x=>x.state===state);
   const change=async(next:string)=>{
     if(!data||!reason.trim()||!selected.length)return;
@@ -47,9 +45,8 @@ export function FieldReview({assetId,refresh}:{assetId:string;refresh:()=>void})
     finally{save(false);}
   };
   return <section className="space-y-3 rounded-xl border border-slate-200 p-4 text-xs dark:border-slate-800">
-    <button className="flex w-full justify-between text-sm font-semibold" aria-expanded={open} onClick={()=>toggle(!open)}>
-      敏感字段复核 <span>{open?"收起":"展开查看历史与待复核项"}</span></button>
-    {open&&<>
+    <h3 className="break-all text-base font-semibold">{host} · 敏感字段复核</h3>
+    <p className="leading-5 text-slate-500 dark:text-slate-400">核对系统标出的敏感信息。例如，订单编号被识别为手机号时，可以标记误识别。若字段确为手机号，只是业务使用合法，请保留标签。</p>
       <div className="flex flex-wrap gap-2">{["all","active","pending","excluded"].map(s=>
         <button className={control} key={s} disabled={busy} aria-pressed={s===state} onClick={()=>{filter(s);turn(1);}}>
           {labels[s]} {data?data.counts.find(x=>x.state===s)?.physical??0:"…"}</button>)}
@@ -58,7 +55,8 @@ export function FieldReview({assetId,refresh}:{assetId:string;refresh:()=>void})
       {data&&<>
         <p>{count?.physical??0} 个物理字段 · {count?.labels??0} 个逻辑标签 · 涉及 {count?.apis??0} 个逻辑 API</p>
         <p className="leading-5 text-slate-500">仅修改勾选端口、方向、路径与类型。历史峰值和行为窗口无法逐条重算。关联风险按证据估计，旧记录需核对方向，独立证据仍保留。</p>
-        <div className="divide-y divide-slate-200 dark:divide-slate-800">{data.items.map(f=>
+        {!data.items.length&&<p>{state==="pending"?"没有待复核的字段。":"没有符合条件的字段。"}</p>}
+        <PageViewport page={page} pageSize={data.pageSize} total={count?.physical??0} loading={paging} className="divide-y divide-slate-200 dark:divide-slate-800">{data.items.map(f=>
           <label key={f.id} className="flex cursor-pointer items-start gap-3 py-3 leading-5">
             <Checkbox disabled={busy} checked={selected.includes(f.id)} onChange={()=>select(ids=>ids.includes(f.id)?ids.filter(i=>i!==f.id):[...ids,f.id])}/>
             <span className="min-w-0 flex-1 break-all">
@@ -69,15 +67,15 @@ export function FieldReview({assetId,refresh}:{assetId:string;refresh:()=>void})
               {!f.concern&&f.reviewState==="active"&&<span>建议保留</span>}
               {f.history&&<span className="block">{f.history.actor} · {new Date(f.history.createdAt).toLocaleString()} · {f.reviewReason}</span>}
             </span>
-          </label>)}</div>
+          </label>)}</PageViewport>
+        <Pagination page={page} pageSize={data.pageSize} total={count?.physical??0} compact onPageChange={turn}/>
         {selected.length>0&&<div className="space-y-3">
           <Input value={reason} maxLength={300} placeholder="填写判断依据，请勿填写原始敏感值" onChange={e=>describe(e.target.value)}/>
           <div className="flex flex-wrap items-center gap-2">已选 {selected.length} 项
             {Object.entries({confirmed:"确认类型",pending:"转待复核",excluded:"标记误识别",active:"恢复有效"}).map(([k,v])=>
               <button key={k} className={control} disabled={busy||!reason.trim()} onClick={()=>void change(k)}>{v}</button>)}</div>
         </div>}
-        <Pagination page={page} pageSize={data.pageSize} total={count?.physical??0} compact onPageChange={turn}/>
       </>}
-    </>}
+    {!data&&!error&&<p role="status">正在读取字段…</p>}
   </section>;
 }

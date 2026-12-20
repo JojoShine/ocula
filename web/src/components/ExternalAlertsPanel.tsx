@@ -5,7 +5,7 @@ import {Check,Logs,Network,ScanLine,ShieldCheck,UsersRound} from "lucide-react";
 import {appPath} from "@/lib/app-path";
 import {feedNames,providers,type Provider} from "@/lib/alert-providers";
 import {apiFetch,formatDateTime,FACT_STATUS_LABEL,SEVERITY_LABEL,type PaginationMeta} from "@/lib/ui-types";
-import {Pagination} from "./ui/Pagination";
+import { Pagination, PageViewport, usePageData } from "./ui/Pagination";
 import {Input} from "./ui/Input";
 import {ConfirmButton} from "./ui/ConfirmDialog";
 
@@ -34,15 +34,15 @@ const message=(e:unknown)=>e instanceof Error?e.message:"操作失败，请重�
 function Candidates({id,busy,link}:{id:string;busy:boolean;link:(endpointId:string)=>void}){
   const [q,search]=useState("");
   const [page,turn]=useState(1);
-  const [data,set]=useState<Choices>();
+  const [data,set,paging]=usePageData<Choices>(page,id,q);
   const [error,fail]=useState("");
   useEffect(()=>{
     const controller=new AbortController(),signal=controller.signal;
-    set(undefined);fail("");
+    fail("");
     const timer=setTimeout(()=>{
       const params=new URLSearchParams({candidates:id,q,page:String(page)});
       apiFetch<Choices>(api+"?"+params,{signal}).then(r=>{if(!signal.aborted)set(r);})
-        .catch(e=>{if(!signal.aborted)fail(message(e));});
+        .catch(e=>{if(!signal.aborted){set(undefined);fail(message(e));}});
     },q?220:0);
     return ()=>{controller.abort();clearTimeout(timer);};
   },[id,q,page]);
@@ -50,11 +50,13 @@ function Candidates({id,busy,link}:{id:string;busy:boolean;link:(endpointId:stri
     <Input aria-label="查找关联接口" value={q} onChange={e=>{search(e.target.value);turn(1);}} maxLength={120} placeholder="按业务、主机或接口路径查找"/>
     {error?<p role="alert">{error}</p>:!data?<p className={muted}>正在查找…</p>:<>
       <p className={muted}>{!data.rows.length?"无匹配结果。可搜索已有接口，非 API 告警可保留在待研判列表。":data.exact?"已按主机、方法和路径筛选，请核对端口与业务。":"请核对目标，避免把来源主机关联到业务接口。"}</p>
-      {data.rows.map(e=><div key={e.id} className="flex flex-wrap items-center justify-between gap-2">
+      <PageViewport compact {...data.pagination} loading={paging} className="space-y-3">
+        {data.rows.map(e=><div key={e.id} className="flex flex-wrap items-center justify-between gap-2">
         <span className="break-all font-mono text-xs">{describe(e)}</span>
         <ConfirmButton compact disabled={busy} title="关联已有接口" target={describe(e)}
           description="新风险先进入观察，同一接口和来源规则的后续证据会合并。关联不会确认风险。" confirmLabel="确认关联" onConfirm={()=>link(e.id)}>关联到风险</ConfirmButton>
       </div>)}
+      </PageViewport>
       <Pagination {...data.pagination} onPageChange={turn} compact/>
     </>}
   </div>;
@@ -64,7 +66,7 @@ export function ExternalAlertsPanel({onFact}:{onFact?:(id:string)=>void}){
   const [provider,choose]=useState<Provider>("crowdsec");
   const [status,filter]=useState("pending");
   const [page,turn]=useState(1);
-  const [data,set]=useState<Page>();
+  const [data,set,paging]=usePageData<Page>(page,provider,status);
   const [pending,setPending]=useState<Page["pending"]>();
   const [error,fail]=useState("");
   const [notice,notify]=useState("");
@@ -75,11 +77,10 @@ export function ExternalAlertsPanel({onFact}:{onFact?:(id:string)=>void}){
   const url=api+"?provider="+provider;
   useEffect(()=>{
     const controller=new AbortController(),signal=controller.signal;
-    set(undefined);
     apiFetch<Page>(url+"&status="+status+"&page="+page,{signal}).then(r=>{
       if(!signal.aborted){set(r);setPending(r.pending);}
     })
-      .catch(e=>{if(!signal.aborted)fail(message(e));});
+      .catch(e=>{if(!signal.aborted){set(undefined);fail(message(e));}});
     return ()=>controller.abort();
   },[url,status,page,version]);
   async function run(fn:()=>Promise<void>){
@@ -163,7 +164,7 @@ export function ExternalAlertsPanel({onFact}:{onFact?:(id:string)=>void}){
       </div>
       {!data?<p className={muted}>{error?"请刷新重试":"正在读取告警…"}</p>:<>
         {!data.rows.length&&<p className={muted}>{feedNames[provider]} 在此分类下暂无告警。</p>}
-        <div className="divide-y divide-slate-200 dark:divide-slate-800">
+        <PageViewport {...data.pagination} loading={paging} className="divide-y divide-slate-200 dark:divide-slate-800">
           {data.rows.map(r=><article key={r.id} className="py-4">
             <div className="flex flex-wrap items-center gap-3">
               <div className="min-w-0 flex-1 basis-60 space-y-1">
@@ -180,7 +181,7 @@ export function ExternalAlertsPanel({onFact}:{onFact?:(id:string)=>void}){
             </div>
             {selected===r.id&&<Candidates id={r.id} busy={busy} link={endpointId=>void update("link",{id:r.id,endpointId})}/>}
           </article>)}
-        </div>
+        </PageViewport>
         <Pagination {...data.pagination} onPageChange={n=>{turn(n);select("");}}/>
       </>}
     </section>

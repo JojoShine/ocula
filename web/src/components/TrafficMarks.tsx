@@ -8,7 +8,7 @@ import { apiFetch,formatDateTime as stamp } from "@/lib/ui-types";
 import { Checkbox,Input } from "./ui/Input";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { Select } from "./ui/Select";
-import { Pagination } from "./ui/Pagination";
+import { Pagination, PageViewport, usePageData } from "./ui/Pagination";
 
 const scopes={service:"IP + 协议 + 端口",address:"单个或多个 IP",network:"网络地址段",domain:"关联域名",process:"进程名",session:"仅本窗口这条会话",
   caller:"来源 + 当前接口",source:"API 来源 IP / 网段",endpoint:"当前接口（全部来源）",prefix:"域名 + 路径前缀"};
@@ -143,16 +143,16 @@ function Editor({target:t,rule,incident,refresh,close}:Props&{close:()=>void}){
   </dialog>;
 }
 
-export function MarkRules({agent,revision,refresh}:{agent:string;revision:number;refresh:()=>void}){
+export function MarkRules({agent,revision,refresh,setAgents}:{setAgents:(agents:Ref[])=>void;agent:string;revision:number;refresh:()=>void}){
   const [page,turn]=useState(1);
-  const [data,set]=useState<Data>();
+  const [data,set,paging]=usePageData<Data>(page,agent,revision);
   const [error,fail]=useState("");
   const [remove,ask]=useState<Rule>();
   useEffect(()=>{
-    const c=new AbortController();set(undefined);fail("");
-    apiFetch<Data>(url+"?"+new URLSearchParams({agent,page:String(page)}),{signal:c.signal}).then(set).catch(e=>{if(!c.signal.aborted)fail(err(e));});
+    const c=new AbortController();fail("");
+    apiFetch<Data>(url+"?"+new URLSearchParams({agent,page:String(page)}),{signal:c.signal}).then(r=>{if(!c.signal.aborted){set(r);setAgents(r.agents);}}).catch(e=>{if(!c.signal.aborted){set(undefined);fail(err(e));}});
     return ()=>c.abort();
-  },[agent,revision,page]);
+  },[agent,revision,page,setAgents]);
   async function update(r:Rule,action:string){
     try{await apiFetch(url,{method:"POST",body:JSON.stringify({id:r.id,revision:r.revision,action})});
       if(action==="remove"&&data?.rows.length===1&&page>1)turn(page-1);refresh();
@@ -162,7 +162,8 @@ export function MarkRules({agent,revision,refresh}:{agent:string;revision:number
     <MarkButton label="新建或批量标记" target={{agentId:agent}} refresh={refresh}/>
     {error&&<p role="alert" className="text-rose-500">{error}</p>}
     {data&&!data.total&&<p className={small}>暂无标记。可从流量分类、外联记录或网络会话直接添加。</p>}
-    {data?.rows.map(r=><article className="space-y-3 rounded-xl border p-4 dark:border-slate-800" key={r.id}>
+    <PageViewport page={page} pageSize={12} total={data?.total??0} loading={paging} className="space-y-4">
+      {data?.rows.map(r=><article className="space-y-3 rounded-xl border p-4 dark:border-slate-800" key={r.id}>
       <div className="flex flex-wrap items-center gap-3"><Labels row={{mark:r.spec}}/><b>{!r.enabled?"已停用":r.until&&Date.parse(r.until)<=Date.now()?"已到期":"生效中"}</b>
         {data.agents.find(a=>a.id===r.agentId)?.name} · {data.businesses.find(b=>b.id===r.spec.businessId)?.name??"未关联业务"}</div>
       <p className="break-all">{scopes[r.spec.scope]} · {r.spec.host} {r.spec.values.join(" · ")} {r.spec.protocol} {r.spec.port} {r.spec.category&&trafficNames[r.spec.category]} {r.spec.zone==="internal"&&"内网"}</p>
@@ -173,6 +174,7 @@ export function MarkRules({agent,revision,refresh}:{agent:string;revision:number
         <button className={btn} onClick={()=>ask(r)}>移除</button>
       </div>
     </article>)}
+    </PageViewport>
     {data&&data.total>12&&<Pagination page={page} total={data.total} pageSize={12} onPageChange={turn}/>}
     {remove&&<ConfirmDialog title="移除标记规则" target={remove.spec.name} description="原始数据与操作审计继续保留。" confirmLabel="移除" onDismiss={()=>ask(undefined)} onConfirm={()=>update(remove,"remove")}/>}
   </div>;

@@ -13,12 +13,15 @@ export type Control=z.infer<typeof controlSchema>;
 export const valuesSchema=z.record(z.number().finite());
 export type Values=z.infer<typeof valuesSchema>;
 export const referenceSchema=z.object({
-  days:z.number(),windows:z.number(),state:z.enum(["waiting","learning","initial","stable"]),
+  days:z.number(),windows:z.number(),state:z.enum(["waiting","learning","observe","basic","initial","stable","mature"]),
+  classification:z.array(z.string()).optional(),
+  basis:z.enum(["hour","band","recent"]).optional(),confidence:z.enum(["high","medium","low"]).optional(),
+  elapsed:z.number().optional(),eligible:z.number().optional(),eligibleDays:z.number().optional(),observationOnly:z.boolean().optional(),
   metrics:z.record(z.object({low:z.number(),median:z.number(),high:z.number(),n:z.number(),days:z.number()})),
   usual:z.array(z.string()),recent:z.array(z.number()),span:z.number(),
 });
 export type Reference=z.infer<typeof referenceSchema>;
-export const stages={waiting:"等待采集",learning:"学习中",initial:"初步有效",stable:"稳定运行"};
+export const stages={waiting:"等待采集",learning:"学习中",observe:"初始观察",basic:"基础基线",initial:"初步基线",stable:"稳定基线",mature:"成熟基线"};
 export const metrics:Record<string,[string,string,number]>={
   requests:["请求","次",100],sources:["来源 IP","个",20],actors:["凭据主体","个",20],apis:["接口","个",10],systems:["业务","个",3],
   sensitive:["不同高敏值","个",20],downloads:["下载","次",3],bytes:["响应量","B",5242880],errors:["错误率","%",10],
@@ -52,11 +55,44 @@ function quantile(v:number[],q:number){
   const offset=(v.length-1)*q,i=Math.floor(offset);
   return v[i]+((v[i+1]??v[i])-v[i])*(offset-i);
 }
+// Sorted, admitted timestamps only. Select before loading potentially large metric and feature payloads.
+export function referencePlan(times:number[],at:number,c:Control,span:number,observationOnly=false){
+  const cut=Math.min(at,c.frozen??at);
+  const activity=activeMode(c,at)==="activity";
+  const from=Math.max(c.since??0,cut-span*day,activity?c.from??0:0);
+  const valid=times.filter(t=>t>=from&&t+step<=cut&&(activeMode(c,t)==="activity")===activity);
+  const eligible=valid.length,elapsed=eligible?cut-valid[0]:0;
+  const date=(t:number)=>Math.floor((t+28800000)/day);
+  const distinct=(ts:number[])=>new Set(ts.map(date)).size;
+  const eligibleDays=distinct(valid);
+  const state:Reference["state"]=!eligible?"waiting":eligible<6||elapsed<6*step?"learning":
+    observationOnly||elapsed<day?"observe":eligibleDays<3||elapsed<3*day?"basic":
+    eligible<12||elapsed<7*day?"initial":eligibleDays<30?"stable":"mature";
+  const target=periodAt(at,c),band=target.slice(0,target.lastIndexOf(" · "));
+  const exact:number[]=[],similar:number[]=[];
+  let hour=-1,period="";
+  if(!observationOnly&&eligibleDays>=3)for(const t of valid){
+    if(date(t)===date(at))continue;
+    if(Math.floor(t/3600000)!==hour){hour=Math.floor(t/3600000);period=periodAt(t,c);}
+    if(period===target&&c.start===undefined)exact.push(t);
+    if(period.slice(0,period.lastIndexOf(" · "))===band)similar.push(t);
+  }
+  const enough=(ts:number[])=>ts.length>=6&&distinct(ts)>=3;
+  const basis:NonNullable<Reference["basis"]>=enough(exact)?"hour":enough(similar)?"band":"recent";
+  const selected=basis==="hour"?exact:basis==="band"?similar.slice(-3*288):valid.slice(-288);
+  const confidence:NonNullable<Reference["confidence"]>=basis==="hour"?"high":basis==="band"?"medium":"low";
+  return {times:selected,info:{span,state,eligible,eligibleDays,elapsed,basis,confidence,observationOnly,
+    days:distinct(selected),windows:selected.length}};
+}
+
 export function reference(history:History[],at:number,control:Control,span:number):Reference{
-  const cut=Math.min(at,control.frozen??at);
-  const rows=history.filter(h=>["ready","normal"].includes(h.decision)&&+h.at>=Math.max(control.since??0,cut-span*day)
-    &&+h.at+step<=cut && localDay(+h.at)!==localDay(at) && periodAt(+h.at,control)===periodAt(at,control));
-  const days=new Set(rows.map(h=>localDay(+h.at))).size,windows=rows.length;
+  const rows=history.filter(h=>["ready","normal"].includes(h.decision)).sort((a,b)=>+a.at-+b.at);
+  const plan=referencePlan(rows.map(r=>+r.at),at,control,span);
+  const selected=new Set(plan.times);
+  return summarize(rows.filter(h=>selected.has(+h.at)),plan.info);
+}
+
+export function summarize(rows:History[],info:ReturnType<typeof referencePlan>["info"]):Reference{
   const stats:Reference["metrics"]={};
   const popularity=new Map<string,number>();
   for(const h of rows)for(const f of h.features)popularity.set(f,1+(popularity.get(f)??0));
@@ -66,29 +102,48 @@ export function reference(history:History[],at:number,control:Control,span:numbe
     const v=valid.map(h=>h.values[k]).sort((a,b)=>a-b);
     stats[k]={low:quantile(v,.1),median:quantile(v,.5),high:quantile(v,.9),n:v.length,days:new Set(valid.map(h=>localDay(+h.at))).size};
   }
-  return {days,windows,span,state:windows>=12&&days>=(span===7?3:7)?"stable":windows>=6&&days>=3?"initial":windows?"learning":"waiting",
+  return {...info,
     metrics:stats,usual:[...popularity].sort((a,b)=>b[1]-a[1]).slice(0,16).map(([k])=>k),
     recent:rows.slice(-24).map(r=>+r.at)};
 }
 
+export function metricReady(b:Reference["metrics"][string],ref:Reference){
+  return b.n>=6&&(ref.basis==="recent"||b.days>=3);
+}
+
 export function deviations(values:Values,ref:Reference){
   const reasons:string[]=[];
+  const recent=ref.basis==="recent",early=ref.state==="observe";
   for(const [key,n] of Object.entries(values)){
     const b=ref.metrics[key],spec=metrics[key];
-    if(!b||!spec||b.n<6||b.days<3||n<spec[2]||n<=b.high)continue;
-    if(spec[1]==="%"?n-b.median<10:n<Math.max(1,b.median)*(key==="requests"?5:4))continue;
-    reasons.push(spec[0]+(b.median>0?"达到同期中位数的 "+(n/b.median).toFixed(1)+" 倍":"从同期中位数 0 升高"));
+    if(!b||!spec||!metricReady(b,ref)||n<spec[2]||n<=b.high)continue;
+    const factor=early?8:recent?6:key==="requests"?5:4;
+    if(spec[1]==="%"?n-b.median<(early?25:recent?15:10):n<Math.max(1,b.median)*factor)continue;
+    reasons.push(spec[0]+(b.median>0?"达到参考中位数的 "+(n/b.median).toFixed(1)+" 倍":"从参考中位数 0 升高"));
   }
   return reasons;
 }
 
-export function learningProgress(days:number,windows:number,span:number){
-  const initial=days<3||windows<6;
-  const d=Math.max(0,(initial||span===7?3:7)-days);
-  const w=Math.max(0,(initial?6:12)-windows);
-  if(!d&&!w)return "已达稳定条件";
-  return (initial?"初步生效还需":"已初步生效，稳定还需")+[d?d+" 个同类日期":"",w?w+" 个有效窗口":""].filter(Boolean).join("、");
+export function learningProgress(ref:Pick<Reference,"elapsed"|"eligible"|"days"|"windows"|"observationOnly">){
+  if(ref.eligible==null)return "历史同期 · "+ref.days+" 天 / "+ref.windows+" 个窗口";
+  const ms=ref.elapsed??0,d=Math.floor(ms/day),h=Math.floor(ms%day/3600000);
+  const duration=d?d+" 天 "+h+" 小时":h?h+" 小时 "+Math.floor(ms%3600000/60000)+" 分钟":Math.floor(ms/60000)+" 分钟";
+  return (ref.observationOnly?"独立观察":"已积累")+" "+duration+" · "+ref.eligible+" 个有效窗口";
 }
+export function nextStage(ref:Reference){
+  if(ref.eligible==null)return "";
+  if(ref.observationOnly)return "仅单独观察，请先核实流量用途";
+  switch(ref.state){
+    case "waiting":return "等待首个合格窗口";
+    case "learning":return "初始观察需要 6 个有效窗口";
+    case "observe":return "积累满 24 小时后建立基础基线";
+    case "basic":return "初步基线需要满 3 天且有 3 个有效日，已有 "+ref.eligibleDays+" 天";
+    case "initial":return "稳定基线需要满 7 天且有 12 个有效窗口";
+    case "stable":return "成熟基线需要 30 个有效日，已有 "+ref.eligibleDays+" 天";
+    case "mature":return "按最近 30 天滚动更新";
+  }
+}
+
 export function blockerHelp(blockers:string[]){
   const hints=new Set<string>();
   for(const b of blockers){

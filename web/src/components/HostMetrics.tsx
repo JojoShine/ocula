@@ -43,8 +43,8 @@ function Readings({ title, rows }: { title: string; rows: [string, string][] }) 
 function SummaryMeter({ title, pct, color }: { title: string; pct?: number; color: string }) {
   return <span className="min-w-0">
     <span className={"block " + muted}>{title}</span>
-    <span className="my-2 block text-base font-semibold sm:text-xl">{value(pct, "%")}</span>
-    <span className="block h-1.5 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+    <strong className="block text-lg">{value(pct, "%")}</strong>
+    <span className="mt-1 block h-1 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
       {pct !== undefined && <span className={"block h-full rounded-full " + color} style={{ width: pct + "%" }} />}
     </span>
   </span>;
@@ -88,19 +88,22 @@ export function HostMetrics({ item, onSelect }: { item: Item; onSelect?: () => v
     <span className="h-1.5 w-1.5 rounded-full bg-current" />{status}
   </span>;
   if (onSelect) return <button type="button" id={id}
-    className={panel+" group min-w-0 space-y-5 text-left transition hover:border-cyan-500 hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"}
+    className="flex min-w-0 flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 text-left text-sm transition hover:border-cyan-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500 dark:border-slate-800 dark:bg-slate-900"
     onClick={onSelect}>
-    <span className="flex flex-wrap items-center justify-between gap-3">
-      <span className="flex min-w-0 items-center gap-3">
-        <span className="rounded-xl bg-cyan-50 p-2.5 text-cyan-700 dark:bg-cyan-950 dark:text-cyan-300"><Server size={19}/></span>
-        <span className="min-w-0 break-all">
-          <span className="block font-semibold">{name}</span>
-          <span className={muted}>{source}</span>
+    <span className="space-y-1">
+      <span className="flex items-center justify-between gap-2">
+        <span className="flex min-w-0 items-center gap-2">
+          <Server size={18} className="shrink-0 text-cyan-600"/>
+          <strong className="truncate text-base" title={name}>{name}</strong>
         </span>
+        <span className="shrink-0">{badge}</span>
       </span>
-      {badge}
+      <span className={muted+" flex items-center justify-between gap-2"}>
+        <span className="truncate" title={source}>{source}</span>
+        <span className="shrink-0">TCP {value(v.tcp)}</span>
+      </span>
     </span>
-    <span className="grid grid-cols-3 gap-4">
+    <span className="mt-auto grid grid-cols-3 gap-3">
       <SummaryMeter title="CPU" pct={v.cpuPct} color="bg-cyan-500"/>
       <SummaryMeter title="内存" pct={memory} color="bg-indigo-400"/>
       <SummaryMeter title="根分区" pct={disk} color="bg-teal-500"/>
@@ -108,11 +111,10 @@ export function HostMetrics({ item, onSelect }: { item: Item; onSelect?: () => v
     <span className="flex flex-wrap items-center justify-between gap-2 text-xs">
       <span className="inline-flex items-center gap-1"><ArrowDown size={14} className="text-cyan-500"/>入站 {rate(v.rxBps,true)}</span>
       <span className="inline-flex items-center gap-1"><ArrowUp size={14} className="text-teal-500"/>出站 {rate(v.txBps,true)}</span>
-      <span>TCP {value(v.tcp)}</span>
     </span>
     <span className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
       <span className={muted}>快照 {time}</span>
-      <span className="inline-flex items-center gap-1 text-sm font-medium text-cyan-700 dark:text-cyan-300">查看详情<ChevronRight size={16} /></span>
+      <span className="inline-flex items-center gap-1 text-cyan-700 dark:text-cyan-300">查看详情<ChevronRight size={15} /></span>
     </span>
   </button>;
   return <section className="space-y-4 break-words">

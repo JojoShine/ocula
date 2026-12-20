@@ -4,10 +4,10 @@ import { useEffect,useState } from "react";
 import { Activity,ChevronRight,RefreshCw,Search } from "lucide-react";
 import { apiFetch,formatTraffic } from "@/lib/ui-types";
 import { trafficNames } from "@/lib/traffic-class";
-import { blockerHelp,learningProgress,activeMode,decisions,dimensions,metrics,stages,type Control,type Dimension,type Reference,type Values } from "@/lib/baseline-rules";
+import { blockerHelp,learningProgress,nextStage,metricReady,activeMode,decisions,dimensions,metrics,stages,type Control,type Dimension,type Reference,type Values } from "@/lib/baseline-rules";
 import { Input } from "./ui/Input";
 import { Select } from "./ui/Select";
-import { Pagination } from "./ui/Pagination";
+import { Pagination, PageViewport, usePageData } from "./ui/Pagination";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 
 const url="/api/v1/baselines";
@@ -20,7 +20,7 @@ const states:Record<string,string>={...stages,pending:"偏离待核实",blocked:
 const actions:Record<string,string>={normal:"确认正常并纳入学习",exclude:"排除此样本",incident:"确认风险并转事件",known:"标记已知业务依赖",
   activity:"临时业务活动",watch:"持续观察，暂停学习",clear:"解除标记或活动",hours:"设置业务时段",freeze:"冻结学习",resume:"恢复学习",rebuild:"重新建立基线"};
 const descriptions:Record<string,string>={
-  normal:"仅放行当前窗口，后续同期计算生效。",exclude:"当前窗口将从后续学习中排除。",incident:"该窗口将永久隔离，通知负责业务的处置人员。",
+  normal:"仅放行当前窗口，后续参考值计算生效。",exclude:"当前窗口将从后续学习中排除。",incident:"该窗口将永久隔离，通知负责业务的处置人员。",
   known:"减少重复的首次外联提示。外发激增和独立规则继续检测。",activity:"从现在起单独学习活动时段，到期恢复普通基线。",
   watch:"指定天数内继续检测，期间样本不自动参与学习。",clear:"恢复普通学习规则，保留过往研判。",
   hours:"按北京时间设置，支持跨午夜。自定义后按同类日期的业务、非工作与夜间时段分别学习。",freeze:"保留当前参考样本，继续检测。冻结期间的窗口不自动回填。",
@@ -35,7 +35,7 @@ function display(key:string,n:number){
 }
 type Named={id:string;name:string};
 type Obj={id:string;kind:Dimension;cohort:string;label:string;zone:string;latest:string;businessId:string|null;revision:number;control:Control};
-type Row=Obj&{status:string;pending:number;peak:number;node:string;days:number;windows:number;period:string;blockers:string[]};
+type Row=Obj&Pick<Reference,"eligible"|"elapsed"|"observationOnly">&{state:string;status:string;pending:number;peak:number;node:string;days:number;windows:number;period:string;blockers:string[]};
 type List={agents:Named[];rows:Row[];counts:{rechecking:number;objects:number;covered:number;stable:number;pending:number;learning:number;blocked:number;total:number;latest:string|null}[]};
 type Sample={at:string;period:string;decision:string;priority:number;features:string[];values:Values;reference:Reference;reasons:string[];blockers:string[];revision:number;incidentId:string|null};
 type Detail={obj:Obj;businesses:Named[];samples:Sample[];total:number;audit:{createdAt:string;actor:string;action:string;detailJson:{note:string;at?:string}}[]};
@@ -48,7 +48,7 @@ function Trend({samples,metric}:{samples:Sample[];metric:string}){
   if(!rows.length)return null;
   const max=Math.max(1,...rows.flatMap(r=>[r.values[metric],r.reference.metrics[metric]?.high??0]));
   return <div className="space-y-2">
-    <div className="flex flex-wrap justify-between gap-1 text-xs"><b>{metrics[metric][0]}趋势</b><span className={muted}>本页窗口 · <span className={accent}>实际值</span> / <span className={warn}>同期中位数</span></span></div>
+    <div className="flex flex-wrap justify-between gap-1 text-xs"><b>{metrics[metric][0]}趋势</b><span className={muted}>本页窗口 · <span className={accent}>实际值</span> / <span className={warn}>参考中位数</span></span></div>
     <div className="flex h-24 items-end gap-2 border-b border-slate-300 dark:border-slate-700">
       {rows.map(r=>{
         const b=r.reference.metrics[metric];
@@ -122,10 +122,10 @@ function Manage({data,sample,refresh}:{data:Detail;sample:Sample;refresh:()=>voi
 
 function Inspector({row,refresh}:{row:Row;refresh:()=>void}){
   const [pending,only]=useState(row.pending>0),[page,turn]=useState(1),[index,select]=useState(0);
-  const [data,show]=useState<Detail>(),[error,fail]=useState(""),[metric,pick]=useState("");
+  const [data,show,paging]=usePageData<Detail>(page,row.id,pending),[error,fail]=useState(""),[metric,pick]=useState("");
   useEffect(()=>{
     const c=new AbortController();
-    show(undefined);fail("");select(0);
+    fail("");select(0);
     apiFetch<Detail>(url+"?id="+row.id+"&page="+page+(pending?"&pending=1":""),{signal:c.signal})
       .then(v=>{if(!c.signal.aborted)show(v);}).catch(e=>{if(!c.signal.aborted)fail(err(e));});
     return ()=>c.abort();
@@ -139,15 +139,22 @@ function Inspector({row,refresh}:{row:Row;refresh:()=>void}){
     {row.pending>0&&<div className="flex gap-2">{[true,false].map(v=><button key={String(v)} aria-pressed={pending===v}
       className={button+(pending===v?" "+accent+" bg-cyan-500/10":"")} onClick={()=>{only(v);turn(1);}}>{v?"待核实 "+row.pending:"全部窗口"}</button>)}</div>}
     {error?<p role="alert">{error}</p>:!data?<p>正在读取样本…</p>:!s?<p>本页没有记录，请刷新。</p>:<>
-      <Select ariaLabel="查看历史样本" value={String(index)} onChange={v=>select(Number(v))}
-        options={data.samples.map((r,i)=>({value:String(i),label:stamp(r.at)+" 起 · "+decisions[r.decision]+" · "+r.period}))}/>
       {data.total>12&&<Pagination compact total={data.total} page={page} pageSize={12} onPageChange={turn}/>}
+      <Select disabled={paging} ariaLabel="查看历史样本" value={String(index)} onChange={v=>select(Number(v))}
+        options={data.samples.map((r,i)=>({value:String(i),label:stamp(r.at)+" 起 · "+decisions[r.decision]+" · "+r.period}))}/>
+      {paging?<p role="status">正在读取样本…</p>:<>
       <div className="space-y-1 rounded-lg bg-slate-400/5 p-3 text-xs leading-5">
         <b className={s.priority?warn:accent}>{decisions[s.decision]}{s.priority>0?" · "+["","一般","重点","优先调查"][s.priority]:""}</b>
+        {s.reference.classification?.length?<p>分类依据 · {s.reference.classification.join("、")}</p>:
+          row.cohort==="unknown"&&<p>该历史窗口未保存分类依据，可在「行为分析 → 流量分类」查看访问记录。</p>}
         {s.reasons.map(v=><p key={v}>{v}</p>)}
-        {!!s.blockers.length&&<p className={warn}>不进入学习 · {s.blockers.join("、")}。{blockerHelp(s.blockers)}。</p>}
-        <p>窗口开始前 {s.reference.span} 天 · 同期 {s.reference.days} 天 / {s.reference.windows} 个有效窗口
-           · {learningProgress(s.reference.days,s.reference.windows,s.reference.span)}</p>
+        {!!s.blockers.length&&<p className={warn}>不纳入正常基线 · {s.blockers.join("、")}。{blockerHelp(s.blockers)}。</p>}
+        <p>{stages[s.reference.state]} · {learningProgress(s.reference)}</p>
+        {!row.control.frozen&&<p className={muted}>{nextStage(s.reference)}</p>}
+        {s.reference.basis&&s.reference.confidence&&s.reference.windows>0&&<p>
+          本次参考 · {{hour:"同类日期同一小时",band:"同类日期相同时段",recent:"近期历史"}[s.reference.basis]}
+          （{{high:"高",medium:"中",low:"低"}[s.reference.confidence]}置信度） · {s.reference.days} 天 / {s.reference.windows} 个窗口
+          {s.reference.observationOnly&&" · 仅参考用途待核实的流量"}</p>}
         {s.incidentId&&<a className={accent} href={"#incident="+s.incidentId}>查看关联事件 →</a>}
       </div>
       <div className="overflow-auto">
@@ -155,25 +162,26 @@ function Inspector({row,refresh}:{row:Row;refresh:()=>void}){
           <thead className={muted}><tr>{["指标","当前","中位数","参考区间","有效窗口","偏离倍数"].map((v,i)=>
             <th key={v} className={"px-2 py-2 font-medium "+(!i?"text-left":"")}>{v}</th>)}</tr></thead>
           <tbody>{keys.map(k=>{
-            const b=s.reference.metrics[k],n=s.values[k],ready=b&&b.days>=3&&b.n>=6;
+            const b=s.reference.metrics[k],n=s.values[k],ready=b&&metricReady(b,s.reference);
             return <tr key={k} className={"border-t border-slate-200 dark:border-slate-800 "+(selected===k?"bg-cyan-500/5":"")}>
               <td className="text-left"><button className={"px-2 py-3 "+accent} onClick={()=>pick(k)}>{metrics[k][0]}</button></td>
               {[display(k,n),b?display(k,b.median):"—",b?display(k,b.low)+" – "+display(k,b.high):"—",b?.n??0,
-                !ready?learningProgress(b?.days??0,b?.n??0,s.reference.span).replace("初步生效还需","还差 "):b.median?num(n/b.median)+" 倍":n?"从 0 增长":"持平"].map((v,i)=><td className="px-2 py-3" key={i}>{v}</td>)}
+                !ready?(b&&b.n>=6?"参考日期不足":(b?.n??0)+" / 6 个窗口"):b.median?num(n/b.median)+" 倍":n?"从 0 增长":"持平"].map((v,i)=><td className="px-2 py-3" key={i}>{v}</td>)}
             </tr>;
           })}</tbody>
         </table>
       </div>
-      <p className={muted}>点指标查看趋势。参考区间取同期第 10 至 90 百分位，少于 3 天或 6 个有效窗口时仅供观察。</p>
+      <p className={muted}>点指标查看趋势。区间取参考样本的第 10 至 90 百分位。每项指标至少需要 6 个有效窗口，使用近期历史时仅提示更明显的偏离。</p>
       {selected&&<Trend samples={data.samples} metric={selected}/>}
       {!!(s.features.length||s.reference.usual.length)&&<details className="space-y-2 text-xs leading-5">
         <summary className="cursor-pointer">当前与常见通信、接口或来源</summary>
-        <p className="break-all">当前 · {s.features.join("、")||"暂无"}</p><p className="break-all">同期常见 · {s.reference.usual.join("、")||"尚无历史"}</p>
+        <p className="break-all">当前 · {s.features.join("、")||"暂无"}</p><p className="break-all">参考窗口常见 · {s.reference.usual.join("、")||"尚无历史"}</p>
       </details>}
       <Manage key={s.at} sample={s} data={data} refresh={refresh}/>
       <details className="space-y-2 text-xs leading-5"><summary className="cursor-pointer">最近操作 · {data.audit.length}</summary>
         {data.audit.map((a,i)=><p key={i} className="break-all">{stamp(a.createdAt)} · {a.actor} · {a.action==="baseline.recheck"?"自动重评":actions[a.action.slice(9)]}
           {a.detailJson.at&&" · 样本 "+stamp(a.detailJson.at)} · {a.detailJson.note}</p>)}</details>
+      </>}
     </>}
   </section>;
 }
@@ -205,12 +213,13 @@ export default function BaselinesTab(){
       </div>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
         {([["基线对象",stats?.objects],["有效覆盖率",stats?.objects?num(stats.covered*100/stats.objects)+"%":"—"],
-          ["学习中",stats?.learning],["稳定运行",stats?.stable],["偏离待核实",stats?.pending],["样本隔离",stats?.blocked]] as const)
+          ["学习与观察",stats?.learning],["稳定及成熟",stats?.stable],["偏离待核实",stats?.pending],["样本隔离",stats?.blocked]] as const)
           .map(([k,v])=><div className="space-y-2 rounded-lg bg-slate-400/5 p-3" key={k}>
             <p className={muted}>{k}</p><p className={"text-xl font-semibold tabular-nums "+(k==="有效覆盖率"?accent:k==="偏离待核实"&&v?warn:"")}>{v??"—"}</p>
           </div>)}
       </div>
-      <p className={muted}>有效覆盖 {stats?.covered??0} / {stats?.objects??0}。每 5 分钟汇总一次，至少积累 3 个同类日期、6 个有效窗口后才能比较。当天数据不作当天参考，隔离仅针对对应窗口。
+      <p className={muted}>30 分钟初始观察 → 24 小时基础基线 → 3 天初步基线 → 7 天稳定基线 → 30 个有效日成熟基线。达到基础基线后计入覆盖，样本不足时顺延。</p>
+      <p className={muted}>有效覆盖 {stats?.covered??0} / {stats?.objects??0}。每 5 分钟汇总，满 6 个有效窗口后开始观察。优先比较同类日期的同一小时，其次比较相同时段，样本不足时参考近期历史。
         {!!stats?.rechecking&&<span className={accent}> 正在重评历史记录，还剩 {stats.rechecking} 个节点窗口。</span>}</p>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Select ariaLabel="基线维度" value={filters.kind} onChange={kind=>changes({kind})} options={options({"":"全部维度",...dimensions})}/>
@@ -219,12 +228,12 @@ export default function BaselinesTab(){
         <Input type="search" aria-label="搜索基线对象" placeholder="搜索业务、地址、接口或进程" maxLength={100} leftIcon={<Search size={15}/>} value={filters.q} onChange={e=>changes({q:e.target.value})}/>
       </div>
     </section>
-    {error?<p className={warn} role="alert">{error}</p>:loading?<p role="status">正在读取基线…</p>:!current||!data||!stats?
+    {error?<p className={warn} role="alert">{error}</p>:loading&&!data?<p role="status">正在读取基线…</p>:!current||!data||!stats?
       <section className={panel+" p-8 text-center"}>暂无符合条件的基线对象。请检查筛选条件和采集状态，首个完整窗口入库后刷新查看。
         {page>1&&<button className={button} onClick={()=>turn(1)}>回到首页</button>}</section>:
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <div className={panel+" space-y-3 p-3"}>
-          <div className="max-h-[68vh] space-y-2 overflow-auto p-1">
+          <PageViewport page={page} pageSize={12} total={stats.total} loading={loading} className={(stats.total>12?"":"max-h-[68vh] ")+"space-y-2 overflow-auto p-1"}>
             {data.rows.map(r=>{
               const active=current.id===r.id;
               return <button key={r.id} aria-pressed={active} onClick={()=>select(r.id)}
@@ -233,13 +242,13 @@ export default function BaselinesTab(){
                   <span className={r.peak?warn:accent}>{states[r.status]}{r.pending>0&&" · "+r.pending}</span></span>
                 <strong className="flex items-center justify-between gap-2"><span className="line-clamp-2 break-all">{r.label}</span><ChevronRight className="shrink-0" size={16}/></strong>
                 <span className={"block "+muted}>{r.node} · {stamp(r.latest)}</span>
-                <span className={"block "+muted}>{r.blockers[0]??learningProgress(r.days,r.windows,["network","process"].includes(r.kind)?7:30)}</span>
+                <span className={"block "+muted}>{r.state==="waiting"?(r.blockers[0]??"等待新的完整窗口"):r.state==="frozen"?"暂停积累，继续检测":learningProgress(r)}</span>
               </button>;
             })}
-          </div>
+          </PageViewport>
           <Pagination compact page={page} pageSize={12} total={stats.total} onPageChange={p=>{turn(p);select("");}}/>
         </div>
-        <Inspector key={current.id+":"+rev} row={current} refresh={()=>update(v=>v+1)}/>
+        {!loading&&<Inspector key={current.id+":"+rev} row={current} refresh={()=>update(v=>v+1)}/>}
       </div>}
   </div>;
 }

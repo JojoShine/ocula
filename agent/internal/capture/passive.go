@@ -112,3 +112,36 @@ func passivePair(req *parsedHTTPReq, headers http.Header, response string) *prot
 	}
 	return pair
 }
+
+// Route approval is limited to the existing packet policy. It never grants passive body inspection.
+func approvedPacketRoute(p *protocol.ReportingPolicy, req *parsedHTTPReq, port uint16) string {
+	if !p.Packets || !time.Now().Before(p.Until) || port == 0 || req.encodedPath || !strings.EqualFold(req.authority, req.host) {
+		return ""
+	}
+	observed := req.rawPath
+	if !strings.HasPrefix(observed, "/") || (observed != "/" && path.Clean(observed) != strings.TrimSuffix(observed, "/")) || strings.ContainsAny(observed, "\\%;?#\x00") {
+		return ""
+	}
+	id := ""
+	for _, r := range p.ProxyScopes {
+		if r.Port != port || !strings.EqualFold(req.host, r.Host) || r.BackendPrefix == "" || r.PublicPrefix == "" {
+			continue
+		}
+		prefix := strings.TrimSuffix(r.BackendPrefix, "/")
+		if observed != prefix && !strings.HasPrefix(observed, prefix+"/") {
+			continue
+		}
+		if id != "" {
+			return ""
+		}
+		mapped := *req
+		mapped.rawPath = r.PublicPrefix + strings.TrimPrefix(observed, prefix)
+		for _, scope := range p.Scopes {
+			if scope.Port == 0 && scope.Host == r.Host && passiveScope(StreamConfig{RawEvidenceHost: scope.Host, PassiveHTTPPaths: []string{scope.Path}}, &mapped) {
+				id = r.ID
+				break
+			}
+		}
+	}
+	return id
+}

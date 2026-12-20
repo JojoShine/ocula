@@ -438,13 +438,33 @@ export function detectSensitiveInString(
   return matches;
 }
 
+// Older Agents may send opaque tokens that do not match the JWT signature.
+// Drop malformed session snippets if the value boundary cannot be established.
+const sessionLabel=/(?:token|session[-_]?id|authorization|cookie)["']?\s*:/i;
+const sessionQuery=/(\b[a-z0-9_.-]*(?:token|session[-_]?id|authorization|cookie)=)[^&\s]+/gi;
+export function maskSessionFields(input:string):string {
+  const text=input.replace(sessionQuery,"$1[REDACTED_SECRET]");
+  if(!sessionLabel.test(text) && !text.includes("\\u"))return text;
+  if(/^\s*[\[{]/.test(text)){
+    try{
+      const parsed=JSON.parse(text);
+      return JSON.stringify(parsed,(key,value)=>{
+        if(/(?:token|session[-_]?id|authorization|cookie)$/i.test(key))return "[REDACTED_SECRET]";
+        if(typeof value==="string" && sessionLabel.test(value))return "[REDACTED_SECRET]";
+        return value;
+      });
+    }catch{return "[REDACTED_SECRET]";}
+  }
+  return sessionLabel.test(text)?"[REDACTED_SECRET]":text;
+}
+
 /**
  * Defense-in-depth sanitizer: replaces every plaintext sensitive secret or PII in arbitrary text
  * with its irreversible masked form.
  */
 export function sanitizeText(input: string): string {
   if (!input) return input;
-  let out = input;
+  let out = maskSessionFields(input);
 
   // 1. PEM private keys
   out = out.replace(PEM_PRIVATE_KEY_GLOBAL, (m) => maskValue("private_key", m));

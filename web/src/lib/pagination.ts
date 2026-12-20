@@ -112,29 +112,26 @@ export function getVisiblePageNumbers(
     ? Math.max(0, Math.trunc(siblingCount))
     : 1;
 
-  const pageSet = new Set<number>([1, safeTotal]);
-  const windowStart = Math.max(1, safeCurrent - safeSiblings);
-  const windowEnd = Math.min(safeTotal, safeCurrent + safeSiblings);
-  for (let p = windowStart; p <= windowEnd; p += 1) {
-    pageSet.add(p);
-  }
+  // Keep a constant number of slots, including both end pages and gaps.
+  const slots = safeSiblings * 2 + 5;
+  if (safeTotal <= slots) return Array.from({ length: safeTotal }, (_, i) => i + 1);
+  const left = safeCurrent > safeSiblings + 3;
+  const right = safeCurrent < safeTotal - safeSiblings - 2;
+  const start = !left ? 2 : !right ? safeTotal - slots + 3 : safeCurrent - safeSiblings;
+  const end = !right ? safeTotal - 1 : !left ? slots - 2 : safeCurrent + safeSiblings;
+  const tokens: PageToken[] = [1];
+  if (left) tokens.push("ellipsis");
+  for (let n = start; n <= end; n++) tokens.push(n);
+  if (right) tokens.push("ellipsis");
+  return [...tokens, safeTotal];
+}
 
-  const sortedPages = Array.from(pageSet).sort((a, b) => a - b);
-  const tokens: PageToken[] = [];
-
-  for (let i = 0; i < sortedPages.length; i += 1) {
-    const current = sortedPages[i];
-    if (i > 0) {
-      const prev = sortedPages[i - 1];
-      const gap = current - prev - 1;
-      if (gap === 1) {
-        tokens.push(prev + 1);
-      } else if (gap > 1) {
-        tokens.push("ellipsis");
-      }
-    }
-    tokens.push(current);
-  }
-
-  return tokens;
+// Only reuse the layout while switching pages of the same filtered list.
+export function samePageScope(previous: string, next: string) {
+  const scope = (query: string) => {
+    const params = new URLSearchParams(query);
+    params.delete("page");
+    return params.toString();
+  };
+  return previous === next || scope(previous) === scope(next);
 }

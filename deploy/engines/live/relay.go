@@ -21,13 +21,45 @@ import (
 )
 
 type config struct {
-	Server  string
-	Base    string
-	Address string
-	Port    int
-	Host    string
-	Paths   []string
+	Server string
+	Base   string
+	route
+	Routes []route
 }
+type route struct {
+	Address   string
+	Port      int
+	Host      string
+	Paths     []string
+	Dedicated bool
+}
+
+func (c config) valid() bool {
+	if endpointFor(c) == "" {
+		return false
+	}
+	routes := c.Routes
+	if len(routes) == 0 {
+		if c.Dedicated {
+			return false
+		}
+		routes = []route{c.route}
+	} else if c.Address != "" || c.Port != 0 || c.Host != "" || len(c.Paths) > 0 {
+		return false
+	}
+	for _, r := range routes {
+		if net.ParseIP(r.Address).To4() == nil || r.Port < 1 || r.Port > 65535 || r.Host == "" || len(r.Paths) == 0 {
+			return false
+		}
+		for _, p := range r.Paths {
+			if !strings.HasPrefix(p, "/") || path.Clean(p) != p || (p == "/") != r.Dedicated {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 type event struct {
 	Kind       string `json:"event_type"`
 	Timestamp  string `json:"timestamp"`
@@ -78,6 +110,18 @@ type summary struct {
 }
 
 func project(e event, c config) (summary, bool) {
+	if len(c.Routes) == 0 {
+		return projectRoute(e, c.route)
+	}
+	for _, r := range c.Routes {
+		if out, ok := projectRoute(e, r); ok {
+			return out, true
+		}
+	}
+	return summary{}, false
+}
+
+func projectRoute(e event, c route) (summary, bool) {
 	var out summary
 	if e.Kind != "alert" || e.Alert.SID <= 0 || e.Alert.Severity < 1 || e.Alert.Severity > 4 ||
 		!(e.Src == c.Address && e.SourcePort == c.Port || e.Dst == c.Address && e.TargetPort == c.Port) {
@@ -88,12 +132,12 @@ func project(e event, c config) (summary, bool) {
 		host = h
 	}
 	u, err := url.ParseRequestURI(e.HTTP.URL)
-	if err != nil || u.IsAbs() || !strings.EqualFold(host, c.Host) || strings.ContainsAny(u.Path, "\\%;") || path.Clean(u.Path) != strings.TrimSuffix(u.Path, "/") {
+	if err != nil || u.IsAbs() || !strings.EqualFold(host, c.Host) || strings.ContainsAny(u.Path, "\\%;") || !strings.HasPrefix(u.Path, "/") || (u.Path != "/" && path.Clean(u.Path) != strings.TrimSuffix(u.Path, "/")) {
 		return out, false
 	}
 	matched := false
 	for _, p := range c.Paths {
-		if len(p) > 1 && p[0] == '/' && (u.Path == p || strings.HasPrefix(u.Path, p+"/")) {
+		if (p == "/" && c.Dedicated) || (len(p) > 1 && p[0] == '/' && (u.Path == p || strings.HasPrefix(u.Path, p+"/"))) {
 			matched = true
 			break
 		}
@@ -137,7 +181,7 @@ func endpointFor(c config) string {
 }
 func main() {
 	var c config
-	if json.Unmarshal(file("config.json"), &c) != nil || net.ParseIP(c.Address) == nil || endpointFor(c) == "" || c.Port < 1 || c.Port > 65535 || c.Host == "" || len(c.Paths) == 0 {
+	if json.Unmarshal(file("config.json"), &c) != nil || !c.valid() {
 		log.Fatal("invalid settings")
 	}
 	var roots *x509.CertPool

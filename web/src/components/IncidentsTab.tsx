@@ -1,5 +1,6 @@
 "use client";
 
+import { samePageScope } from "@/lib/pagination";
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, ChevronRight, History, RefreshCw } from "lucide-react";
 import type { IncidentDetail, IncidentPage, IncidentRow } from "@/lib/incidents";
@@ -8,14 +9,14 @@ import { IncidentDiagnosis } from "./IncidentDiagnosis";
 import { changeKinds } from "@/lib/diagnosis";
 import { actions, roleLabel, stages } from "@/lib/incident-workflow";
 import { Checkbox, Input, Textarea } from "./ui/Input";
-import { Pagination } from "./ui/Pagination";
+import { Pagination, PageViewport } from "./ui/Pagination";
 import { Select } from "./ui/Select";
 
 const panel = "rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900";
 const muted = "text-xs leading-5 text-slate-500 dark:text-slate-400";
 const button = "inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 hover:border-cyan-500 dark:border-slate-700";
 const link = "inline-flex items-center gap-1 text-cyan-700 hover:underline dark:text-cyan-300";
-const kinds:Record<string,string> = {observation:"流量研判",traffic:"5xx 异常",risk:"API 风险",host:"主机告警",service:"服务与 SNMP"};
+const kinds:Record<string,string> = {observation:"流量研判",traffic:"5xx 异常",risk:"API 风险",host:"主机告警",service:"服务监控"};
 const levels:Record<string,string> = {critical:"严重",high:"高",medium:"中",low:"低"};
 const statuses = {open:"未结案",mine:"我负责的",active:"信号活跃",ended:"信号已结束",closed:"已结案",feedback:"误报反馈",all:"全部"};
 type Props = {initialScope?:{id:string;name:string};initialId?:string;onFact?:(id:string)=>void};
@@ -188,7 +189,7 @@ export function IncidentsTab({initialScope,initialId,onFact}:Props) {
   const direct = useRef(!!initialScope);
   const key = new URLSearchParams(id?{id}:{status,kind,q:query.trim(),page:String(page),pageSize:String(size),
     ...(scope && {businessId:scope.id})}).toString();
-  const result = data?.key===key?data.result:undefined;
+  const result = data && (data.key===key || (!error && samePageScope(data.key,key)))?data.result:undefined;
   useEffect(()=>{
     const c = new AbortController();
     let timer:ReturnType<typeof setTimeout>;
@@ -227,7 +228,8 @@ export function IncidentsTab({initialScope,initialId,onFact}:Props) {
     {result && ("signals" in result ? <Detail refresh={()=>refresh(n=>n+1)} item={result} onFact={onFact} open={open}/> :
       <div className={panel+" divide-y divide-slate-200 dark:divide-slate-800"}>
         {!result.total && <p className={muted+" p-8 text-center"}>当前筛选下暂无事件</p>}
-        {result.rows.map(item=><button key={item.id} className="flex w-full items-center gap-3 p-4 text-left hover:bg-slate-400/5" onClick={()=>open(item.id)}>
+        <PageViewport page={result.page} pageSize={size} total={result.total} loading={data?.key!==key} className="divide-y divide-slate-200 dark:divide-slate-800">
+          {result.rows.map(item=><button key={item.id} className="flex w-full items-center gap-3 p-4 text-left hover:bg-slate-400/5" onClick={()=>open(item.id)}>
           <div className="grid min-w-0 flex-1 items-center gap-3 xl:grid-cols-3">
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-2"><strong className="break-all">{item.businessName}</strong>
@@ -243,7 +245,8 @@ export function IncidentsTab({initialScope,initialId,onFact}:Props) {
           </div>
           <ChevronRight size={16} className="shrink-0 text-slate-400"/>
         </button>)}
-        <Pagination page={result.page} pageSize={size} total={result.total} className="px-4"
+        </PageViewport>
+        <Pagination page={data?.key===key?result.page:page} pageSize={size} total={result.total} className="px-4"
           onPageChange={turn} onPageSizeChange={n=>{resize(n);turn(1);}}/>
       </div>)}
   </section>;

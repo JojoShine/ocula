@@ -1,4 +1,5 @@
 import io
+import os
 import json
 import tarfile
 import tempfile
@@ -10,6 +11,125 @@ import manage
 
 
 class EngineTests(unittest.TestCase):
+    def test_edit_routes_preserves_destination_and_rolls_back(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(manage,'LIVE',Path(folder)), \
+                patch.object(manage,'UNITS',Path(folder)), patch.object(manage.shutil,'chown'), \
+                patch.object(manage,'active',return_value=True), patch.object(manage,'wait_sensor') as wait, \
+                patch.object(manage,'verify_sensor'), patch.object(manage,'run',return_value='systemd 249'):
+            root = Path(folder)
+            cfg = root/'relay/config.json'
+            cfg.parent.mkdir()
+            old = dict(Iface='lo',Address='127.0.0.1',Port=3218,Host='shop.test',Paths=['/api'])
+            cfg.write_text(json.dumps(dict(Server='console.test',Base='/ocula',Routes=[old])))
+            unit = root/manage.SENSOR[1]
+            unit.write_text('original')
+            yaml = root/'root/etc/suricata/suricata.yaml'
+            yaml.parent.mkdir(parents=True)
+            yaml.write_text('old')
+            scope = manage.live_scope()
+            routes = [old,dict(old,Port=31012)]
+            files = {'live/config.py':'', 'live/'+manage.SENSOR[1]:'--af-packet=eth0 --runmode single'}
+            cmd = dict(action='configure',routes=routes,revision=scope['revision'],files=files)
+            prev = dict(ifaces=['lo'],ipv4={'lo':'127.0.0.1'},conflicts=[])
+            tx = manage.Changes(root)
+            manage.sensor(cmd,root,tx,prev)
+            wait.assert_called_once()
+            self.assertEqual(manage.read(cfg),dict(Server='console.test',Base='/ocula',Routes=routes))
+            self.assertIn('workers',unit.read_text())
+            stale = manage.Changes(root)
+            with self.assertRaises(ValueError):
+                manage.sensor(cmd,root,stale,prev)
+            self.assertFalse(stale.units)
+            tx.undo()
+            self.assertEqual(manage.live_scope(),scope)
+            self.assertEqual(yaml.read_text(),'old')
+            self.assertEqual(unit.read_text(),'original')
+
+    def test_multi_sensor_filters_stay_on_their_interface(self):
+        routes = [dict(Iface='lo',Address='127.0.0.1',Port=p) for p in [3218,31012]]
+        routes.append(dict(Iface='eth0',Address='192.0.2.1',Port=6002))
+        with tempfile.TemporaryDirectory() as folder:
+            template = Path(folder)/'base.yaml'
+            template.write_text(''.join(k+': {}\n' for k in
+                ('af-packet','capture','unix-command','stats','outputs','logging','threading','mpm-algo','spm-algo','coredump')))
+            script = Path(__file__).parent/'live/config.py'
+            render = lambda: manage.run('python3',str(script),'--routes',json.dumps(routes),str(template))
+            lo,eth = render().split('interface: eth0')
+            self.assertIn('dst port 3218',lo)
+            self.assertIn('src port 31012',lo)
+            self.assertIn('tpacket-v3: yes',lo)
+            self.assertIn('block-size: 1048576',lo)
+            self.assertIn('tpacket-v3: no',eth)
+            self.assertNotIn('6002',lo)
+            self.assertIn('dst host 192.0.2.1 and dst port 6002',eth)
+            self.assertNotIn('31012',eth)
+            template.write_text(render()+'\nextra: keep\n')
+            routes.pop()
+            updated = manage.run('python3',str(script),'--update-routes',json.dumps(routes+[routes[0]]),str(template))
+            self.assertNotIn('6002',updated)
+            self.assertEqual(updated.count('dst port 3218'),1)
+            self.assertIn('extra: keep',updated)
+            routes[0]['Iface']='lo\n  - interface: any'
+            with self.assertRaises(RuntimeError):
+                render()
+
+    def test_sensor_readiness_requires_fresh_statistics_not_traffic(self):
+        with patch.object(manage,'active',return_value=True), patch.object(manage.time,'sleep'), \
+                patch.object(manage,'run',side_effect=['Started','packets=0 kernel=0 kernelDrops=0']) as log:
+            manage.wait_sensor(100)
+            self.assertEqual(log.call_count,2)
+            self.assertIn('--since=@100',log.call_args.args)
+        with patch.object(manage,'active',return_value=False), self.assertRaises(ValueError):
+            manage.wait_sensor(100)
+
+    def test_sensor_log_dir_under_installer_umask(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(manage.shutil,'chown') as chown:
+            root = Path(folder)
+            before = os.umask(0o077)
+            try:
+                manage.sensor_dirs(root)
+            finally:
+                os.umask(before)
+            for d in ('dev','var','var/log'):
+                self.assertEqual((root/d).stat().st_mode & 0o777,0o755)
+            self.assertEqual((root/'var/log/suricata').stat().st_mode & 0o777,0o700)
+            chown.assert_called_once_with(root/'var/log/suricata',user='ocula-ids')
+
+    def test_sensor_service_matches_systemd(self):
+        unit = (Path(__file__).parent/'live/ocula-ids.service').read_text()
+        current = manage.sensor_unit(unit,'ens3',249)
+        self.assertIn('--af-packet=ens3',current)
+        self.assertIn('AmbientCapabilities=CAP_NET_RAW',current)
+        self.assertIn('BindReadOnlyPaths=/opt/ocula-ids/root/run:/run',current)
+        self.assertNotIn('\nCapabilities=',current)
+        legacy = manage.sensor_unit(unit,'eth0',219)
+        self.assertIn('\nCapabilities=cap_net_raw+eip',legacy)
+        self.assertNotIn('AmbientCapabilities=',legacy)
+
+    def test_rollback_disables_new_service_before_removing_unit(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(manage,'UNITS',Path(folder)), \
+                patch.object(manage,'active',return_value=False), patch.object(manage,'run') as run:
+            change = manage.Changes(Path(folder))
+            unit = manage.SENSOR[1]
+            change.units[unit] = (False,False)
+            change.put(Path(folder)/unit,'fixture')
+            change.undo()
+            run.assert_any_call('systemctl','disable',unit)
+            self.assertFalse((Path(folder)/unit).exists())
+
+    def test_only_suggest_unambiguous_interface_ipv4(self):
+        data = [dict(ifname='eth0',addr_info=[dict(local='192.0.2.1')]),
+                dict(ifname='eth1',addr_info=[dict(local='192.0.2.2'),dict(local='192.0.2.3')])]
+        with patch.object(manage,'run',return_value=json.dumps(data)):
+            self.assertEqual(manage.interface_ipv4(),{'eth0':'192.0.2.1'})
+        with patch.object(manage,'run',side_effect=FileNotFoundError):
+            self.assertEqual(manage.interface_ipv4(),{})
+
+    def test_legacy_iproute_without_json(self):
+        addresses = '1: lo    inet 127.0.0.1/8 scope host lo\n2: eth0 inet 192.0.2.2/24 scope global eth0\n2: eth0 inet 192.0.2.3/24 scope global secondary eth0'
+        with patch.object(manage,'run',side_effect=['',addresses]):
+            self.assertEqual(manage.interface_ipv4(),{'lo':'127.0.0.1'})
+
     def test_unsafe_archive(self):
         with tempfile.TemporaryDirectory() as folder:
             stage = Path(folder)

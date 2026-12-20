@@ -1,5 +1,6 @@
 import { egressSamples, flowWindow, rejectedFlow } from "@/lib/flow-window";
-import { acceptsLogs, desiredPolicy, matchesMode } from "@/lib/agent-policy";
+import { acceptsLogs, desiredPolicy, matchesMode, portPolicy } from "@/lib/agent-policy";
+import { activeRoutes } from "@/lib/proxy-routes";
 import { reportingPolicy } from "@/lib/agent-reporting";
 import { flowWatch, heartbeatStats } from "@/lib/agent-management";
 import { NextResponse } from "next/server";
@@ -114,8 +115,12 @@ export async function POST(req: Request) {
   const config = policy?.logs===false ? [] : collections(auth.agent.logCollection);
   const smart=supportsSmartLogs(nextStats);
   const reporting=policy && await reportingPolicy(prisma,auth.agent.collectionPolicy);
+  if(reporting && reporting.packets){
+    const routes=await activeRoutes(prisma,auth.agent.id,auth.agent.collectionPolicy,reporting.revision);
+    Object.assign(reporting,{proxyScopes:routes.filter(r=>r.approved)});
+  }
   const desired = acceptsLogs(auth.agent.mode)
-    ? { ...(flowEpoch ? {flowEpoch,flowDNS:auth.agent.flowDNS,flowProcess:auth.agent.flowProcess,flowAck:window?.batchId,flowReject:rejected?.id}:{}), ...(policy ? {policy} : {}), ...(reporting?{reporting}:{}), logCollection:config[0]??null, ...(smart || policy ?{logCollections:config}:{}) }
+    ? { ...(flowEpoch ? {flowEpoch,flowDNS:auth.agent.flowDNS,flowProcess:auth.agent.flowProcess,flowAck:window?.batchId,flowReject:rejected?.id}:{}), ...(policy ? {policy:{...policy,...portPolicy(auth.agent.collectionPolicy)}} : {}), ...(reporting?{reporting}:{}), logCollection:config[0]??null, ...(smart || policy ?{logCollections:config}:{}) }
     : {};
   if (result) {
     const match = {

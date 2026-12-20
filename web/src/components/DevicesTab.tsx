@@ -1,9 +1,12 @@
 "use client";
 
+import { AlertMailSettings } from "./AlertMailSettings";
+
+import { samePageScope } from "@/lib/pagination";
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowLeft, Fingerprint, Plus, RefreshCw } from "lucide-react";
 import { Checkbox, Input, Textarea } from "./ui/Input";
-import { Pagination } from "@/components/ui/Pagination";
+import { Pagination, PageViewport } from "@/components/ui/Pagination";
 import { Select } from "./ui/Select";
 import { ConfirmButton } from "@/components/ui/ConfirmDialog";
 import { apiFetch, type NavTabId } from "@/lib/ui-types";
@@ -97,7 +100,7 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
   const back = () => window.history.back();
   const query = new URLSearchParams({ view: "hosts", page: String(page), pageSize: String(pageSize),
     ...(id ? {id} : form ? {id: "new"} : {}) }).toString();
-  const data = result?.query === query ? result.data : undefined;
+  const data = result && (result.query===query || (!error && samePageScope(result.query, query))) ? result.data : undefined;
   const loaded = !!data;
 
   useLayoutEffect(() => {
@@ -109,7 +112,9 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
     if (!inList) {
       root.current?.querySelector<HTMLButtonElement>("[data-back]")?.focus({ preventScroll: true });
     } else if (saved) {
-      document.getElementById(saved.id)?.focus({ preventScroll: true });
+      const card = document.getElementById(saved.id);
+      card?.scrollIntoView({block:"nearest"});
+      card?.focus({ preventScroll: true });
     }
     setError("");
   }, [id, form, inList, loaded]);
@@ -143,11 +148,10 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
   }
 
   const hosts = data ? monitoredHosts(data) : [];
-  const current = data?.pagination.page ?? 1;
+  const current = result?.query===query ? result.data.pagination.page : page;
   function turnPage(next: number) {
     setPage(next);
     lastCard.current = null;
-    root.current?.closest("main")?.scrollTo({top:0});
   }
   const selected = hosts.find(h => h.id === id);
   const ssh = selected?.device;
@@ -168,6 +172,7 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
       {!form && <div className="flex flex-wrap items-center gap-2">
         <button aria-label="刷新设备" className={button} onClick={()=>change(n=>n+1)}><RefreshCw size={16}/></button>
         {(inList || selected && !ssh) && <button className={button} onClick={()=>navigate("agents")}>管理探针</button>}
+        {inList && <AlertMailSettings className={button}/>}
         {inList && <button id="new-device" className={primary} disabled={!data?.publicKey} onClick={()=>open({form:true},"new-device")}><Plus size={16}/>添加设备</button>}
         {ssh && <>
           <button className={button} disabled={busy} onClick={()=>void action(ssh,ssh.paused?"resume":"pause")}>{ssh.paused?"恢复":"暂停"}</button>
@@ -196,9 +201,11 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
       </> :
       !hosts.length ? <p className={panel}>暂无设备。可添加 SSH 设备，或在 Linux 探针启用主机采集。</p> :
       <>
-        <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
-          {hosts.map(item=><HostMetrics key={item.id} item={item} onSelect={()=>open({id:item.id},item.id)}/>)}
-        </div>
+        <PageViewport {...data.pagination} loading={result?.query!==query}>
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,20.5rem),1fr))] gap-4">
+            {hosts.map(item=><HostMetrics key={item.id} item={item} onSelect={()=>open({id:item.id},item.id)}/>)}
+          </div>
+        </PageViewport>
         <Pagination label="设备分页" page={current} pageSize={pageSize} total={data.pagination.total}
           onPageChange={turnPage} onPageSizeChange={size=>{setPageSize(size);turnPage(1);}}/>
       </>}

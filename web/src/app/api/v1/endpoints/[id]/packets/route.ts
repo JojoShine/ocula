@@ -1,3 +1,4 @@
+import { evidenceSummaries } from "@/lib/evidence-summary";
 import {missingPacketState} from "@/lib/packet-state";
 import {z} from "zod";
 import type {Prisma} from "@prisma/client";
@@ -13,7 +14,7 @@ import {displayPacket,packetAgent,packetScope,riskPacket} from "@/lib/risk-packe
 import prisma from "@/lib/prisma";
 
 type Context={params:Promise<{id:string}>};
-const query=z.object({page:z.coerce.number().int().min(1).max(100000).default(1),
+const query=z.object({evidenceId:z.string().min(1).max(128).optional(),page:z.coerce.number().int().min(1).max(100000).default(1),
   otherThan:z.string().min(1).max(100).optional(),linked:z.literal("1").optional(),view:z.enum(["packets","samples","evidence","visits"]).optional()});
 const send=(data:unknown)=>Response.json(data,{headers:{"Cache-Control":"private, no-store"}});
 async function scope(id:string){
@@ -37,6 +38,11 @@ export async function GET(req:Request,context:Context){
   if(!params)return jsonError("请检查分页和查看方式");
   const group=await scope((await context.params).id);
   if(!group)return jsonError("接口不可用",404);
+  if(params.evidenceId){
+    const ev=await prisma.factEvidence.findFirst({where:{...group.evidence,id:params.evidenceId},select:{maskedRequestJson:true}});
+    if(!ev)return jsonError("证据不可用",404);
+    return send({request:summary(ev.maskedRequestJson)});
+  }
   const visits:Prisma.ApiVisitWhereInput={endpointId:group.endpointId};
   const packets:Prisma.FactEvidenceWhereInput={...group.evidence,maskedRequestJson:{path:["businessSnapshot"],equals:true},
     vault:{is:{OR:[{expiresAt:null},{expiresAt:{gt:new Date()}}]}}};
@@ -71,12 +77,12 @@ export async function GET(req:Request,context:Context){
     const items=await prisma.endpointSample.findMany({where:samples,take,skip,orderBy:[...orderBy],
       select:{id:true,occurredAt:true,httpStatus:true,authType:true,passwordCheck:true,expiresAt:true,
         agent:{select:{name:true}},endpoint:{select:{observedPort:true}}}});
-    return send({...base,rows:items.map(item=>({...item,state:"packet",rule:"普通采样",request:{}}))});
+    return send({...base,rows:items.map(item=>({...item,state:"packet",rule:"普通采样"}))});
   }
   if(view==="visits"){
     const rows=await prisma.apiVisit.findMany({where:visits,take,skip,orderBy:[...orderBy],
       select:{id:true,occurredAt:true,httpStatus:true,bytes:true,incomplete:true,sensitive:true,passwordCheck:true,
-        observedBy:true,endpoint:{select:{observedPort:true}}}});
+        observedBy:true,backendPath:true,backendPort:true,endpoint:{select:{observedPort:true}}}});
     const visitId={in:rows.map(r=>r.id)};
     const [ordinary,risk]=await Promise.all([
       prisma.endpointSample.findMany({where:{...samples,visitId},select:{id:true,visitId:true,expiresAt:true,authType:true,agent:{select:{name:true}}}}),
@@ -88,16 +94,18 @@ export async function GET(req:Request,context:Context){
     return send({...base,filtered,linked:!!params.linked,rows:rows.map(row=>({...row,link:links.get(row.id)}))});
   }
   const items=await prisma.factEvidence.findMany({where:view==="packets"?packets:group.evidence,take,skip,orderBy:[...orderBy],
-    select:{id:true,occurredAt:true,httpStatus:true,authType:true,maskedRequestJson:true,maskedResponseSnippet:true,
+    select:{id:true,occurredAt:true,httpStatus:true,authType:true,
       agent:{select:{name:true}},vault:{select:{expiresAt:true}},
       fact:{select:{rule:{select:{name:true}},endpoint:{select:{observedPort:true}}}}}});
-  return send({...base,rows:items.map(({maskedRequestJson:meta,maskedResponseSnippet,vault,fact,...row})=>{
+  const summaries=await evidenceSummaries(items.map(item=>item.id));
+  return send({...base,rows:items.map(({vault,fact,...row})=>{
+    const {meta={},hasSummary}=summaries.get(row.id)??{};
     const snapshot=meta&&typeof meta==="object"&&!Array.isArray(meta)&&meta.businessSnapshot===true;
     const state=!snapshot||!vault||vault.expiresAt&&+vault.expiresAt<=Date.now()
-      ?missingPacketState(meta,vault?.expiresAt,!!maskedResponseSnippet):
+      ?missingPacketState(meta,vault?.expiresAt,hasSummary):
       meta.packetSnapshot===true?"packet":"fields";
     const passwordCheck=meta&&typeof meta==="object"&&!Array.isArray(meta)&&typeof meta.passwordCheck==="string"?meta.passwordCheck:null;
-    return {...row,state,passwordCheck,endpoint:fact.endpoint,rule:fact.rule.name,request:summary(meta),expiresAt:vault?.expiresAt};
+    return {...row,state,passwordCheck,endpoint:fact.endpoint,rule:fact.rule.name,expiresAt:vault?.expiresAt};
   })});
 }
 
@@ -179,5 +187,5 @@ export async function POST(req:Request,context:Context){
   await prisma.auditLog.create({data:{actor:auth.username,action:"endpoint.packet."+input.mode,
     targetType:sample?"endpoint_sample":"fact_evidence",targetId:ev.id,detailJson:{endpointId:ev.fact.endpointId,agentId:agent.id}}});
   if(vault.expiresAt&&+vault.expiresAt<=Date.now())return jsonError("快照已过期",404);
-  return send({packet:result,expiresAt:vault.expiresAt});
+  return send({packet:result,expiresAt:vault.expiresAt,request:summary(meta)});
 }

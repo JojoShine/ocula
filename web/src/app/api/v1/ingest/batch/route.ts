@@ -1,3 +1,4 @@
+import { activeRoutes } from "@/lib/proxy-routes";
 import { reportingPolicy } from "@/lib/agent-reporting";
 import { packetAgent,packetScope } from "@/lib/risk-packet";
 import type { BusinessRule } from "@/lib/business";
@@ -120,7 +121,10 @@ export async function POST(req: Request) {
   const managed=unified && vaultReady ? await reportingPolicy(prisma,auth.agent.collectionPolicy) : null;
   const rules=managed ? (managed.packets?managed.scopes:[]) : unified && vaultReady && events.some(e=>e.hasPacket) && packetAgent(auth.agent.id)
     ? (await prisma.businessSystem.findMany({select:{rules:true}})).flatMap(s=>s.rules as BusinessRule[]) : [];
+  const proxyRoutes=unified && events.some(e=>e.capturePort)
+    ? await activeRoutes(prisma,auth.agent.id,auth.agent.collectionPolicy,managed?.packets?managed.revision:undefined) : [];
   const summary = await ingestEvents(parsed.data.events, {
+    ...(proxyRoutes.length && {proxyRoutes}),
     ...(unified && vaultReady && (!managed||managed.packets) && {businessRequests:business,samplePackets:auth.agent.samplePackets}),
     ...(rules.length>0 && {packetScope:(host:string,path:string,port:number)=>packetScope(rules,host,path,port)}),
     agentId: auth.agent.id,

@@ -86,6 +86,24 @@ export function EvidenceDetailDrawer({
     : -1;
   const evidence = index >= 0 ? evidences[index] : null;
   const total = evidences.length;
+  const [body, setBody] = useState<{ id: string; maskedRequestJson: unknown; maskedResponseSnippet: string | null }>();
+  const [bodyError, setBodyError] = useState("");
+  const evidenceId = evidence?.id;
+  useEffect(() => {
+    setBody(undefined);
+    setBodyError("");
+    if (!evidenceId) return;
+    const controller = new AbortController();
+    apiFetch<{ evidence: NonNullable<typeof body> }>(
+      `/api/v1/facts/${encodeURIComponent(factId)}?evidenceId=${encodeURIComponent(evidenceId)}`,
+      { signal: controller.signal, cache: "no-store" }
+    ).then(result => {
+      if (!controller.signal.aborted && result.evidence.id === evidenceId) setBody(result.evidence);
+    }).catch(err => {
+      if (!controller.signal.aborted) setBodyError(err instanceof Error ? err.message : "证据读取失败");
+    });
+    return () => controller.abort();
+  }, [factId, evidenceId]);
 
   useEffect(() => {
     setShreddedIds({});
@@ -160,7 +178,7 @@ export function EvidenceDetailDrawer({
 
   if (!evidence || typeof document === "undefined") return null;
 
-  const review = evidenceReview(evidence.maskedRequestJson);
+  const review = evidenceReview(evidence.summary);
   const shown = hasSnapshot && revealed?.id === evidence.id ? revealed.packet : null;
   const storageMode = isLocallyShredded
     ? "none"
@@ -243,7 +261,7 @@ export function EvidenceDetailDrawer({
                 {evidence.httpStatus?"HTTP "+evidence.httpStatus:"未提供状态码"}
               </span>
               <span>
-                鉴权：{(evidence.authType==="none" ? evidenceAuthHint(evidence.maskedRequestJson) : undefined) ?? AUTH_TYPE_LABEL[evidence.authType] ?? evidence.authType}
+                鉴权：{(evidence.authType==="none" ? evidenceAuthHint(evidence.summary) : undefined) ?? AUTH_TYPE_LABEL[evidence.authType] ?? evidence.authType}
               </span>
               {evidence.sourceIp && (
                 <span className="font-mono">IP: {evidence.sourceIp}</span>
@@ -380,21 +398,23 @@ export function EvidenceDetailDrawer({
           {hasBusiness && <p className="text-xs text-slate-600 dark:text-slate-300">
             仅展示已记录的普通请求头和业务字段，凭证始终隐藏。每次读取均记录审计，原值将在 60 秒后隐藏。
           </p>}
-          {evidence.maskedRequestJson && typeof evidence.maskedRequestJson==="object" && "externalAlert" in evidence.maskedRequestJson ?
-            <p className="break-all text-sm leading-6">第三方告警 · {String(evidence.maskedRequestJson.externalAlert).slice(0,12)}<br/>{review?.reason} 本系统未保存第三方报文。</p> :
+          {bodyError ? <p role="alert" className="text-rose-500">{bodyError}</p> :
+          body?.id !== evidence.id ? <p role="status">正在读取本条证据…</p> :
+          body.maskedRequestJson && typeof body.maskedRequestJson==="object" && "externalAlert" in body.maskedRequestJson ?
+            <p className="break-all text-sm leading-6">第三方告警 · {String(body.maskedRequestJson.externalAlert).slice(0,12)}<br/>{review?.reason} 本系统未保存第三方报文。</p> :
           <RequestPacketView
             key={evidence.id}
             method={requestMethod}
             path={requestPath}
-            request={evidence.maskedRequestJson}
+            request={body.maskedRequestJson}
             maskedPacket={hasPacket}
             rawPacket={hasBusiness ? null : shown}
             businessPacket={hasBusiness ? shown : null}
             httpStatus={evidence.httpStatus}
-            maskedResponseSnippet={evidence.maskedResponseSnippet}
+            maskedResponseSnippet={body.maskedResponseSnippet}
           />}
 
-          {hasSnapshot && (
+          {hasSnapshot && body?.id === evidence.id && (
             <details className="rounded-xl border border-slate-200 bg-slate-50/50 dark:border-slate-800 dark:bg-slate-950/50">
               <summary className="cursor-pointer select-none px-4 py-2.5 text-xs font-semibold text-slate-700 hover:text-cyan-700 dark:text-slate-300 dark:hover:text-cyan-300">
                 脱敏摘要与命中特征（排查规则命中字段用）
@@ -405,7 +425,7 @@ export function EvidenceDetailDrawer({
                     请求摘要（脱敏特征 JSON）
                   </div>
                   <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-slate-200 bg-white p-3 font-mono text-xs leading-relaxed text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
-                    {formatMaybeJson(evidence.maskedRequestJson ?? {}) ||
+                    {formatMaybeJson(body.maskedRequestJson ?? {}) ||
                       "（无脱敏请求特征）"}
                   </pre>
                 </div>
@@ -414,7 +434,7 @@ export function EvidenceDetailDrawer({
                     响应片段（脱敏）
                   </div>
                   <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-slate-200 bg-white p-3 font-mono text-xs leading-relaxed text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
-                    {formatMaybeJson(evidence.maskedResponseSnippet) ||
+                    {formatMaybeJson(body.maskedResponseSnippet) ||
                       "（无脱敏响应片段）"}
                   </pre>
                 </div>

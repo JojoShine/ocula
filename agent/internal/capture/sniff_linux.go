@@ -66,7 +66,7 @@ func RunSniff(ctx context.Context, cfg SniffConfig, sink EventSink) error {
 	if err != nil {
 		return err
 	}
-	if autoPorts {
+	if autoPorts && cfg.BindPorts == nil {
 		discovered, err := DiscoverLocalHTTPPorts()
 		if err != nil {
 			logger.Printf("[ocula-agent] port auto-discovery warning: %v", err)
@@ -96,6 +96,10 @@ func RunSniff(ctx context.Context, cfg SniffConfig, sink EventSink) error {
 		PassiveHTTPPaths:    cfg.PassiveHTTPPaths,
 	}, sink)
 
+	if cfg.BindPorts != nil {
+		cfg.BindPorts(reassembler)
+	}
+
 	fds, boundNames, err := openSniffSockets(cfg.Iface)
 	if err != nil {
 		return err
@@ -114,7 +118,7 @@ func RunSniff(ctx context.Context, cfg SniffConfig, sink EventSink) error {
 	var wg sync.WaitGroup
 
 	// Hot-refresh auto-discovered ports every 60 seconds.
-	if autoPorts {
+	if autoPorts && cfg.BindPorts == nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -181,8 +185,10 @@ func RunSniff(ctx context.Context, cfg SniffConfig, sink EventSink) error {
 					continue
 				}
 				if n > 0 {
-					if cfg.Flows!=nil {cfg.Flows.Observe(buf[:n])}
- reassembler.ProcessPacket(buf[:n])
+					if cfg.Flows != nil {
+						cfg.Flows.Observe(buf[:n])
+					}
+					reassembler.ProcessPacket(buf[:n])
 				}
 			}
 		}(fd, boundNames[i])

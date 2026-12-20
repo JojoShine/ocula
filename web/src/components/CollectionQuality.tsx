@@ -5,7 +5,7 @@ import { ChevronDown, CircleAlert, CircleCheck, RefreshCw } from "lucide-react";
 import type { Quality } from "@/lib/collection-quality";
 import { collectionScore } from "@/lib/collection-score";
 import { apiFetch } from "@/lib/ui-types";
-import { Pagination } from "./ui/Pagination";
+import { Pagination, PageViewport } from "./ui/Pagination";
 
 const panel = "min-w-0 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-950";
 const muted = "text-xs leading-5 text-slate-600 dark:text-slate-400";
@@ -177,12 +177,12 @@ function Coverage({data,turn}: {data:Quality;turn:(page:number)=>void}) {
         <p className="font-medium">按端口拆开查看 · {num(data.total)} 个入口中有 {num(data.covered)} 个收到请求</p>
         <p className={muted}>同一个 API 可以对应多个入口。优先显示未见请求的入口，低频接口可能只是暂时无人访问。</p>
       </div>
-      <div className={lines}>
+      <PageViewport compact page={data.page} pageSize={data.pageSize} total={data.total} className={lines}>
         {data.items.map(e=><div key={e.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
           <span className="min-w-0 break-all"><b>{e.method}</b> {e.host}{e.port?":"+e.port:"（端口未知）"}{e.path}</span>
           <span className={muted}>{e.sample?`${num(e.sample.total)} 次 · ${[e.sample.logs&&"日志",e.sample.network&&"旁路"].filter(Boolean).join(" + ")||"渠道未知"} · 最后一次 ${date(e.sample.last)}`:"近 24 小时未见请求"}</span>
         </div>)}
-      </div>
+      </PageViewport>
       <Pagination compact page={data.page} total={data.total} pageSize={data.pageSize} onPageChange={turn}/>
     </>}
   </section>;

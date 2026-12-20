@@ -1,20 +1,51 @@
 import {isIP} from "node:net";
+import {Prisma} from "@prisma/client";
 import prisma from "./prisma";
 import {captureScope} from "./unified-overlap";
 import {desiredPolicy} from "./agent-policy";
-import {reportingCatalog,reportingPolicy} from "./agent-reporting";
+import {scopeInventory} from "./asset-scope";
+import {businessRule} from "./business";
+import {reportingOptions,reportingPolicy,reportingStats} from "./agent-reporting";
+import {portState} from "./agent-ports";
+import {canApprove,covered,resolveProxyRoute,under} from "./proxy-routes";
 import {packetAgent,packetScope} from "./risk-packet";
-import {ELIGIBLE_FACT_WHERE,RISK_EVIDENCE_WHERE} from "./fact-eligibility";
+import {ACTIONABLE_FACT_WHERE,ELIGIBLE_FACT_WHERE,RISK_EVIDENCE_WHERE} from "./fact-eligibility";
 
 type Status="ready"|"logs"|"waiting"|"off";
-export type PacketStatus={status:Status;reason:string;related?:{id:string;host:string}};
-type Member={id:string;logicalId:string;host:string;method:string;normalizedPath:string;observedPort:number;
-  exposure:string;network:string[];logs:boolean;pending:boolean;expired:boolean};
+type ProxyState={port:number;network:string;authorization:string;sample:boolean};
+type Route=ProxyState & {id:string;host:string;backendPrefix:string;publicPrefix:string;
+  monitors:{host:string;port:number;kind:string;path:string}[]};
+export type PacketStatus={status:Status;reason:string;related?:{id:string;host:string};
+  proxy?:ProxyState & {entry:string;path:string;observed:boolean;logs:boolean}};
+type Member={businessId:string|null;id:string;logicalId:string;host:string;method:string;normalizedPath:string;observedPort:number;
+  exposure:string;network:string[];logs:boolean;pending:boolean;expired:boolean;routeIds:string[]};
 const rank={ready:4,waiting:3,off:2,logs:1};
+
+// A configured public prefix describes a possible path. Only a visit with this route ID proves it.
+export function proxyStatus(m:Pick<Member,"host"|"normalizedPath"|"observedPort"|"routeIds"|"logs"|"pending"|"expired">,
+  routes:Route[],ready:boolean):PacketStatus|undefined {
+  if(m.observedPort)return;
+  const matches=routes.filter(r=>r.host===m.host && under(m.normalizedPath,r.publicPrefix));
+  if(matches.length!==1)return;
+  const r=matches[0];
+  const suffix=m.normalizedPath.slice(r.publicPrefix.length);
+  const path=r.backendPrefix==="/"?suffix||"/":r.backendPrefix+suffix;
+  if(!resolveProxyRoute([{...r,approved:false}],m.host,r.port,path,path))return;
+  const entries=new Set(r.monitors.filter(t=>t.host===m.host && under(m.normalizedPath,t.path.replace(/\/$/,"")||"/"))
+    .map(t=>t.kind+"://"+t.host+":"+t.port));
+  const proxy={entry:entries.size===1?[...entries][0]:m.host,path,port:r.port,logs:m.logs,
+    observed:m.routeIds.includes(r.id),network:r.network,authorization:r.authorization,sample:r.sample};
+  if(ready)return {proxy,status:"ready",reason:"有有效报文，可按需展开。"};
+  if(r.network!=="采集中")return {proxy,status:"off",reason:"后端端口 "+r.port+" · "+r.network+"，请核对 Agent 的 HTTP 端口管理。"};
+  if(r.authorization!=="已授权")return {proxy,status:"off",reason:"反代报文授权"+r.authorization+"，请核对业务映射与 Agent 授权。"};
+  if(!r.sample)return {proxy,status:"off",reason:"未开启普通采样，仍可按授权留存风险报文。"};
+  return {proxy,status:"waiting",reason:m.pending?"已请求补传，等待 Agent 返回报文。":m.expired?"原样本已过期，等待新业务请求。":
+    proxy.observed?"已观测反代访问，等待符合采样条件的新请求。":"等待新业务请求，尚未观测到此接口命中当前映射。"};
+}
 
 // A fallback IP does not establish Host. Offer a separate navigation target only for a
 // single configured domain on the same Agent/listener, with observations on both sides.
-async function relatedDomains(assetId:string,ip:string,nodes:(Parameters<typeof captureScope>[0]&{id:string})[]){
+async function relatedDomains(assetId:string,ip:string,nodes:(Parameters<typeof captureScope>[0]&{id:string})[],pageIds?:string[]){
   const links=new Map<string,{id:string;host:string}>();
   if(!isIP(ip))return links;
   const bindings=nodes.flatMap(node=>{
@@ -31,7 +62,7 @@ async function relatedDomains(assetId:string,ip:string,nodes:(Parameters<typeof 
     JOIN "ApiRouteMap" m ON m."assetId"=a.id AND m.nodes @> jsonb_build_array(jsonb_build_object('agentId',b.agent,'port',b.port))
     JOIN "ApiIdentity" d ON d."assetId"=a.id AND d.scope=-1
     JOIN "ApiMember" s ON s."assetId"=${assetId} AND s.method=d.method AND s."normalizedPath"=d."normalizedPath"
-    WHERE s."observedPort"=0 AND d."observedPort" IN (0,b.port)
+    WHERE ${pageIds?Prisma.sql`s.id=ANY(${pageIds}::text[]) AND`:Prisma.empty} s."observedPort"=0 AND d."observedPort" IN (0,b.port)
       AND EXISTS (SELECT FROM "ApiVisit" v WHERE v."endpointId"=s.id AND v."agentId"=b.agent
         AND EXISTS (SELECT FROM unnest(v."observedBy") src WHERE src LIKE 'log:%'))
       AND EXISTS (SELECT FROM "ApiVisit" v WHERE v."endpointId"=d.id AND v."agentId"=b.agent AND 'network'=ANY(v."observedBy"))
@@ -40,32 +71,86 @@ async function relatedDomains(assetId:string,ip:string,nodes:(Parameters<typeof 
   return links;
 }
 
-export async function packetCoverage(assetId:string,physical:boolean,filter:string|null){
+function inventorySource(physical:boolean){
+  // Physical lists already have unique endpoint IDs. Skip logical grouping and its visit lookups.
+  return physical?Prisma.sql`(SELECT id,id AS "logicalId","assetId",method,"normalizedPath","observedPort"
+    FROM "ApiEndpoint" WHERE "resourceKind"='api')`:Prisma.sql`"ApiIdentity"`;
+}
+
+const systemsQuery=()=>prisma.businessSystem.findMany({select:{id:true,name:true,rules:true},orderBy:{id:"asc"}});
+function matchSystems(systems:Awaited<ReturnType<typeof systemsQuery>>){
+  return systems.map(s=>({...s,rules:businessRule.array().safeParse(s.rules).data??[]}));
+}
+
+// Business filters need the inventory identities, not the visit history or the packet vault.
+export async function inventoryScope(assetId:string,physical:boolean,business:string,path:string){
+  const [members,systems]=await Promise.all([
+    prisma.$queryRaw<Pick<Member,"id"|"logicalId"|"businessId"|"host"|"normalizedPath"|"observedPort">[]>`
+      SELECT i.id,i."logicalId",ep."businessId",a.host,i."normalizedPath",i."observedPort"
+      FROM ${inventorySource(physical)} i JOIN "ApiEndpoint" ep ON ep.id=i.id JOIN "Asset" a ON a.id=i."assetId"
+      WHERE i."assetId"=${assetId} AND NOT a."inventoryExcluded"`,
+    systemsQuery(),
+  ]);
+  const scope=scopeInventory(members,matchSystems(systems),business,path);
+  return {businesses:scope.businesses,ids:business||path?scope.rows.map(m=>m.logicalId):undefined};
+}
+
+export async function packetCoverage(assetId:string,physical:boolean,filter:string|null,business="",path="",pageIds?:string[]){
   const now=new Date();
+  const inventory=inventorySource(physical);
+  const limit=pageIds?{endpointId:{in:pageIds}}:{};
   // Aggregate metadata only. No samples, headers or bodies are decrypted for a list.
-  const [members,nodes,catalog,samples,evidence]=await Promise.all([
+  const [members,nodes,systems,samples,evidence,risks]=await Promise.all([
     prisma.$queryRaw<Member[]>`
-      SELECT i.id,i."logicalId",a.host,a.exposure,i.method,i."normalizedPath",i."observedPort",
-        ARRAY(SELECT DISTINCT v."agentId" FROM "ApiVisit" v WHERE v."endpointId"=i.id AND 'network'=ANY(v."observedBy")) network,
-        EXISTS(SELECT FROM "ApiVisit" v WHERE v."endpointId"=i.id AND EXISTS
-          (SELECT FROM unnest(v."observedBy") src WHERE src LIKE 'log:%')) logs,
+      SELECT i.id,i."logicalId",ep."businessId",a.host,a.exposure,i.method,i."normalizedPath",i."observedPort",
+        coverage.network,coverage.logs,coverage."routeIds",
         EXISTS(SELECT FROM "EndpointSample" s WHERE s."endpointId"=i.id AND s."expiresAt">${now} AND s.ciphertext IS NULL) pending,
         EXISTS(SELECT FROM "EndpointSample" s WHERE s."endpointId"=i.id AND s."expiresAt"<=${now} AND s.ciphertext IS NOT NULL) expired
-      FROM "ApiIdentity" i JOIN "Asset" a ON a.id=i."assetId" WHERE i."assetId"=${assetId} AND NOT a."inventoryExcluded"`,
+      FROM ${inventory} i JOIN "ApiEndpoint" ep ON ep.id=i.id JOIN "Asset" a ON a.id=i."assetId"
+      CROSS JOIN LATERAL (
+        SELECT coalesce(array_agg(DISTINCT "agentId") FILTER (WHERE 'network'=ANY("observedBy")),'{}') network,
+          coalesce(array_agg(DISTINCT "proxyRouteId") FILTER (WHERE "proxyRouteId" IS NOT NULL),'{}') "routeIds",
+          coalesce(bool_or(EXISTS (SELECT FROM unnest("observedBy") src WHERE src LIKE 'log:%')),false) logs
+        FROM (SELECT DISTINCT "agentId","observedBy","proxyRouteId" FROM "ApiVisit" WHERE "endpointId"=i.id) sources
+      ) coverage
+      WHERE i."assetId"=${assetId} AND NOT a."inventoryExcluded"
+        ${pageIds?Prisma.sql`AND i.id=ANY(${pageIds}::text[])`:Prisma.empty}`,
     prisma.agentNode.findMany({where:{status:"active",mode:"unified"},
-      select:{id:true,statsJson:true,logCollection:true,samplePackets:true,collectionPolicy:true}}),
-    reportingCatalog(prisma),
-    prisma.endpointSample.findMany({where:{endpoint:{assetId},ciphertext:{not:null},expiresAt:{gt:now},agent:{samplePackets:true}},
+      select:{id:true,lastHeartbeatAt:true,statsJson:true,logCollection:true,samplePackets:true,collectionPolicy:true}}),
+    systemsQuery(),
+    prisma.endpointSample.findMany({where:{...limit,endpoint:{assetId},ciphertext:{not:null},expiresAt:{gt:now},agent:{samplePackets:true}},
       select:{endpointId:true,agentId:true}}),
     prisma.factEvidence.findMany({where:{...RISK_EVIDENCE_WHERE,
-      fact:{...ELIGIBLE_FACT_WHERE,assetId,source:{in:["passive_traffic","both"]}},
+      fact:{...ELIGIBLE_FACT_WHERE,...limit,assetId,source:{in:["passive_traffic","both"]}},
       maskedRequestJson:{path:["packetSnapshot"],equals:true},AND:{maskedRequestJson:{path:["businessSnapshot"],equals:true}},
       vault:{is:{OR:[{expiresAt:null},{expiresAt:{gt:now}}]}}},
       select:{fact:{select:{endpointId:true}},agentId:true}}),
+    pageIds?[]:prisma.riskFact.findMany({where:{...ACTIONABLE_FACT_WHERE,assetId},select:{endpointId:true},distinct:["endpointId"]}),
   ]);
-  const related=members.length?await relatedDomains(assetId,members[0].host,nodes):new Map<string,{id:string;host:string}>();
+  const catalog=reportingOptions(systems);
+  const scope=scopeInventory(members,matchSystems(systems),business,path);
+  const risky=new Set(risks.map(r=>r.endpointId));
+  const riskIds=new Set<string>();
+  const host=members[0]?.host;
+  const related=host?await relatedDomains(assetId,host,nodes,pageIds):new Map<string,{id:string;host:string}>();
+  const routes=host?await prisma.proxyRoute.findMany({where:{host},
+    include:{business:{select:{rules:true,monitors:{where:{host,paused:false,kind:{in:["http","https"]}},
+      select:{host:true,kind:true,port:true,path:true}}}}}}):[];
+  const mappings:Route[]=[];
   const policies=await Promise.all(nodes.map(async node=>{
     const config=await reportingPolicy(prisma,node.collectionPolicy,catalog);
+    const assigned=routes.filter(r=>r.agentId===node.id && covered(r,r.business.rules));
+    if(assigned.length){
+      const state=portState(node);
+      const applied=reportingStats.safeParse(node.statsJson).data?.reporting.revision;
+      for(const r of assigned){
+        const approved=config?.packets && config.revision===r.packetRevision && canApprove(r,node.collectionPolicy,config.revision);
+        mappings.push({...r,monitors:r.business.monitors,sample:node.samplePackets,
+          network:!state.online?"节点离线":!state.enabled?"网络采集已关闭":!state.running?"采集未运行":
+            state.pending.includes(r.port)?"端口变更中":state.ports.includes(r.port)?"采集中":"端口未启用",
+          authorization:!approved?"未授权":applied===config.revision?"已授权":"待同步"});
+      }
+    }
     const packets=config?.packets??packetAgent(node.id);
     const scopes=packets?(config?.scopes??catalog.flatMap(c=>c.scopes)):[];
     return {id:node.id,sample:node.samplePackets,packets,paused:config?.revision==="paused",
@@ -75,7 +160,10 @@ export async function packetCoverage(assetId:string,physical:boolean,filter:stri
   for(const e of evidence)if(e.fact.endpointId&&e.agentId)stored.add(e.fact.endpointId+":"+e.agentId);
   function classify(m:Member):PacketStatus {
     const allowed=policies.filter(p=>packetScope(p.scopes,m.host,m.normalizedPath,m.observedPort));
-    if(m.exposure!=="internal"&&allowed.some(p=>stored.has(m.id+":"+p.id)))return {status:"ready",reason:"有有效报文，可按需展开。"};
+    const ready=m.exposure!=="internal"&&allowed.some(p=>stored.has(m.id+":"+p.id));
+    const mapped=m.exposure!=="internal" && proxyStatus(m,mappings,ready);
+    if(mapped)return mapped;
+    if(ready)return {status:"ready",reason:"有有效报文，可按需展开。"};
     if(!m.network.length&&m.logs)return {status:"logs",reason:"只有日志摘要，未匹配到同一请求的旁路报文。",related:related.get(m.id)};
     if(m.exposure!=="internal"&&m.network.length&&m.network.every(id=>policies.some(p=>p.id===id&&!p.packets&&!p.paused)))
       return {status:"off",reason:"已观测旁路访问，采集节点未开启「风险原文补传」。请在 Agent 管理 → 采集设置 → 报文上报中授权业务，普通访问还需开启采样。"};
@@ -85,8 +173,9 @@ export async function packetCoverage(assetId:string,physical:boolean,filter:stri
       m.network.length?"已观测旁路访问，等待可配对、可解析且符合采样条件的新请求。":"暂未观测到可采样的旁路请求。"};
   }
   const states=new Map<string,PacketStatus>();
-  for(const m of members){
+  for(const m of scope.rows){
     const key=physical?m.id:m.logicalId;
+    if(risky.has(m.id))riskIds.add(key);
     const state=classify(m),prior=states.get(key);
     if(!prior||rank[state.status]>rank[prior.status])states.set(key,state);
   }
@@ -95,7 +184,7 @@ export async function packetCoverage(assetId:string,physical:boolean,filter:stri
   for(const [id,s] of states){
     counts[s.status]++;
     if(s.related)counts.related++;
-    if(filter===s.status||(filter==="related"&&s.related))ids.push(id);
+    if(!filter||filter===s.status||(filter==="related"&&s.related))ids.push(id);
   }
-  return {counts,states,ids:filter?ids:undefined};
+  return {counts,states,ids:filter||business||path?ids:undefined,businesses:scope.businesses,riskCount:riskIds.size};
 }

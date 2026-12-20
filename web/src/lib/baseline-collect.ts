@@ -7,7 +7,7 @@ import { type Dimension,type Values,step } from "./baseline-rules";
 
 type DB=Prisma.TransactionClient;
 type Visit={agentId:string;at:Date;actor:string|null;ip:string|null;sourceBasis:string;status:number|null;endpoint:string;api:string;
-  host:string;observedPort:number;normalizedPath:string;businessId:string|null;trafficClass:string;classConfidence:string;
+  host:string;observedPort:number;normalizedPath:string;businessId:string|null;trafficClass:string;classConfidence:string;classReason:string;
   incomplete:boolean;anonymous:boolean;download:boolean;sensitive:number;hashes:string[];bytes:number;rule:string|null;
   learningIssue:string|null;manual:boolean;uaSeen:boolean|null;clientType:string;reviewed:boolean;learnable:boolean;alerted:boolean;identitySeen:boolean|null;resumed:boolean;unsafe:boolean};
 export function objectId(kind:Dimension,agent:string,subject:string,cohort:string){
@@ -15,7 +15,7 @@ export function objectId(kind:Dimension,agent:string,subject:string,cohort:strin
 }
 function group(id:string,kind:Dimension,agentId:string,subject:string,cohort:string,label:string,businessId:string|null,zone:string){
   return {id,kind,agentId,subject,cohort,label,businessId,zone,
-    values:{} as Values,features:new Set<string>(),blocks:new Set<string>(),sources:new Set<string>(),actors:new Set<string>(),
+    values:{} as Values,features:new Set<string>(),classification:new Set<string>(),blocks:new Set<string>(),sources:new Set<string>(),actors:new Set<string>(),
     apis:new Set<string>(),systems:new Set<string>(),hashes:new Set<string>(),peers:new Set<string>(),errors:0,linked:false};
 }
 type Group=ReturnType<typeof group>;
@@ -82,7 +82,7 @@ export async function collect(db:DB,start:number,replay?:{agentId:string;scope:s
   const visits=replay?.scope==="network"?[]:await db.$queryRaw<Visit[]>`
     SELECT v."agentId",v."occurredAt" at,v.actor,v.ip,v."sourceBasis",v."httpStatus" status,coalesce(i."logicalId",e.id) endpoint,
       e.method||' '||a.host||e."normalizedPath" api,a.host,e."observedPort",e."normalizedPath",e."businessId",v."trafficClass",
-      v."classConfidence",v."learningIssue",v."uaSeen",v."clientType",o.category IS NOT NULL AS manual,v.learnable,v.incomplete,v.anonymous,v.download,v.sensitive,v.hashes,v.bytes,v."identitySeen",v.resumed,
+      v."classConfidence",v."classReason",v."learningIssue",v."uaSeen",v."clientType",o.category IS NOT NULL AS manual,v.learnable,v.incomplete,v.anonymous,v.download,v.sensitive,v.hashes,v.bytes,v."identitySeen",v.resumed,
       EXISTS(SELECT FROM jsonb_array_elements(v.alerts) x WHERE NOT EXISTS(
         SELECT FROM "FactEvidence" f JOIN "RiskFact" r ON r.id=f."factId" JOIN "RiskRule" rr ON rr.id=r."ruleId"
         WHERE f."occurredAt"=v."occurredAt" AND f."agentId"=v."agentId" AND r."endpointId"=v."endpointId"
@@ -114,6 +114,10 @@ export async function collect(db:DB,start:number,replay?:{agentId:string;scope:s
     if(ip)ids.push(entry(groups,"ip",v.agentId,ip,cohort,ip));
     for(const g of ids){
       if(visits.length>20000)g.blocks.add("窗口超过处理上限，统计不完整");
+      if(cohort==="unknown"||cohort==="health"){
+        const reason=mark?.category?"流量标记规则":manual?"人工指定用途":v.classReason;
+        g.classification.add(reason==="客户端与调用关系不足"?"未采集到客户端标识，缺少可匹配的调用特征":reason);
+      }
       if(!classified)g.blocks.add("流量用途待核实");
       if(v.incomplete||!v.status||v.resumed||v.sensitive&&!v.hashes.length)g.blocks.add("缺少响应、状态或完整观测");
       if(v.unsafe||v.alerted||v.anonymous||v.status===401||v.status===403||unresolved.has(v.agentId+"/reading/"+actor))

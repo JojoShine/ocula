@@ -4,7 +4,7 @@ import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { desiredPolicy } from "@/lib/agent-policy";
+import { desiredPolicy, portPolicy } from "@/lib/agent-policy";
 import { approval,detectorStatus,reportingCatalog,reportingConfig,reportingInput,reportingStats } from "@/lib/agent-reporting";
 import { jsonError,parseJsonBody,requireAdminSession,writeAuditLog } from "@/lib/api-auth";
 import { packetAgent } from "@/lib/risk-packet";
@@ -76,7 +76,7 @@ export async function PATCH(req:Request,{params}:Context){
   const reporting={passive,packets,businessIds:enabled?businessIds:[],revision:randomUUID(),fingerprint:enabled?approved!.fingerprint:""};
   const updated=await prisma.agentNode.updateMany({where:{id,mode:"unified",status:"active",
     collectionPolicy:{equals:node.collectionPolicy??Prisma.DbNull}},
-    data:{samplePackets:false,collectionPolicy:{...desiredPolicy(node.collectionPolicy),reporting}}});
+    data:{samplePackets:false,collectionPolicy:{...desiredPolicy(node.collectionPolicy),...portPolicy(node.collectionPolicy),reporting}}});
   if(!updated.count)return jsonError("采集设置已变更，请刷新",409);
   await writeAuditLog({actor:auth.username,action:"agent.reporting",targetType:"agent",targetId:id,detailJson:reporting});
   return NextResponse.json({ok:true});

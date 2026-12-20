@@ -3,7 +3,9 @@
 import React, { useCallback, useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import { Loader2 } from "lucide-react";
+import { WorkbenchScope } from "@/components/WorkbenchScope";
 import { BusinessHealthTab } from "@/components/BusinessHealthTab";
+import { AssetViews } from "@/components/AssetViews";
 import { AppShell } from "@/components/AppShell";
 import type { DeviceView } from "@/components/DevicesTab";
 import { LoginView } from "@/components/LoginView";
@@ -30,12 +32,9 @@ const FactsTab = dynamic(() => import("@/components/FactsTab").then(m => m.Facts
 const DevicesTab = dynamic(() => import("@/components/DevicesTab").then(m => m.DevicesTab), { loading: TabLoading });
 const MonitorsTab = dynamic(() => import("@/components/MonitorsTab").then(m => m.MonitorsTab), { loading: TabLoading });
 const NetworkTab = dynamic(() => import("@/components/NetworkTab").then(m => m.NetworkTab), { loading: TabLoading });
-const BaselinesTab = dynamic(() => import("@/components/BaselinesTab"), { loading: TabLoading });
-const ObservationsTab = dynamic(() => import("@/components/ObservationsTab"), { loading: TabLoading });
-const BehaviorTab = dynamic(() => import("@/components/BehaviorTab").then(m => m.BehaviorTab), { loading: TabLoading });
+const AnalysisWorkspace = dynamic(() => import("@/components/AnalysisWorkspace").then(m=>m.AnalysisWorkspace), { loading: TabLoading });
 const AttackEventsTab = dynamic(() => import("@/components/AttackEventsTab").then(m => m.AttackEventsTab), { loading: TabLoading });
 const GraphExplorerTab = dynamic(() => import("@/components/GraphExplorerTab"), { loading: TabLoading });
-const OverviewTab = dynamic(() => import("@/components/OverviewTab").then(m => m.OverviewTab), { loading: TabLoading });
 
 interface FactNavigation {
   factId?: string;
@@ -51,7 +50,11 @@ export default function HomePage() {
   const [username, setUsername] = useState("");
 
   const [activeTab, setActiveTab] = useState<NavTabId>("health");
+  const [analysisKey,resetAnalysis]=useState(0);
+  const [graphOrigin,setGraphOrigin]=useState<"facts"|"assets">("assets");
   const [fromHome, setFromHome] = useState(false);
+  const [boardScope,setBoardScope]=useState({business:"",hours:""});
+  const dashboard=activeTab==="health";
   const [unlinked, setUnlinked] = useState(false);
   const [fromBusiness, setFromBusiness] = useState(false);
   const [sessionAgent,setSessionAgent] = useState<string>();
@@ -168,7 +171,7 @@ export default function HomePage() {
     const restore = (event: PopStateEvent) => {
       const view = event.state?.oculaDeviceView;
       if (!view || !authenticated || role) return;
-      setActiveTab(view.tab);
+      setActiveTab(view.tab==="overview"?"health":view.tab);
       setDeviceView(view.device);
     };
     window.addEventListener("popstate", restore);
@@ -191,6 +194,7 @@ export default function HomePage() {
   }, [activeTab, deviceView]);
 
   const handleSidebarTabChange = useCallback((tab: NavTabId) => {
+    if(tab==="behavior"||tab==="observations"||tab==="baselines")resetAnalysis(i=>i+1);
     setSessionAgent(undefined);
     setFromHome(false);
     setUnlinked(false);
@@ -203,6 +207,7 @@ export default function HomePage() {
     setPriorityView(false);
     if (tab === "facts") setFactNavigation({});
     if (tab === "graph") {
+      setGraphOrigin("assets");
       setGraphAssetId(undefined);
       setGraphDataType(undefined);
     }
@@ -232,11 +237,12 @@ export default function HomePage() {
 
   const handleInspectInGraph = useCallback(
     (context: { assetId?: string; dataType?: string }) => {
+      setGraphOrigin(activeTab==="facts"?"facts":"assets");
       setGraphAssetId(context.assetId);
       setGraphDataType(context.dataType);
       setActiveTab("graph");
     },
-    []
+    [activeTab]
   );
 
   const handleNavigateTab = useCallback(
@@ -248,6 +254,7 @@ export default function HomePage() {
         setFactNavigation({ factId: context?.factId, ruleCode: context?.ruleCode });
       }
       if (tab === "graph") {
+        setGraphOrigin("facts");
         setGraphAssetId(context?.assetId);
         setGraphDataType(context?.dataType);
       } else if (context?.assetId) {
@@ -287,42 +294,37 @@ export default function HomePage() {
       username={username} role={role}
       onLogout={handleLogout}
       badges={badges}
-      backHome={fromHome && activeTab!=="health" && !role ? ()=>handleSidebarTabChange("health") : undefined}
+      backHome={fromHome && !dashboard && !role ? ()=>handleSidebarTabChange("health") : undefined}
     >
-      {!role && (activeTab==="health" || fromHome) && <div hidden={activeTab!=="health"}>
-        <BusinessHealthTab visible={activeTab==="health"} onFact={id=>{
-          handleSelectFact(id,{focusFromGraph:true});
-          setFromHome(true);
-        }} onNavigateTab={(tab,priority)=>{
-          handleSidebarTabChange(tab);
-          setPriorityView(!!priority);
-          setFromHome(true);
-          setUnlinked(tab==="alerts");
-        }} onTask={id=>{
-          handleSidebarTabChange("incidents");
-          setFromHome(true);
-          setIncidentId(id);
-        }} onIncidents={scope=>{
-          handleSidebarTabChange("incidents");
-          setFromHome(true);
-          setIncidentScope(scope);
-        }} onOpen={id=>{
-          handleSidebarTabChange("businesses");
-          setFromHome(true);
-          setBusinessId(id);
-        }} />
+      {!role && (dashboard || fromHome) && <div hidden={!dashboard}>
+        <WorkbenchScope scope={boardScope} change={setBoardScope}>
+          {filters=><BusinessHealthTab scopeControls={filters} visible={dashboard} onFact={id=>{
+            handleSelectFact(id,{focusFromGraph:true});
+            setFromHome(true);
+          }} onNavigateTab={(tab,priority)=>{
+            handleSidebarTabChange(tab);
+            setPriorityView(!!priority);
+            setFromHome(true);
+            setUnlinked(tab==="alerts");
+          }} onTask={id=>{
+            handleSidebarTabChange("incidents");
+            setFromHome(true);
+            setIncidentId(id);
+          }} onIncidents={scope=>{
+            handleSidebarTabChange("incidents");
+            setFromHome(true);
+            setIncidentScope(scope);
+          }} onOpen={id=>{
+            handleSidebarTabChange("businesses");
+            setFromHome(true);
+            setBusinessId(id);
+          }} />}
+        </WorkbenchScope>
       </div>}
       {activeTab==="members" && !role && <IncidentMembers/>}
       {activeTab==="inbox" && <IncidentInbox onOpen={id=>{setIncidentId(id);setActiveTab("incidents");}}/>}
       {activeTab === "incidents" && <IncidentsTab key={incidentScope?.id || incidentId} initialId={incidentId}
         initialScope={incidentScope} onFact={role?undefined:handleSelectFact}/>}
-      {activeTab === "overview" && (
-        <OverviewTab
-          key={`overview-${refreshKey}`}
-          onSelectFact={(factId) => handleSelectFact(factId)}
-          onNavigateTab={handleNavigateTab}
-        />
-      )}
       {(activeTab === "businesses" || activeTab === "topology") &&
         <BusinessTab key={refreshKey+"-"+businessId} initialScope={businessId} topology={activeTab==="topology"} switchView={setActiveTab}
           onIncidents={scope=>{
@@ -336,29 +338,39 @@ export default function HomePage() {
             else navigateDevice("devices",{id:kind+"-"+id,fromBusiness:true});
           }}/>}
       {activeTab === "graph" && (
+        <>
+        <button className="mb-3 self-start text-sm text-cyan-700 dark:text-cyan-300" onClick={()=>{
+          if(graphOrigin==="assets")setSelectedAssetId(graphAssetId);
+          setActiveTab(graphOrigin);
+        }}>← 返回{{assets:"API 资产",facts:"风险研判"}[graphOrigin]}</button>
         <GraphExplorerTab
           key={`graph-${graphAssetId ?? "all"}-${graphDataType ?? "all"}-${refreshKey}`}
           initialAssetId={graphAssetId}
           initialDataType={graphDataType}
           onSelectFact={(factId) => handleSelectFact(factId, { focusFromGraph: true })}
           onSelectAsset={handleSelectAsset}
-        />
+        /></>
       )}
-      {activeTab === "assets" && (
+      {(activeTab === "assets" || activeTab === "field-review") && <>
+        <div className="mb-4 shrink-0"><AssetViews section="API 资产" secondary={activeTab==="field-review"}
+          onChange={review=>setActiveTab(review?"field-review":"assets")}/></div>
         <AssetsTab
           key={`assets-${selectedAssetId ?? "first"}-${refreshKey}`}
+          reviewMode={activeTab==="field-review"}
+          onReview={()=>setActiveTab("field-review")}
           initialAssetId={selectedAssetId}
           onInspectInGraph={(assetId) => handleInspectInGraph({ assetId })}
         />
-      )}
+      </>}
       {activeTab === "facts" && (
         <FactsTab
           key={`facts-${factNavigation.factId ?? "first"}-${factNavigation.ruleCode ?? ""}-${factNavigation.focusFromGraph ? "graph" : "default"}-${refreshKey}`}
+          onNavigateTab={handleNavigateTab}
           initialConfirmed={priorityView && !factNavigation.factId && !factNavigation.ruleCode}
           initialFactId={factNavigation.factId}
           initialRuleCode={factNavigation.ruleCode}
           focusFromGraph={factNavigation.focusFromGraph}
-          onInspectInGraph={handleInspectInGraph}
+          onInspectInGraph={context=>{setFactNavigation({factId:context.factId,focusFromGraph:true});handleInspectInGraph(context);}}
         />
       )}
       {activeTab === "monitors" && <MonitorsTab key={refreshKey+"-"+monitorId} initialId={monitorId}
@@ -366,9 +378,11 @@ export default function HomePage() {
       {activeTab === "alerts" && <AlertsTab key={refreshKey+"-"+unlinked} unlinked={unlinked} onFact={handleSelectFact}
         onService={id=>{setFromBusiness(false);setMonitorId(id);setActiveTab("monitors");}}
         onDevice={id=>navigateDevice("devices",{id,fromAlerts:true})} />}
-      {activeTab === "baselines" && <BaselinesTab key={refreshKey} />}
-      {activeTab === "observations" && <ObservationsTab key={refreshKey} onConfigure={configureSessions} />}
-      {activeTab === "behavior" && <BehaviorTab key={refreshKey} onSelectFact={handleSelectFact} />}
+      {(activeTab==="baselines"||activeTab==="observations"||activeTab==="behavior")&&
+        <AnalysisWorkspace key={analysisKey} tab={activeTab} navigate={setActiveTab} onConfigure={configureSessions} onFact={handleSelectFact}/>}
+      {(activeTab==="network" || (activeTab==="devices" && !deviceView.id && !deviceView.form)) &&
+        <div className="mb-4"><AssetViews section="主机设备" secondary={activeTab==="network"}
+          onChange={network=>navigateDevice(network?"network":"devices")}/></div>}
       {activeTab === "devices" && <DevicesTab key={refreshKey} view={deviceView} navigate={navigateDevice} />}
       {activeTab === "network" && <NetworkTab key={refreshKey} username={username}
         onConfigure={configureSessions} />}
@@ -381,9 +395,9 @@ export default function HomePage() {
           onScanCompleted={handleDataImported}
         />
       )}
-      {activeTab==="agents" && !role && <CollectorsTab management sessionAgent={sessionAgent}/>}
-      {activeTab === "collectors" && (
-        <CollectorsTab onAgents={()=>handleSidebarTabChange("agents")} onDataImported={handleDataImported} onAttacks={()=>handleSidebarTabChange("attack-events")} onFact={id=>handleSelectFact(id,{focusFromGraph:true})} />
+      {activeTab==="agents" && !role && <CollectorsTab key="agents" management sessionAgent={sessionAgent} onConfigure={setSessionAgent}/>}
+      {(activeTab==="collectors"||activeTab==="engines") && !role && (
+        <CollectorsTab key={activeTab} engines={activeTab==="engines"} onAgents={()=>handleSidebarTabChange("agents")} onDataImported={handleDataImported} onAttacks={()=>handleSidebarTabChange("attack-events")} onFact={id=>handleSelectFact(id,{focusFromGraph:true})} />
       )}
     </AppShell>
   );

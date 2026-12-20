@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Download, ExternalLink, FileText, Loader2, Play, RefreshCw, ShieldCheck, Square, Terminal } from "lucide-react";
 import { ScanScheduleCard } from "@/components/ScanScheduleCard";
 import { Checkbox } from "@/components/ui/Input";
-import { Pagination } from "@/components/ui/Pagination";
+import { Pagination, PageViewport } from "@/components/ui/Pagination";
 import { TermTooltip } from "@/components/ui/TermTooltip";
 import { scanCoverage } from "@/lib/scan-coverage";
 import { appPath } from "@/lib/app-path";
@@ -213,7 +213,7 @@ export function ActiveScanTab({ onNavigateTab, onScanCompleted }: ActiveScanTabP
           {hasActiveJob && <span className="inline-flex items-center gap-1.5 text-xs text-cyan-600 dark:text-cyan-400"><Loader2 className="h-3.5 w-3.5 animate-spin" />实时轮询中</span>}
         </div>
         {jobs.length === 0 ? <p className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">暂无主动自查任务记录</p> : (
-          <div className="space-y-2.5">
+          <PageViewport page={page} pageSize={pageSize} total={total} className="space-y-2.5">
             {jobs.map((job) => {
               const coverage = scanCoverage(job);
               const meta = coverage ? { label: coverage.label, cls: STATUS_META.cancelled.cls } : STATUS_META[job.status] ?? STATUS_META.queued;
@@ -247,7 +247,7 @@ export function ActiveScanTab({ onNavigateTab, onScanCompleted }: ActiveScanTabP
                 </div>
               );
             })}
-          </div>
+          </PageViewport>
         )}
         <Pagination label="自查任务分页"
           page={page}

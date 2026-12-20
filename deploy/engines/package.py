@@ -59,6 +59,8 @@ def package(name, tag, versions, counts, relay_base=False):
                              size=path.stat().st_size,sha256=h.hexdigest())
         if name=='live' and relay_base:
             catalog[name]['relayBase'] = True
+            if metadata[name].get('multiPort') is True:
+                catalog[name]['multiPort'] = True
         print(name,path.stat().st_size,flush=True)
 
 

@@ -1,5 +1,5 @@
 import { it,expect } from "vitest";
-import { calendar,periodAt,reference,deviations,day,step,type History } from "../baseline-rules";
+import { calendar,periodAt,reference,learningProgress,nextStage,deviations,day,step,type History } from "../baseline-rules";
 
 const at=Date.parse("2026-12-18T10:00:00+08:00");
 const history=Array.from({length:3},(_,i)=>[0,1].map(j=>({at:new Date(at-(i+1)*day+j*step),decision:"ready",
@@ -14,7 +14,7 @@ it("uses local holidays, makeup workdays, night shifts and activity expiry",()=>
   expect(periodAt(at+day,c)).not.toContain("活动");
   expect(reference(history,at,c,30).windows).toBe(0);
 });
-it("requires independent days per metric, excludes the current day and all isolated decisions",()=>{
+it("requires independent days for exact periods and excludes isolated decisions",()=>{
   const hold:History[]= ["excluded","confirmed","watch","pending","blocked","frozen"].map(decision=>({...history[0],decision,values:{requests:9000}}));
   const r=reference([...history,...hold,{...history[0],at:new Date(at)}],at,{},30);
   expect(r).toMatchObject({days:3,windows:6,state:"initial",metrics:{requests:{median:20}}});
@@ -22,13 +22,47 @@ it("requires independent days per metric, excludes the current day and all isola
   expect(deviations({requests:95,errors:8},r)).toHaveLength(0);
   expect(reference(history,at,{frozen:at-2*day},30).windows).toBe(2);
   expect(reference(history,at,{since:at},30).windows).toBe(0);
-  expect(reference(history,at+3600000,{},30).windows).toBe(0);
+  expect(reference(history,at+3600000,{},30)).toMatchObject({windows:6,basis:"band"});
 });
 
-it("shows both required days and required windows for the selected metric",async()=>{
-  const {learningProgress}=await import("../baseline-rules");
-  expect(learningProgress(1,5,30)).toContain("2 个同类日期、1 个有效窗口");
-  expect(learningProgress(3,6,30)).toContain("4 个同类日期、6 个有效窗口");
-  expect(learningProgress(3,12,7)).toBe("已达稳定条件");
-  expect(learningProgress(7,12,30)).toBe("已达稳定条件");
+const prior=(when:number,count:number):History[]=>Array.from({length:count},(_,i)=>({
+  at:new Date(when-(i+1)*step),decision:"ready",values:{requests:20},features:[],
+}));
+it("starts conservative spike detection after six completed windows, without using the current one",()=>{
+  const rows=prior(at,6);
+  const early=reference(rows,at,{},30);
+  expect(early).toMatchObject({state:"observe",basis:"recent",confidence:"low",eligible:6,elapsed:6*step});
+  expect(deviations({requests:110},early)).toHaveLength(0);
+  expect(deviations({requests:200},early)).toHaveLength(1);
+  expect(reference(rows.slice(0,5),at,{},30).state).toBe("learning");
+  expect(reference(rows,at,{since:at-2*step},30).eligible).toBe(2);
+  expect(reference(rows,at,{frozen:at-2*step},30).eligible).toBe(4);
+  expect(deviations({requests:300},reference(rows.slice(0,5),at,{},30))).toEqual([]);
+});
+it("falls back on weekends, then prefers precise periods and separates progress from confidence",()=>{
+  const sunday=Date.parse("2026-12-20T10:00:00+08:00");
+  const rows=(days:number[])=>days.flatMap(i=>prior(sunday-i*day+3*step,6));
+  expect(reference(rows([1,2]),sunday,{},30)).toMatchObject({state:"basic",basis:"recent",eligible:12});
+  expect(reference(rows([1,2,3]),sunday,{},30)).toMatchObject({state:"initial",confidence:"low"});
+  const stable=reference(rows([1,7,8]),sunday,{},30);
+  expect(stable).toMatchObject({state:"stable",basis:"hour",confidence:"high",eligible:18,windows:9});
+  expect(reference(rows([1,7,8]),sunday,{start:8,end:17},30)).toMatchObject({basis:"band",windows:18});
+  expect(reference(rows(Array.from({length:30},(_,i)=>i+1)),sunday,{},30).state).toBe("mature");
+});
+it("keeps excluded, activity and unverified observation windows out of the normal fallback",()=>{
+  const rows=prior(at,8);
+  expect(reference(rows.map(h=>({...h,decision:"blocked"})),at,{},30).eligible).toBe(0);
+  const current={mode:"activity" as const,name:"促销",from:at-2*step,until:at+day};
+  expect(reference(rows,at,current,30).eligible).toBe(2);
+  const mixed=rows.map((r,i)=>i?{...r,values:{...r.values,tx:1}}:r);
+  expect(deviations({tx:1e8},reference(mixed.slice(0,6),at,{},30))).toEqual([]);
+});
+
+it("explains sparse, observation-only and historical samples without inventing progress",()=>{
+  const recent=reference(prior(at,6),at,{},30);
+  expect(learningProgress(recent)).toContain("30 分钟 · 6 个有效窗口");
+  expect(nextStage(recent)).toContain("24 小时");
+  expect(nextStage({...recent,observationOnly:true})).toContain("核实");
+  expect(nextStage(reference(prior(at-day*9,6),at,{},30))).toContain("3 个有效日");
+  expect(learningProgress({windows:2,days:1})).toContain("历史同期");
 });

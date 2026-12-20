@@ -324,7 +324,7 @@ export function RulesWhitelistsPanel({sourceId,onSources}: {sourceId?:string;onS
             含在野利用情报与版本/观察模式治理<TermTooltip termKey="in_the_wild" />
           </span>
         </h3>
-        <DataTable label="规则库" header={<>
+        <DataTable pagination={{page:ruleMeta?.page??1,pageSize:rulePageSize,total:ruleMeta?.total??0}} label="规则库" header={<>
           <th>编号 / 名称 / 版本</th>
           <th>级别</th>
           <th>分类</th>
@@ -451,7 +451,7 @@ export function RulesWhitelistsPanel({sourceId,onSources}: {sourceId?:string;onS
             why="防止临时加白长期失控或接口变更后掩盖真实数据泄露。"
           />
         </h3>
-        <DataTable label="白名单" header={<>
+        <DataTable pagination={{page:wlMeta?.page??1,pageSize:wlPageSize,total:wlMeta?.total??0}} label="白名单" header={<>
           <th>作用域 / 目标</th>
           <th>健康状态</th>
           <th>命中 / 有效期</th>

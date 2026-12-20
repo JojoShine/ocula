@@ -1,6 +1,9 @@
 import { z } from "zod";
 
 export const kinds = {https:"HTTPS",http:"HTTP",tcp:"TCP",icmp:"ICMP",snmp3:"SNMPv3",snmp2:"SNMPv2c"};
+// Keep legacy SNMP formats readable, but expose and schedule only these checks.
+export const enabledMonitorKinds:(keyof typeof kinds)[] = ["https","http","tcp","icmp"];
+export const networkMonitorKinds = enabledMonitorKinds.filter(kind=>!kind.startsWith("http"));
 export const monitorInput = z.object({
   kind:z.enum(["https","http","tcp","icmp","snmp3","snmp2"]),
   name:z.string().trim().min(1).max(100),

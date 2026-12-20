@@ -1,3 +1,4 @@
+import { networkMonitorKinds } from "@/lib/availability";
 import { Prisma } from "@prisma/client";
 import { jsonError, parseJsonBody, requireAdminSession, requireAgentAuth, writeAuditLog } from "@/lib/api-auth";
 import { operation } from "@/lib/diagnosis";
@@ -53,7 +54,7 @@ export async function POST(req:Request) {
       if (!caller) return jsonError("调用方不存在");
       if (monitorIds.length) {
         const linked=await prisma.serviceMonitor.count({where:{id:{in:monitorIds},
-          kind:{in:["tcp","icmp","snmp2","snmp3"]},businesses:{some:{id:{in:[businessId,callerId]}}}}});
+          kind:{in:networkMonitorKinds},businesses:{some:{id:{in:[businessId,callerId]}}}}});
         if (linked!==monitorIds.length) return jsonError("路径中存在未关联的网络监控");
       }
       const key={businessId,callerId,at,version};

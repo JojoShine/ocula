@@ -73,7 +73,10 @@ var (
 	alreadyMaskedRegex = regexp.MustCompile(`(\*{3,}|\[REDACTED[^\]]*\])`)
 
 	jsonKVSecretRegex  = regexp.MustCompile(`(?i)("(?:[A-Za-z0-9_.-]*(?:pass(?:word|wd)?|pwd|secret(?:_?key)?|private_?key|api_?secret|client_?secret|app_?secret|access_?key_?secret)[A-Za-z0-9_.-]*)"\s*:\s*")([^"\\]*(?:\\.[^"\\]*)*)(")`)
-	queryKVSecretRegex = regexp.MustCompile(`(?i)(\b[A-Za-z0-9_.-]*(?:pass(?:word|wd)?|pwd|secret(?:_?key)?|api_?secret|client_?secret|access_?key_?secret|token|authorization)=)([^&\s]+)`)
+	sessionField       = regexp.MustCompile(`(?i)(?:token|session[-_]?id|authorization|cookie)$`)
+	jsonSessionRegex   = regexp.MustCompile(`(?i)("[a-z0-9_.-]*(?:token|session[-_]?id|authorization|cookie)"\s*:\s*")([^"\\]*(?:\\.[^"\\]*)*")`)
+	sessionLabel       = regexp.MustCompile(`(?i)(?:token|session[-_]?id|authorization|cookie)["']?\s*:`)
+	queryKVSecretRegex = regexp.MustCompile(`(?i)(\b[A-Za-z0-9_.-]*(?:pass(?:word|wd)?|pwd|secret(?:_?key)?|api_?secret|client_?secret|access_?key_?secret|token|session[-_]?id|authorization|cookie)=)([^&\s]+)`)
 
 	chinaIDExactRegex = regexp.MustCompile(`^[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dX]$`)
 	bankExactRegex    = regexp.MustCompile(`^[3-6]\d{12,18}$`)
@@ -456,6 +459,15 @@ func SanitizeText(input string) string {
 	if input == "" {
 		return ""
 	}
+	// Opaque refresh tokens have no reliable value signature. Do not
+	// retain partial JSON or free text when the credential boundary is unknown.
+	if sessionLabel.MatchString(input) {
+		out := jsonSessionRegex.ReplaceAllString(input, `${1}[REDACTED_SECRET]"`)
+		if sessionLabel.MatchString(jsonSessionRegex.ReplaceAllString(out, "")) {
+			return "[REDACTED_SECRET]"
+		}
+		input = out
+	}
 	out := input
 
 	// 1. PEM private keys
@@ -668,6 +680,10 @@ func inspectJSONPayload(payload any, direction string, stats *responseStats) (fi
 					keyOrder = append(keyOrder, truncateUTF8(nextPath, 256))
 				}
 				out[k] = walk(v[k], nextPath, k)
+				// Inspect before redacting so JWTs and nested findings remain detectable.
+				if sessionField.MatchString(k) {
+					out[k] = "[REDACTED_SECRET]"
+				}
 			}
 			return out
 		default:
@@ -720,6 +736,9 @@ func inspectBodyText(bodyText string, direction string, maxSnippetLen int, stats
 		agg.add(direction, "$raw", m)
 	}
 	sanitized := SanitizeText(trimmed)
+	if (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) && strings.Contains(trimmed, "\\u") {
+		sanitized = "[REDACTED_SECRET]"
+	}
 	return agg.list(), []string{}, truncateUTF8(sanitized, maxSnippetLen)
 }
 

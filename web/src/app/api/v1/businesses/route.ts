@@ -1,3 +1,4 @@
+import { recentChecks } from "@/lib/recent-checks";
 import { linkCollectors, trafficCollector } from "@/lib/business-collectors";
 import { apiPeers } from "@/lib/api-routing";
 import { Prisma } from "@prisma/client";
@@ -12,18 +13,18 @@ import { suggestPrefixes } from "@/lib/business-prefixes";
 import { freshHost } from "@/lib/host-metrics";
 import { allowedHosts, checkService } from "@/lib/service-check";
 import { parseEntry } from "@/lib/business-setup";
-import { checkState, kinds, monitorInput } from "@/lib/availability";
+import { checkState, enabledMonitorKinds, kinds, monitorInput } from "@/lib/availability";
 import { buildPaginationMeta, parsePaginationParams } from "@/lib/pagination";
 import prisma from "@/lib/prisma";
 
 const ids = {select:{id:true}};
 const activeAlerts = {select:{alerts:{where:{resolvedAt:null}}}};
 async function inventory(now:number,health:boolean) {
-  const [agents,devices,monitors,counts] = await Promise.all([
+  const [agents,devices,monitors,checks,counts] = await Promise.all([
     prisma.agentNode.findMany({where:{status:"active"},select:{id:true,name:true,mode:true,status:true,lastHeartbeatAt:true,statsJson:true,_count:activeAlerts}}),
     prisma.sshDevice.findMany({select:{id:true,name:true,host:true,paused:true,sampledAt:true,lastError:true,_count:activeAlerts}}),
-    prisma.serviceMonitor.findMany({select:{id:true,name:true,kind:true,host:true,port:true,path:true,paused:true,_count:activeAlerts,
-      checks:{orderBy:{at:"desc"},take:3,select:{at:true,ok:true}}}}),
+    prisma.serviceMonitor.findMany({where:{kind:{in:enabledMonitorKinds}},select:{id:true,name:true,kind:true,host:true,port:true,path:true,paused:true,_count:activeAlerts}}),
+    recentChecks(prisma,3),
     prisma.$queryRaw<{id:string;total:number;success:number;successMs?:number}[]>`
       SELECT "monitorId" id, count(*)::int total, count(*) FILTER(WHERE ok)::int success
         ${health ? Prisma.sql`, sum(ms) FILTER(WHERE ok)::float8 AS "successMs"` : Prisma.empty}
@@ -43,12 +44,13 @@ async function inventory(now:number,health:boolean) {
     state:d.lastError?"采集失败":d.paused?"已暂停":freshHost(+d.sampledAt,now)?"正常":"采样过期"});
   const checkCounts = new Map(counts.map(c=>[c.id,c]));
   for (const m of monitors) {
-    const last = m.checks[0];
+    const recent = checks.get(m.id)??[];
+    const last = recent[0];
     const stats = checkCounts.get(m.id);
     resources.push({key:"monitor:"+m.id,name:m.name+" · "+m.host+(m.port?":"+m.port:"")+m.path,
       label:m.name,host:m.host,port:m.port,path:m.path,paused:m.paused,
       type:kinds[m.kind as keyof typeof kinds],alerts:m.paused?0:m._count.alerts,
-      confirmedDown:checkState(m.checks)==="open",
+      confirmedDown:checkState(recent)==="open",
       state:m.paused?"已暂停":!last?"待采样":now- +last.at>120000?"采样过期":last.ok?"正常":"异常",
       total:stats?.total??0,success:stats?.success??0,...(health ? {successMs:stats?.successMs??0} : {})});
   }
@@ -76,7 +78,7 @@ export async function GET(req:Request) {
     return respond(healthPage(lastHealth, page, pageSize, filter, search));
   }
   const [groups,{resources,collectors},endpoints,risks,visits,links] = await Promise.all([
-    prisma.businessSystem.findMany({orderBy:{name:"asc"},include:{agents:ids,devices:ids,monitors:ids}}),
+    prisma.businessSystem.findMany({orderBy:{name:"asc"},include:{agents:ids,devices:ids,monitors:{...ids,where:{kind:{in:enabledMonitorKinds}}}}}),
     inventory(at,health),
     businessEndpoints(prisma,at),
     prisma.riskFact.groupBy({by:["endpointId"],where:ACTIONABLE_FACT_WHERE,_count:{id:true}}),
@@ -204,10 +206,10 @@ async function testEntry(url:string) {
   const target = {kind,host,port,path,ifIndex:0};
   const check = monitorInput.safeParse({...target,name:"业务可用性"});
   if (!check.success) return jsonError("该地址不支持可用性检查。");
-  if (!allowedHosts().includes(host)) return jsonError("该主机未获监控授权，请在「服务与 SNMP」核对授权目标。",403);
+  if (!allowedHosts().includes(host)) return jsonError("该主机未获监控授权，请在「服务监控」核对授权目标。",403);
   const where = {kind_host_port_path_ifIndex:target};
   const match = await prisma.serviceMonitor.findUnique({where,select:{paused:true}});
-  if (match?.paused) return jsonError("该检查已暂停，请在「服务与 SNMP」中确认后恢复。",409);
+  if (match?.paused) return jsonError("该检查已暂停，请在「服务监控」中确认后恢复。",409);
   const {ok,message,ms,metrics} = await checkService({...check.data,sealed:null});
   return {where,target,result:{ok,message,ms,status:metrics.status,existing:!!match}};
 }
@@ -248,6 +250,11 @@ export async function POST(req:Request) {
       if (saved instanceof Response) return saved;
       targetId=saved.id;
     } else if (data.action==="save" || data.action==="enableCheck") {
+      if (data.action==="save") {
+        const ids=[...new Set(data.resources.filter(key=>key.startsWith("monitor:")).map(key=>key.slice(8)))];
+        if (ids.length && await prisma.serviceMonitor.count({where:{id:{in:ids},kind:{in:enabledMonitorKinds}}})!==ids.length)
+          return jsonError("监控目标不存在或类型已停用，请刷新后重新选择。");
+      }
       const entry = data.action==="save" && data.accessUrl ? parseEntry(data.accessUrl) : null;
       if (data.action==="save" && data.accessUrl && !entry) return jsonError("请填写不含账号、参数和片段的 HTTP(S) 地址。");
       const check = data.action==="enableCheck" || data.createCheck ? await testEntry(data.checkUrl ?? entry?.url ?? "") : null;

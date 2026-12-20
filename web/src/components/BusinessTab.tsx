@@ -7,7 +7,9 @@ import { linkedResourceKeys } from "@/lib/business-topology";
 import { deploymentHosts, parseEntry, recommend } from "@/lib/business-setup";
 import { apiFetch } from "@/lib/ui-types";
 import { Checkbox, Input } from "./ui/Input";
-import { Pagination } from "./ui/Pagination";
+import { Pagination, PageViewport } from "./ui/Pagination";
+import { AssetViews } from "./AssetViews";
+import { BusinessProxyRoutes } from "./BusinessProxyRoutes";
 import { BusinessCheckSetup } from "./BusinessCheckSetup";
 import { BusinessTopology } from "./BusinessTopology";
 import { CollectionQuality } from "./CollectionQuality";
@@ -211,7 +213,7 @@ function PrefixClaims({suggestions,systems,turn,done}:{
       <h3 className="font-semibold">按路径前缀认领 · {suggestions.total} 组建议</h3>
       <p className={muted}>勾选属于同一业务的前缀。保存后，当前和新增的匹配接口都会自动归入该业务，手动指定的归属保持不变。</p>
     </div>
-    <div className="space-y-2">
+    <PageViewport compact {...suggestions} className="space-y-2">
       {suggestions.rows.map(({key,rule,count,hits,examples})=>{
         const checked=keys.includes(key);
         return <label key={key} className={"flex cursor-pointer items-center gap-3 rounded-lg border p-3 hover:border-cyan-500 "+
@@ -228,7 +230,7 @@ function PrefixClaims({suggestions,systems,turn,done}:{
           </span>
         </label>;
       })}
-    </div>
+    </PageViewport>
     {suggestions.total>suggestions.pageSize && <Pagination {...suggestions} compact label="前缀建议分页" onPageChange={turn}/>}
     <div className="flex flex-wrap items-center gap-2">
       <Select className="w-44" ariaLabel="认领到业务系统" value={target} onChange={choose} disabled={busy}
@@ -322,10 +324,17 @@ export function BusinessTab({topology,switchView,initialScope="",onIncidents,onR
   }
   const pager = <Pagination label={overview?"业务系统分页":"业务接口分页"} page={current} pageSize={size}
     total={data?.total??0} onPageChange={turn} onPageSizeChange={n=>{resize(n);turn(1);}}/>;
-  if (!data) return <p>{error||"读取业务系统中…"}</p>;
+  const views = <AssetViews section="业务系统" secondary={topology} onChange={next=>{
+    setFilter("");
+    switchView(next?"topology":"businesses");
+  }}/>;
+  if (!data || (!topology && loaded==="topology=1")) return <>
+    {overview && views}
+    <p className="mt-4 text-sm">{error||"读取业务系统中…"}</p>
+  </>;
   if (topology) return <section className="min-w-0 space-y-4 text-sm tabular-nums">
     <div className="flex items-center justify-between gap-2">
-      <button className={button} onClick={()=>switchView("businesses")}><ArrowLeft size={15}/>返回业务系统</button>
+      {overview ? views : <button className={button} onClick={()=>switchView("businesses")}><ArrowLeft size={15}/>返回业务详情</button>}
       <button className={button} aria-label="刷新拓扑" onClick={reload}><RefreshCw size={15}/></button>
     </div>
     {error && <p role="alert" className="text-rose-500">{error}</p>}
@@ -334,9 +343,11 @@ export function BusinessTab({topology,switchView,initialScope="",onIncidents,onR
   </section>;
   return <section className="min-w-0 space-y-4 text-sm tabular-nums">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      {editing || !overview ? <button className={button} onClick={()=>editing?edit(false):open("")}><ArrowLeft size={15}/>{editing?"取消编辑":"返回业务系统"}</button>
-        : <button className={primary} onClick={()=>edit(true)}><Plus size={15}/>新建业务系统</button>}
+      {overview && !editing && views}
+      {editing || !overview ? <button className={button} onClick={()=>editing?edit(false):open("")}><ArrowLeft size={15}/>{editing?"取消编辑":"返回业务列表"}</button>
+        : null}
       {!editing && <div className="flex flex-wrap items-center gap-2">
+        {overview && <button className={primary} onClick={()=>edit(true)}><Plus size={15}/>新建业务系统</button>}
         {item && <>
           <button className={button} onClick={()=>onIncidents({id:item.id,name:item.name})}>关联事件</button>
           <button className={button} onClick={()=>{setFilter(item.id);switchView("topology");}}><Workflow size={15}/>查看拓扑</button>
@@ -354,7 +365,8 @@ export function BusinessTab({topology,switchView,initialScope="",onIncidents,onR
       overview ? <>
         <p className={muted}>被动采集按流量来源、入口映射和资产 IP 自动关联。主动检查可选，仅用其成功次数占比计算 24 小时可用率。资源异常提示关联的主机或服务需要排查，实际业务影响需进一步确认。</p>
         {!groups.length && <div className={panel}>暂无业务系统。新建系统后，可按域名、IP、端口和路径归集 API，关联主机与服务。</div>}
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,20.5rem),1fr))] gap-4">{groups.map(g=>
+        <PageViewport page={current} pageSize={size} total={data.total}>
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,20.5rem),1fr))] gap-4">{groups.map(g=>
           <button key={g.id} className={panel+" flex min-w-0 flex-col gap-3 text-left [overflow-wrap:anywhere] transition hover:border-cyan-500"} onClick={()=>open(g.id)}>
             <Overview item={g} compact/>
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
@@ -362,6 +374,7 @@ export function BusinessTab({topology,switchView,initialScope="",onIncidents,onR
               <span className="inline-flex items-center gap-1 text-cyan-700 dark:text-cyan-300">查看详情<ChevronRight size={15}/></span>
             </div>
           </button>)}</div>
+        </PageViewport>
         {pager}
       </> : <>
         {item && <>
@@ -387,10 +400,11 @@ export function BusinessTab({topology,switchView,initialScope="",onIncidents,onR
                 description="移除该系统的规则、手动归属、资源关联、变更和相关调用汇总。原有 API、主机、监控和风险记录保留，接口重新按剩余规则匹配。删除后无法撤销。"
                 confirmLabel="删除系统" onConfirm={()=>void remove()}>删除</ConfirmButton>
             </div>
+            <BusinessProxyRoutes key={item.id} businessId={item.id} rules={item.rules}/>
           </div>}
           {section==="变更与调用" && <BusinessOperations key={item.id} item={item} data={data}/>}
           {section==="关联资源" && <>
-          {!linkedResourceKeys(item).length && <p className={muted}>可通过编辑系统关联主机、服务与 SNMP 设备。</p>}
+          {!linkedResourceKeys(item).length && <p className={muted}>可通过编辑系统关联主机和服务监控。</p>}
           {!!item.collectors?.length && <div className={panel+" space-y-3"}>
             <h3 className="font-semibold">被动采集节点</h3>
             {item.collectors.map(c=><div key={c.key} className="flex flex-wrap items-center justify-between gap-2">
@@ -417,7 +431,7 @@ export function BusinessTab({topology,switchView,initialScope="",onIncidents,onR
           <Input className="sm:w-72" aria-label="搜索业务接口" placeholder="搜索域名、方法或路径" value={query} onChange={e=>{search(e.target.value);turn(1);}}/>
         </div>
         <p className={muted}>手动指定优先，其次匹配条件更多的规则，再比较路径长度。不同系统同等匹配时留待认领。选择“按规则匹配”并应用可取消手动指定。</p>
-        <DataTable label="业务接口列表" header={<><th>接口</th><th>归属</th><th>累计访问</th><th>风险</th><th className="text-right">调整归属</th></>}>
+        <DataTable pagination={{page:current,pageSize:size,total:data.total}} label="业务接口列表" header={<><th>接口</th><th>归属</th><th>累计访问</th><th>风险</th><th className="text-right">调整归属</th></>}>
           {loaded!==request ? <tr><td colSpan={5}>正在读取接口…</td></tr> : !data.rows.length && <tr><td colSpan={5} className="text-center">当前条件下暂无接口</td></tr>}
           {loaded===request && data.rows.map(r=><tr key={r.id}>
             <td className="min-w-48 break-all"><span className="font-mono text-xs">{r.method} {r.normalizedPath}</span>

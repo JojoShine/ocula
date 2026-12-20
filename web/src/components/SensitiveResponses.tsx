@@ -6,7 +6,7 @@ import type {SensitivePage} from "@/app/api/v1/businesses/sensitive/route";
 import {apiFetch,FACT_STATUS_LABEL,getDataTypeLabel} from "@/lib/ui-types";
 import {windowMs} from "@/lib/business-health";
 import {EndpointSnapshot} from "./EndpointPackets";
-import {Pagination} from "./ui/Pagination";
+import { Pagination, PageViewport, usePageData } from "./ui/Pagination";
 
 const tabs={all:"全部响应",seen:"已识别凭据",missing:"未识别凭据"};
 type Filter=keyof typeof tabs;
@@ -34,7 +34,7 @@ export default function SensitiveResponses({at,expected,demo,close,onFact}:Props
   const [filter,choose]=useState<Filter>("all");
   const [page,turn]=useState(1);
   const [expanded,expand]=useState("");
-  const [data,set]=useState<SensitivePage>();
+  const [data,set,paging]=usePageData<SensitivePage>(page,at,expected,demo,filter);
   const [error,fail]=useState("");
   useEffect(()=>{
     const el=dialog.current!;
@@ -43,7 +43,7 @@ export default function SensitiveResponses({at,expected,demo,close,onFact}:Props
   },[]);
   useEffect(()=>{
     const c=new AbortController();
-    expand("");fail("");set(undefined);
+    expand("");fail("");
     if(demo){set(example(at,expected,page,filter));return;}
     const params=new URLSearchParams({at:String(at),auth:filter,page:String(page)});
     apiFetch<SensitivePage>("/api/v1/businesses/sensitive?"+params,{signal:c.signal,cache:"no-store"})
@@ -73,7 +73,7 @@ export default function SensitiveResponses({at,expected,demo,close,onFact}:Props
       {error?<p role="alert" className="py-6 text-rose-500">{error}</p>:!data?<p role="status" className="py-6">正在读取响应明细…</p>:<>
         {data.seen+data.missing!==expected&&<p className="pt-3 text-xs text-amber-600">窗口内的记录或业务归属有更新，卡片原计 {expected} 次，当前共 {data.seen+data.missing} 次。</p>}
         {!data.rows.length&&<p className={"py-10 text-center "+muted}>此时间段内没有符合条件的响应</p>}
-        <div className="divide-y divide-slate-200 dark:divide-slate-800">
+        <PageViewport page={data.page} pageSize={data.pageSize} total={data.total} loading={paging} className="divide-y divide-slate-200 dark:divide-slate-800">
           {data.rows.map(v=>{
             const ep=v.endpoint;
             return <div key={v.id} className="space-y-2 py-4">
@@ -96,8 +96,8 @@ export default function SensitiveResponses({at,expected,demo,close,onFact}:Props
               </div>}
             </div>;
           })}
-        </div>
-        <Pagination page={data.page} pageSize={data.pageSize} total={data.total} compact onPageChange={n=>{turn(n);dialog.current?.scrollTo(0,0);}}/>
+        </PageViewport>
+        <Pagination page={paging?page:data.page} pageSize={data.pageSize} total={data.total} compact onPageChange={turn}/>
       </>}
     </div>
   </dialog>;

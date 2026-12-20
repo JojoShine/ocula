@@ -35,7 +35,11 @@ async function runEngine(s:EngineRequest,tokens:Partial<Record<Engine,string>>,s
   const files:Record<string,string>={};
   if(!["inspect","logs","adopt"].includes(s.action))for(const name of sources)files[name]=await source(name);
   const cert=await certificate();
-  if(s.action==="install"&&s.keys.includes("live")){
+  const sensor=s.sensor&&{...s.sensor,config:{...s.sensor.config,Base:appPath()}};
+  if(s.action==="install"&&s.routes){
+    const Server=origin?.match(/^https:\/\/([\w.-]+)$/)?.[1];
+    if(!Server||!data.live?.multiPort||!data.live.relayBase)throw new InstallError("请检查控制台 HTTPS 来源和多端口安装包");
+  }else if(s.action==="install"&&s.keys.includes("live")){
     if(!s.sensor||origin!=="https://"+s.sensor.config.Server)
       throw new InstallError("实时转发地址必须与控制台 HTTPS 来源一致");
     if(!data.live?.relayBase&&(!cert||appPath()||!z.string().ip({version:"v4"}).safeParse(s.sensor.config.Server).success))
@@ -51,11 +55,14 @@ async function runEngine(s:EngineRequest,tokens:Partial<Record<Engine,string>>,s
     }
   }
   const payload=JSON.stringify({action:s.action,keys:s.keys,mode:s.mode,embedded,files,tokens,catalog:remote,
-    packages,cert:cert??"",sensor:s.sensor&&{...s.sensor,config:{...s.sensor.config,Base:appPath()}},hub:{...s.hub,base:appPath()}});
+    packages,cert:cert??"",revision:s.revision,routes:s.action==="configure"?s.routes:undefined,
+    sensor:s.action==="install"&&s.routes?{config:{Server:new URL(origin!).hostname,Base:appPath(),Routes:s.routes}}:sensor,hub:{...s.hub,base:appPath()}});
   // Only the repository's fixed program enters the SSH command. Credentials, package bytes
   // and all form values travel separately through stdin.
   const program=await source("manage.py");
-  const command="if [ \"$(id -u)\" -eq 0 ]; then set --; else set -- sudo -n; fi; exec \"$@\" python3 -I -B -c '"+
+  const command="if [ \"$(id -u)\" -eq 0 ]; then set --; else set -- sudo -n; fi; "+
+    "py=python3; if ! command -v python3 >/dev/null && [ \"$(stat -c %u:%a /opt/ocula-engine-runtime)\" = 0:700 ]; "+
+    "then py=/opt/ocula-engine-runtime/bin/python3; fi; exec \"$@\" \"$py\" -I -B -c '"+
     program.replaceAll("'","'\\''")+"'";
   let unavailable=false,phase="connect",failed="",report:z.infer<typeof inspection>|undefined;
   send({step:phase});

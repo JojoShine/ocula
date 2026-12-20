@@ -15,6 +15,8 @@ import {
   ShieldOff,
   X,
 } from "lucide-react";
+import { RiskStatistics } from "./RiskStatistics";
+import type { OverviewTabProps } from "./OverviewTab";
 import { EndpointPackets } from "./EndpointPackets";
 import { missingLabels } from "@/lib/packet-state";
 import { FactKnowledge } from "./KnowledgePanel";
@@ -26,7 +28,7 @@ import { ATTACK_RULES, PRACTICE_RULES, KEY_LABEL, HEADER_RULE, QUERY_RULE, AUTH_
 import { BehaviorDetail } from "@/components/BehaviorTab";
 import { EvidenceDetailDrawer } from "@/components/EvidenceDetailDrawer";
 import { Input } from "@/components/ui/Input";
-import { Pagination } from "@/components/ui/Pagination";
+import { Pagination, PageViewport } from "@/components/ui/Pagination";
 import { Select, type SelectOption } from "@/components/ui/Select";
 import { TermTooltip } from "@/components/ui/TermTooltip";
 import {
@@ -44,11 +46,12 @@ import {
 } from "@/lib/ui-types";
 
 export interface FactsTabProps {
+  onNavigateTab?: OverviewTabProps["onNavigateTab"];
   initialConfirmed?: boolean;
   initialFactId?: string;
   initialRuleCode?: string;
   focusFromGraph?: boolean;
-  onInspectInGraph?: (context: { assetId?: string; dataType?: string }) => void;
+  onInspectInGraph?: (context: { factId:string; assetId?: string; dataType?: string }) => void;
 }
 
 interface FactItem extends FactListItemDTO {
@@ -174,6 +177,7 @@ const STATUS_BADGE: Record<string, string> = {
 };
 
 export function FactsTab({
+  onNavigateTab,
   initialFactId,
   initialConfirmed,
   initialRuleCode,
@@ -279,7 +283,7 @@ export function FactsTab({
           ) {
             return initialFactId;
           }
-          return res.facts[0]?.id ?? null;
+          return null;
         });
       } catch (err) {
         setError(err instanceof Error ? err.message : "加载风险事实失败");
@@ -381,9 +385,9 @@ export function FactsTab({
   }, []);
 
   useEffect(() => {
-    const t = window.setTimeout(() => void loadFacts(), 180);
+    const t = window.setTimeout(() => void loadFacts(), search.trim() ? 180 : 0);
     return () => window.clearTimeout(t);
-  }, [loadFacts]);
+  }, [loadFacts, search]);
 
   useEffect(() => {
     setSelectedEvidenceId(null);
@@ -564,6 +568,7 @@ export function FactsTab({
             <X className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           </button>
         )}
+        <RiskStatistics onNavigateTab={onNavigateTab}/>
         <button
           type="button"
           onClick={() => void loadFacts()}
@@ -666,7 +671,7 @@ export function FactsTab({
               </div>
             )
           ) : (
-            <div className="risk-list-scroll">
+            <div key={page+"-"+pageSize} className="risk-list-scroll">
               {facts.map((item) => {
                 const active = item.id === selectedId || !!item.ports?.some(p=>p.id===selectedId);
                 const reopened = item.status === "reopened" || (item.reopenCount ?? 0) > 0;
@@ -853,12 +858,12 @@ export function FactsTab({
                   <button
                     type="button"
                     onClick={() =>
-                      onInspectInGraph({ assetId: detail.assetId, dataType: firstDataType })
+                      onInspectInGraph({ factId: detail.id, assetId: detail.assetId, dataType: firstDataType })
                     }
                     className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500 bg-cyan-50 px-3 py-1.5 text-xs font-semibold text-cyan-800 hover:bg-cyan-100 dark:border-cyan-700 dark:bg-cyan-950/60 dark:text-cyan-200 dark:hover:bg-cyan-900/60"
                   >
                     <Network className="h-3.5 w-3.5" />
-                    直达知识图谱
+                    关联溯源
                   </button>
                 )}
               </div>
@@ -968,7 +973,8 @@ export function FactsTab({
                     <TermTooltip termKey="ephemeral_plaintext" />
                   </span>
                 </div>
-                {detail.evidences.length === 0 ? (
+                <PageViewport page={safeEvidencePage} pageSize={evidencePageSize} total={evidenceTotal}>
+                  {detail.evidences.length === 0 ? (
                   <div className="rounded-lg border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500 dark:border-slate-700 dark:text-slate-400">
                     暂无脱敏证据样本
                   </div>
@@ -976,9 +982,9 @@ export function FactsTab({
                   <div className="divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-950/60">
                     {pagedEvidences.map((ev) => {
                       const isSelected = selectedEvidenceId === ev.id;
-                      const review = evidenceReview(ev.maskedRequestJson);
-                      const reason = (ev.maskedRequestJson as { behavior?: { reason: string } } | null)?.behavior?.reason;
-                      const hop = (ev.maskedRequestJson as {
+                      const review = evidenceReview(ev.summary);
+                      const reason = (ev.summary as { behavior?: { reason: string } } | null)?.behavior?.reason;
+                      const hop = (ev.summary as {
                         plaintextHttp?: { scope: "loopback" | "non_loopback"; destinationPort: number; basis?: "verified_configuration" };
                       } | null)?.plaintextHttp;
                       return (
@@ -1008,7 +1014,7 @@ export function FactsTab({
                               {ev.httpStatus?"HTTP "+ev.httpStatus:"未提供状态码"}
                             </span>
                             <span className="shrink-0 text-slate-600 dark:text-slate-300">
-                              {(ev.authType==="none" ? evidenceAuthHint(ev.maskedRequestJson) : undefined) ?? AUTH_TYPE_LABEL[ev.authType] ?? ev.authType}
+                              {(ev.authType==="none" ? evidenceAuthHint(ev.summary) : undefined) ?? AUTH_TYPE_LABEL[ev.authType] ?? ev.authType}
                             </span>
                             {ev.agent?.name && <span className="text-xs text-slate-500 dark:text-slate-400">{ev.agent.name}</span>}
                             {hop && (
@@ -1080,6 +1086,7 @@ export function FactsTab({
                     })}
                   </div>
                 )}
+                </PageViewport>
                 <Pagination label="证据时间线分页"
                   compact
                   page={safeEvidencePage}

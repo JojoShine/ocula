@@ -1,11 +1,12 @@
 import type { Prisma } from "@prisma/client";
+import { enabledMonitorKinds } from "./availability";
 import prisma from "./prisma";
 import { ACTIONABLE_FACT_WHERE } from "./fact-eligibility";
 
 export const monitored: Prisma.HostAlertWhereInput = {
   OR:[{agent:{status:"active"}},{ssh:{paused:false}},{ssh:{lastError:{not:null}}}],
 };
-export const liveService = {monitor:{paused:false}};
+export const liveService = {monitor:{paused:false,kind:{in:enabledMonitorKinds}}};
 export const active = {OR:[monitored,liveService],resolvedAt:null};
 
 // A shared resource may already be represented in several business incidents.

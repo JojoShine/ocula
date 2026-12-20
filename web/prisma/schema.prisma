@@ -83,6 +83,10 @@ model ApiEndpoint {
 }
 
 model ApiVisit {
+  backendPath String?
+  backendPort Int?
+  proxyRouteId String?
+  @@index([proxyRouteId, occurredAt])
   passwordCheck String?
   clientType String @default("unknown")
   classReason String @default("")
@@ -360,6 +364,7 @@ model GraphEdge {
 }
 
 model AgentNode {
+  proxyRoutes ProxyRoute[]
   samplePackets Boolean @default(false)
   packetSamples EndpointSample[]
   id              String         @id @default(cuid())
@@ -680,7 +685,25 @@ model ServiceCheck {
   @@index([at])
 }
 
+model ProxyRoute {
+  id            String @id @default(cuid())
+  businessId    String
+  business      BusinessSystem @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  agentId       String
+  agent         AgentNode @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  host          String
+  port          Int
+  backendPrefix String
+  publicPrefix  String
+  packetRevision String?
+  createdAt     DateTime @default(now())
+
+  @@unique([agentId, host, port, backendPrefix])
+  @@index([businessId])
+}
+
 model BusinessSystem {
+  proxyRoutes ProxyRoute[]
   accessUrl    String?
   id          String @id @default(cuid())
   name        String @unique
@@ -971,4 +994,29 @@ model EndpointSample {
 
   @@index([endpointId,createdAt])
   @@index([expiresAt])
+}
+
+model AlertMailConfig {
+  id         Int      @id @default(1)
+  enabled    Boolean  @default(false)
+  hosts      Boolean  @default(true)
+  risks      Boolean  @default(true)
+  recipients String[] @default([])
+  revision   Int      @default(1)
+}
+
+model AlertMailDelivery {
+  id       Int       @id @default(autoincrement())
+  revision Int
+  slot     Int
+  kind     String
+  sourceId String
+  cycle    Int       @default(0)
+  delivery String    @default("pending")
+  attempts Int       @default(0)
+  nextTry  DateTime? @default(now())
+  createdAt DateTime @default(now())
+
+  @@unique([kind, sourceId, cycle, slot])
+  @@index([nextTry])
 }

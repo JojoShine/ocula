@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { reportingConfig } from "@/lib/agent-reporting";
-import { collectionPolicy } from "@/lib/agent-policy";
+import { collectionPolicy, portPolicy } from "@/lib/agent-policy";
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { jsonError, parseJsonBody, requireAdminSession, writeAuditLog } from "@/lib/api-auth";
@@ -65,7 +65,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const reporting=reportingConfig(current?.collectionPolicy);
   const saved = await prisma.agentNode.updateMany({
     where: { id, mode:"unified", status:"active", collectionPolicy:{equals:current?.collectionPolicy??Prisma.DbNull} },
-    data: { ...(!policy.data.network && {flowEpoch:null,flowDNS:false,flowProcess:false}), collectionPolicy:{...policy.data,...(reporting?{reporting}:{})} },
+    data: { ...(!policy.data.network && {flowEpoch:null,flowDNS:false,flowProcess:false}), collectionPolicy:{...policy.data,...portPolicy(current?.collectionPolicy),...(reporting?{reporting}:{})} },
   });
   if (!saved.count) return jsonError("请选择有效的统一 Agent",409);
   await writeAuditLog({ actor:auth.username, action:"agent.collection_policy", targetType:"agent",

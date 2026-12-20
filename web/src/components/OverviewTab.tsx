@@ -67,7 +67,7 @@ export function OverviewTab({ sample, onSelectFact, onNavigateTab }: OverviewTab
       const res = sample ?? await apiFetch<OverviewResponse>("/api/v1/overview");
       setData(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "加载态势总览失败");
+      setError(err instanceof Error ? err.message : "加载风险统计失败");
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -412,7 +412,7 @@ export function OverviewTab({ sample, onSelectFact, onNavigateTab }: OverviewTab
                   </div>
                   <button
                     type="button"
-                    title="在知识图谱中查看"
+                    title="查看关联溯源"
                     onClick={(e) => {
                       e.stopPropagation();
                       onNavigateTab?.("graph", { assetId: asset.id });

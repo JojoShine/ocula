@@ -65,6 +65,6 @@ export function RecentChanges({data,go,demo}:{demo?:boolean;data:Brief;go:(tab:N
     {!demo && <button className={link+" flex-wrap text-left"} onClick={()=>go("attack-events")}>
       攻击记录 {data.attacks} 条 · 已拦截 {data.blocked} 条 · 已证实影响 {data.impacts} 条<ChevronRight size={13}/>
     </button>}
-    <button className={link+" sm:ml-auto"} onClick={()=>go("overview")}>查看安全态势<ArrowRight size={14}/></button>
+    <button className={link+" sm:ml-auto"} onClick={()=>go("facts")}>进入风险研判<ArrowRight size={14}/></button>
   </div>;
 }

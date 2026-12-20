@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { comparable,learningGate } from "@/lib/baseline-admission";
 import { apiPeers, routeMap } from "@/lib/api-routing";
 import { NextResponse } from "next/server";
@@ -23,12 +24,18 @@ export async function GET(req: Request) {
     const { take, skip } = parsePaginationParams(params, { defaultPageSize: 12, maxPageSize: 50 });
     const search = (params.get("q") || "").trim().slice(0, 128);
     const endpoints = await prisma.$queryRaw`
-      SELECT i."logicalId" AS id, e.method, e."normalizedPath", CASE WHEN i.scope=-1 THEN 0 ELSE i.scope END AS "observedPort", a.host, count(*)::int AS requests,
-        sum(jsonb_array_length(v.alerts))::int AS anomalies, count(*) OVER()::int AS total
-      FROM "ApiVisit" v JOIN "ApiEndpoint" e ON e.id=v."endpointId" JOIN "ApiIdentity" i ON i.id=e.id JOIN "Asset" a ON a.id=e."assetId"
-      WHERE NOT a."inventoryExcluded" AND e."resourceKind"='api' AND a.exposure <> 'internal' AND v."occurredAt" > ${since} AND v."occurredAt" <= ${now}
-        AND strpos(lower(e.method || ' ' || a.host || e."normalizedPath"), lower(${search})) > 0
-      GROUP BY i."logicalId",e.method,e."normalizedPath",i.scope,a.host ORDER BY anomalies DESC, requests DESC, i."logicalId" LIMIT ${take} OFFSET ${skip}`;
+      WITH visits AS MATERIALIZED (
+        SELECT "endpointId",count(*) AS requests,sum(jsonb_array_length(alerts)) AS anomalies
+        FROM "ApiVisit" WHERE "occurredAt" > ${since} AND "occurredAt" <= ${now}
+        GROUP BY "endpointId"
+      )
+      SELECT i."logicalId" AS id,i.method,i."normalizedPath",CASE WHEN i.scope=-1 THEN 0 ELSE i.scope END AS "observedPort",
+        a.host,sum(v.requests)::int AS requests,sum(v.anomalies)::int AS anomalies,count(*) OVER()::int AS total
+      FROM visits v JOIN "ApiIdentity" i ON i.id=v."endpointId" JOIN "Asset" a ON a.id=i."assetId"
+      WHERE NOT a."inventoryExcluded" AND a.exposure <> 'internal'
+        ${search?Prisma.sql`AND strpos(lower(i.method || ' ' || a.host || i."normalizedPath"), lower(${search})) > 0`:Prisma.empty}
+      GROUP BY i."logicalId",i.method,i."normalizedPath",i.scope,a.host
+      ORDER BY anomalies DESC, requests DESC, i."logicalId" LIMIT ${take} OFFSET ${skip}`;
     return NextResponse.json({ endpoints });
   }
   const endpoint = await prisma.apiEndpoint.findFirst({ where: { id: endpointId, resourceKind: "api",
@@ -59,8 +66,9 @@ export async function GET(req: Request) {
       select: { id: true, endpointId:true, rule: { select: { code: true } } } }),
     windowReference(prisma, ids, now),
     prisma.apiEndpoint.aggregate({where:{id:{in:ids}},_min:{firstVisitAt:true},_max:{lastVisitAt:true}}),
-    prisma.$queryRaw<{agentId:string;port:number;requests:number;bytes:number;errors:number;anomalies:number}[]>`
+    prisma.$queryRaw<{agentId:string;port:number;backendPorts:number[];requests:number;bytes:number;errors:number;anomalies:number}[]>`
       SELECT v."agentId",e."observedPort" port,count(*)::int requests,sum(v.bytes)::float8 bytes,
+        coalesce(array_agg(DISTINCT v."backendPort" ORDER BY v."backendPort") FILTER(WHERE v."backendPort" IS NOT NULL),'{}') "backendPorts",
         count(*) FILTER(WHERE v."httpStatus">=500)::int errors,sum(jsonb_array_length(v.alerts))::int anomalies
       FROM "ApiVisit" v JOIN "ApiEndpoint" e ON v."endpointId"=e.id WHERE v."endpointId"=ANY(${ids}::text[])
         AND v."occurredAt" > ${since} AND v."occurredAt" <= ${now} GROUP BY 1,2 ORDER BY 3 DESC`,

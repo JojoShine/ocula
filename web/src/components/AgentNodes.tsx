@@ -8,6 +8,7 @@ import { desiredPolicy, moduleStatus, type CollectionPolicy } from "@/lib/agent-
 import { COLLECTION_STATUS, sourceStats } from "@/lib/agent-log-sources";
 import { hostSnapshot } from "@/lib/host-metrics";
 import { apiFetch, formatRelativeTime, type AgentNodeDTO } from "@/lib/ui-types";
+import { AgentPorts } from "./AgentPorts";
 import { DataTable } from "./ui/DataTable";
 import { ConfirmButton } from "./ui/ConfirmDialog";
 import { Pagination } from "./ui/Pagination";
@@ -43,7 +44,7 @@ export function AgentNodes({sessionAgent,params,change,summary,agents,release,lo
             <ServerCog size={14}/>部署 Agent</button>
         </div>
       </div>
-      <DataTable label="Agent 节点" header={<>
+      <DataTable pagination={{page:summary?.page??1,pageSize:size,total:summary?.total??0}} label="Agent 节点" header={<>
         <th>节点 / 凭据前缀</th><th>连接 / 最近上报</th><th>运行版本</th><th>采集健康</th><th>已发送 / 排队</th><th>丢弃 / 失败批次</th><th className="text-right">操作</th>
       </>}>
         {!rows.length && <tr><td colSpan={7} className="text-center text-slate-500">{loading?"正在加载…":summary?.counts[filters[0]]?"没有匹配的节点":"暂无节点，部署 Agent 后可在这里查看运行状态"}</td></tr>}
@@ -100,7 +101,7 @@ function ModulePanel({agent,refresh,logs,focusSession}:{focusSession:boolean;age
   const files = sourceStats.array().max(8).safeParse(agent.statsJson?.logCollections).data ?? [];
   const detail:Record<keyof CollectionPolicy,string> = {
     host:agent.hostFresh && host ? "CPU "+(host.values.cpuPct?.toFixed(1)??"—")+"% · "+(host.values.cores??"—")+" 核" : "等待主机指标",
-    network:status ? status.iface+" · "+status.ports+" · "+status.captured.toLocaleString()+" 条已入队" : "按安装时指定的网卡和端口采集",
+    network:status ? status.iface+" · "+(status.portInventory?status.portInventory.active.length+" 个端口":status.ports)+" · "+status.captured.toLocaleString()+" 条已入队" : "按安装时指定的网卡和端口采集",
     discovery:(agent.serviceCount??"—")+" 个服务 · "+(agent.pendingLogs??"—")+" 个候选待确认",
     logs:(agent.logCollections?.length??0)+" / 8 个日志源",
   };
@@ -164,6 +165,7 @@ function ModulePanel({agent,refresh,logs,focusSession}:{focusSession:boolean;age
       </div>
     </div>
     {error && <p role="alert" className="text-rose-600 dark:text-rose-400">{error}</p>}
+    <AgentPorts id={agent.id} name={agent.name}/>
     <div tabIndex={-1} ref={sessionPanel} className={panel+" flex flex-wrap items-center justify-between gap-3"}>
       <div><strong>网络会话采集 · {!agent.online?"离线":!capable?"待升级":agent.flowEnabled!==agent.statsJson?.flowActive?"等待心跳同步":agent.flowEnabled?"已启用":"已关闭"}</strong>
         {agent.flowEnabled && watch && <p className={muted}>{watch.last?"最近入库窗口结束于 "+new Date(watch.last).toLocaleString("zh-CN",{hour12:false}):"等待首个会话窗口"} · 每分钟汇总，超过 3 分钟未更新会提示</p>}

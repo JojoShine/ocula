@@ -1,15 +1,29 @@
 """Render from the same Suricata 8 package used to run the sensor."""
 import ipaddress
+import json
 import re
 import sys
 from pathlib import Path
 
-ip = ipaddress.IPv4Address(sys.argv[1])
-port = int(sys.argv[2])
-iface = sys.argv[3]
-if not 0 < port <= 65535 or not re.fullmatch(r'[a-zA-Z][a-zA-Z0-9_.-]{0,14}', iface):
-    raise ValueError("Invalid interface or port")
-text = Path(sys.argv[4] if len(sys.argv) > 4 else '/etc/suricata/suricata.yaml').read_text()
+if sys.argv[1] in ('--routes','--update-routes'):
+    routes = json.loads(sys.argv[2])
+    template = sys.argv[3]
+else:
+    routes = [dict(Address=sys.argv[1],Port=int(sys.argv[2]),Iface=sys.argv[3])]
+    template = sys.argv[4] if len(sys.argv)>4 else '/etc/suricata/suricata.yaml'
+text = Path(template).read_text()
+filters = {}
+if not routes:
+    raise ValueError('Missing routes')
+for route in routes:
+    ip = ipaddress.IPv4Address(route['Address'])
+    port = int(route['Port'])
+    iface = route['Iface']
+    if not 0 < port <= 65535 or not re.fullmatch(r'[a-zA-Z][a-zA-Z0-9_.-]{0,14}', iface):
+        raise ValueError("Invalid interface or port")
+    term = f'(dst host {ip} and dst port {port}) or (src host {ip} and src port {port})'
+    if term not in filters.setdefault(iface,[]):
+        filters[iface].append(term)
 
 
 def replace(key, body):
@@ -20,18 +34,28 @@ def replace(key, body):
         raise ValueError(key)
 
 
-replace('af-packet', f"""
+def packet_source(cluster, iface, terms):
+    # Loopback can carry 64 KiB frames. Use blocks larger than the loopback MTU.
+    ring = 'yes\n    block-size: 1048576\n    block-timeout: 10' if iface=='lo' else 'no'
+    return f"""
   - interface: {iface}
     threads: 1
-    cluster-id: 4871
+    cluster-id: {cluster}
     cluster-type: cluster_flow
     use-mmap: yes
-    tpacket-v3: no
+    tpacket-v3: {ring}
     ring-size: 1024
     disable-promisc: yes
     checksum-checks: kernel
-    bpf-filter: "tcp and ((dst host {ip} and dst port {port}) or (src host {ip} and src port {port}))"
-""")
+    bpf-filter: "tcp and ({' or '.join(terms)})"
+"""
+
+
+replace('af-packet', ''.join(packet_source(cluster,iface,terms)
+                             for cluster,(iface,terms) in enumerate(filters.items(),4871)))
+if sys.argv[1]=='--update-routes':
+    print(text)
+    sys.exit(0)
 replace('capture', """
   disable-offloading: false
 """)

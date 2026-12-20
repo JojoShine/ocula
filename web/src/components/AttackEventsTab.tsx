@@ -1,12 +1,13 @@
 "use client";
 
+import { samePageScope } from "@/lib/pagination";
 import { Fragment, useEffect, useState } from "react";
 import { ChevronDown, Clock3, FileSearch, Layers3, ShieldAlert, ShieldCheck, ShieldQuestion } from "lucide-react";
 import {AttackTraceDrawer,basis} from "./AttackTraceDrawer";
 import { DataTable } from "./ui/DataTable";
 import { DatePicker } from "./ui/DatePicker";
 import { MethodBadge } from "./ui/MethodBadge";
-import { Pagination } from "@/components/ui/Pagination";
+import { Pagination, PageViewport } from "@/components/ui/Pagination";
 import { apiFetch, formatDateTime } from "@/lib/ui-types";
 
 interface AttackGroup {
@@ -76,7 +77,7 @@ const coverageLabels: Record<string, string> = {
 const sourceLabels: Record<string, string> = { agent: "采集 Agent", har: "HAR 导入", history: "历史记录" };
 
 function useAttackPage<T>(query: string) {
-  const [result, setResult] = useState<{ query: string; page?: Page<T>; error?: string } | null>(null);
+  const [result, setResult] = useState<{ query: string; page?: Page<T>; error?: string; loading?: boolean } | null>(null);
   useEffect(() => {
     if(!query) return;
     const abort = new AbortController();
@@ -85,7 +86,9 @@ function useAttackPage<T>(query: string) {
       .catch((error: Error) => { if (!abort.signal.aborted) setResult({ query, error: error.message }); });
     return () => abort.abort();
   }, [query]);
-  return query && result?.query === query ? result : null;
+  if (!query || !result || !samePageScope(result.query, query)) return null;
+  if (result.query === query || !result.page) return result;
+  return {query, page: {...result.page, items: []}, loading: true};
 }
 
 const outcomes = {
@@ -114,7 +117,8 @@ function EventDetails({group,inspect,period}:{group:AttackGroup;period:string;in
   if (result.error) return <p role="alert" className="p-3 text-red-600 dark:text-red-300">{result.error}</p>;
   return (
     <div className="px-1 sm:px-3">
-      <ul className="divide-y divide-slate-200 dark:divide-slate-800">
+      <PageViewport compact page={page} pageSize={pageSize} total={group.requests} loading={result.loading}>
+        <ul className="divide-y divide-slate-200 dark:divide-slate-800">
         {result.page?.items.map(event => (
           <li className="grid items-start gap-2 py-3 text-xs sm:grid-cols-[auto_minmax(0,1fr)] sm:gap-5" key={event.id}>
             <time className="inline-flex items-center gap-1.5 py-1 font-mono text-slate-500 dark:text-slate-400" dateTime={event.occurredAt}>
@@ -137,6 +141,7 @@ function EventDetails({group,inspect,period}:{group:AttackGroup;period:string;in
           </li>
         ))}
       </ul>
+      </PageViewport>
       {group.requests > detailPageSize && <Pagination label="事件明细分页" compact page={page} pageSize={pageSize} total={group.requests}
         onPageChange={setPage} onPageSizeChange={setPageSize}/>}
     </div>
@@ -171,11 +176,11 @@ function Analysis({view,query,focus,page,pageSize,setPage,setPageSize}:{
   const res=useAttackPage<Summary>(query+"&view="+view);
   const rows=res?.page?.items;
   return <>
-    <DataTable label={sources?"来源分析":"目标分析"} header={<>
+    <DataTable pagination={{page,pageSize,total:res?.page?.total??0}} label={sources?"来源分析":"目标分析"} header={<>
       <th>{sources?"来源 / 归属地":"目标 / 访问端口"}</th><th>首次 / 最近出现</th>
       <th>关联{sources?"目标":"来源"} / 路径</th><th>记录 / UA</th><th>判定结果</th><th>追溯</th>
     </>}>
-      {!rows?.length && <tr><td colSpan={6} className="py-6 text-center">{res?.error||(!res?"正在加载…":"暂无记录")}</td></tr>}
+      {!rows?.length && <tr><td colSpan={6} className="py-6 text-center">{res?.error||(!res||res.loading?"正在加载…":"暂无记录")}</td></tr>}
       {rows?.map(row=>{
         const label=sources?sourceName(row.key):targetName(row);
         const open=()=>focus({kind:sources?"source":"target",id:row.key,label});
@@ -226,7 +231,7 @@ export function AttackEventsTab({onFact,onIncident,initialImpact}:Actions & {ini
   const period=query.toString();
   query.set("page",String(page));query.set("pageSize",String(pageSize));
   const result = useAttackPage<AttackGroup>(view==="records"?query.toString():"");
-  useEffect(() => { if (page > 1 && result?.page?.items.length === 0) setPage(1); }, [page, result]);
+  useEffect(() => { if (page > 1 && !result?.loading && result?.page?.items.length === 0) setPage(1); }, [page, result]);
   return (
     <section aria-label="攻击事件" className="min-w-0 rounded-xl border border-slate-200 bg-white px-3 shadow-sm dark:border-slate-800 dark:bg-slate-900">
       <div className="flex flex-wrap items-center justify-between gap-2 py-3">
@@ -254,13 +259,13 @@ export function AttackEventsTab({onFact,onIncident,initialImpact}:Actions & {ini
       {view!=="records" ? <Analysis view={view} query={query.toString()} page={page} pageSize={pageSize} focus={drill}
         setPage={setPage} setPageSize={n=>{setPageSize(n);setPage(1);}}/> : <>
       <div className="attack-list">
-        <DataTable label="攻击事件列表" header={<>
+        <DataTable pagination={{page,pageSize,total:result?.page?.total??0}} label="攻击事件列表" header={<>
           <th>攻击类型</th><th>来源 → 目标</th><th>时间窗口</th>
           <th>请求 / 路径</th><th>判定结果</th><th className="text-right">明细</th>
         </>}>
-          {!result && <tr><td colSpan={6}><p className="py-8 text-center text-slate-500" role="status">正在加载攻击事件…</p></td></tr>}
+          {(!result || result.loading) && <tr><td colSpan={6}><p className="py-8 text-center text-slate-500" role="status">正在加载攻击事件…</p></td></tr>}
           {result?.error && <tr><td colSpan={6}><p role="alert" className="py-8 text-center text-rose-600 dark:text-rose-300">{result.error}</p></td></tr>}
-          {result?.page?.items.length === 0 && <tr><td colSpan={6}>
+          {!result?.loading && result?.page?.items.length === 0 && <tr><td colSpan={6}>
             <p className="flex flex-col items-center gap-2 py-10 text-slate-500 dark:text-slate-400"><FileSearch size={24} />此时间范围暂无攻击事件</p>
           </td></tr>}
           {result?.page?.items.map(group => {

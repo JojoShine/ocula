@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowDownLeft, ArrowUpRight, Radio, RefreshCw, ArrowUpDown, ArrowUp, ArrowDown } from "lucide-react";
 import { MarkButton,Labels } from "./TrafficMarks";
 import { SessionSetupHint } from "./SessionSetupHint";
-import { Pagination } from "./ui/Pagination";
+import { Pagination, usePageHeight } from "./ui/Pagination";
 import { Select } from "./ui/Select";
 import { apiFetch, formatTraffic as format } from "@/lib/ui-types";
 
@@ -168,10 +168,10 @@ function Sessions({nodeName,username,agentId,hours,end,api,nic,flows,online,onCo
   const [storageError,setStorageError]=useState(false);
   const [filters,filter]=useState(emptyFilter);
   const [search,setSearch]=useState({process:"",domain:""});
-  const table=useRef<HTMLDivElement>(null);
   const [loading,setLoading]=useState(false);
   const [view,set]=useState<{index:number;end:number;count:number;page:number}>();
   const [current,show]=useState<SessionWindow|null>();
+  const table=usePageHeight(!!current?.rows.length && current.total>50);
   const [error,fail]=useState("");
   useEffect(()=>{
     try{choose(readPreference(localStorage.getItem(storageKey)));}
@@ -315,7 +315,7 @@ function Sessions({nodeName,username,agentId,hours,end,api,nic,flows,online,onCo
         {preference.sort==="risk"&&" 外联按同节点、对端、协议、端口和重叠时间关联，已确认、待核实、人工关注依次优先。"}
         {preference.sort==="unknown"&&" 未标记或归属待查的通信优先，同组内优先显示缺少进程或域名的会话。"}</p>
       {current&&!current.total&&!loading&&<p className={muted+" py-6 text-center"}>当前窗口没有匹配的会话，可清空筛选或切换时间窗口。</p>}
-      {!!current?.rows.length && <div ref={table} aria-busy={loading} className={"max-h-96 overflow-auto"+(loading?" opacity-50":"")}>
+      {!!current?.rows.length && <div ref={table} aria-busy={loading} className={(current.total>50?"h-96 ":"max-h-96 ")+"overflow-auto"+(loading?" opacity-50":"")}>
         <table className="w-full whitespace-nowrap text-left text-xs tabular-nums">
           <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-950"><tr>{columns.map(key=>{
             const active=preference.sort===key;

@@ -1,3 +1,4 @@
+import { flushAlertMail } from "./alert-mail";
 import { flushMail, flushDiscoveryMail } from "./incident-mail";
 import { advanceWorkflows } from "./incident-recovery";
 import { flushNotifications, record, team } from "./incident-notifications";
@@ -7,6 +8,7 @@ import { assignEndpoint, businessRule } from "./business";
 import { aggregateTraffic, thresholds, type HealthEndpoint } from "./business-health";
 import { businessEndpoints, visitBuckets } from "./business-traffic";
 import { ACTIONABLE_FACT_WHERE } from "./fact-eligibility";
+import { active as activeAlerts } from "./alert-scope";
 import { labels } from "./host-history";
 import { correlate, signalUpdate, type Observation } from "./incidents";
 import prisma from "./prisma";
@@ -63,7 +65,7 @@ async function observations(tx:Prisma.TransactionClient, at:Date) {
 
   const businesses = {select:{id:true}};
   const alerts = await tx.hostAlert.findMany({
-    where:{resolvedAt:null,OR:[{agent:{status:"active"}},{ssh:{paused:false}},{ssh:{lastError:{not:null}}},{monitor:{paused:false}}]},
+    where:activeAlerts,
     include:{monitor:{select:{name:true,kind:true,businesses}},agent:{select:{name:true,businesses}},ssh:{select:{name:true,businesses}}},
   });
   for (const a of alerts) {
@@ -164,7 +166,7 @@ export async function syncIncidents(now=Date.now()) {
 const state = globalThis as typeof globalThis & { oculaIncidentTimer?:NodeJS.Timeout };
 export function startIncidentMonitor() {
   if (state.oculaIncidentTimer) return;
-  const run = ()=>Promise.all([syncIncidents(),flushNotifications(),flushMail(),flushDiscoveryMail()]).catch(e=>console.warn("[ocula] incident sync failed",e instanceof Error?e.name:"unknown"));
+  const run = ()=>Promise.all([syncIncidents(),flushNotifications(),flushMail(),flushDiscoveryMail(),flushAlertMail()]).catch(e=>console.warn("[ocula] incident sync failed",e instanceof Error?e.name:"unknown"));
   state.oculaIncidentTimer=setInterval(run,60000);
   state.oculaIncidentTimer.unref();
   void run();

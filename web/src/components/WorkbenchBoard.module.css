@@ -43,15 +43,15 @@
 }
 .present {position:fixed;inset:0;z-index:50}
 :global(.dark) .surface:fullscreen, :global(.dark) .present {background:#050609}
-.toolbar, .toolbar>div, .toolbar button {display:flex;align-items:center;gap:8px}
+.toolbar, .toolbar>div, .toolbar>div>button {display:flex;align-items:center;gap:8px}
 .toolbar {justify-content:space-between;flex-wrap:wrap;min-height:38px}
 .toolbar h1 {font-size:clamp(20px,1.55vw,34px);font-weight:650;letter-spacing:-.03em}
 .toolbar time {display:flex;gap:8px;align-items:center;color:var(--muted);font-size:var(--caption);margin-left:10px}
 .toolbar time::before {content:"";width:7px;height:7px;border-radius:50%;background:var(--good)}
 .toolbar time[data-stale=true]::before {background:var(--warn)}
-.toolbar button {border:1px solid var(--border);background:var(--paper);border-radius:8px;font-size:13px;padding:0 10px;height:35px}
-.toolbar button:hover {border-color:var(--accent)}
-.toolbar button svg {width:16px;height:16px}
+.toolbar>div>button {border:1px solid var(--border);background:var(--paper);border-radius:8px;font-size:13px;padding:0 10px;height:35px}
+.toolbar>div>button:hover {border-color:var(--accent)}
+.toolbar>div>button svg {width:16px;height:16px}
 .board {
   display:grid;
   grid-template-columns:repeat(4,minmax(0,1fr));
@@ -189,7 +189,7 @@
   .stack {margin-top:1.2em}
   .times span:nth-child(even),.toolbar time,.metrics span svg {display:none}
   .toolbar {gap:4px}
-  .toolbar button {gap:5px;padding:0 8px}
+  .toolbar>div>button {gap:5px;padding:0 8px}
   .metrics button {padding-inline:8px}
   .distribution {justify-content:space-around;gap:8%}
   .legend {height:156px;max-width:200px}

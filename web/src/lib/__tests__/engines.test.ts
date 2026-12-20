@@ -3,6 +3,7 @@ import {generateKeyPairSync} from "node:crypto";
 import {Server} from "ssh2";
 import {describe,it,expect} from "vitest";
 import {engineRequest,engines} from "../engines";
+import {createSessionToken,getAdminCredentials,SESSION_COOKIE_NAME} from "../auth";
 import {identity,ticket,validTicket} from "../engine-packages";
 import {executeEngine} from "../engine-ssh";
 import {readSSH} from "../ssh-monitor";
@@ -12,6 +13,36 @@ import {PUT} from "../../app/api/v1/engines/packages/[key]/route";
 const base={host:"127.0.0.1",port:22,username:"root",authType:"password",password:"fixture-only",
   fingerprint:"SHA256:"+"a".repeat(43),action:"inspect",keys:[]};
 describe("engine lifecycle",()=>{
+  it("keeps live ports scoped, explicit and separate from offline operations",()=>{
+    const r={Iface:"lo",Address:"127.0.0.1",Host:"shop.example",Port:3218,Paths:["/api","/socket.io"]};
+    const dedicated={...r,Port:31012,Paths:["/"],Dedicated:true};
+    const edit={...base,action:"configure",keys:["live"],proof:"fixture",confirmed:true,revision:"a".repeat(64),routes:[r,dedicated]};
+    expect(engineRequest.safeParse(edit).success).toBe(true);
+    expect(engineRequest.safeParse({...edit,action:"install",revision:undefined}).success).toBe(true);
+    for(const patch of [{keys:["suricata"]},{revision:undefined},{action:"stop"},{routes:[]},{routes:[r,r]},
+      {routes:[r,{...r,Host:"SHOP.example"}]},{routes:[dedicated,{...dedicated,Host:"other.test"}]},
+      {routes:[{...dedicated,Dedicated:false}]},{routes:[{...r,Dedicated:true}]},{routes:[{...r,Port:65536}]},
+      ...["/../api","/app/./x","//","/a?b","/api/"].map(path=>({routes:[{...r,Paths:[path]}]}))])
+      expect(engineRequest.safeParse({...edit,...patch}).success).toBe(false);
+  });
+  it("explains missing live scope before transfer without echoing SSH credentials",async()=>{
+    const cookie=SESSION_COOKIE_NAME+"="+createSessionToken(getAdminCredentials().username);
+    const config={Server:"console.example.test",Address:"192.0.2.10",Port:80,Host:"shop.example.test"};
+    for(const mode of ["auto","online","relay","offline"]){
+      const input={...base,action:"install",keys:["live"],mode,confirmed:true,proof:"fixture",
+        sensor:{iface:"eth0",config:{...config,Paths:[]}}};
+      const response=await POST(new Request("https://example.test/api/v1/engines",{method:"POST",
+        headers:{"content-type":"application/json",cookie},body:JSON.stringify(input)}));
+      expect(response.status).toBe(400);
+      const {error}=await response.json();
+      expect(error).toContain("路径前缀");
+      expect(error).not.toContain("SSH");
+      expect(error).not.toContain(base.password);
+      const withPaths=(Paths:string[])=>engineRequest.safeParse({...input,sensor:{iface:"eth0",config:{...config,Paths}}});
+      for(const path of ["/","//","/shop//api","/shop?x=1"])expect(withPaths([path]).success).toBe(false);
+      expect(withPaths(["/shop","/api/v1"]).success).toBe(true);
+    }
+  });
   it("rejects non-admin users before reading any package, inventory or SSH credentials",async()=>{
     const req=new Request("https://example.test/");
     expect((await GET(req)).status).toBe(401);
@@ -63,6 +94,7 @@ describe("engine lifecycle",()=>{
       const report=await executeEngine(engineRequest.parse({...target,fingerprint}),{},()=>{});
       expect(authenticated).toBe(1);
       expect(report.rows).toHaveLength(6);
+      expect(received).toContain("/opt/ocula-engine-runtime/bin/python3");
       expect(received).not.toContain(base.password);
       expect(received).not.toContain(fingerprint);
     }finally{server.close();}

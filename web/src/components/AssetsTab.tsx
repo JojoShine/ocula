@@ -1,14 +1,15 @@
 "use client";
 
+import { samePageScope } from "@/lib/pagination";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
   Clock,
   EyeOff,
-  Globe,
+  ChevronDown,
   Lock,
-  Network,
+  Pencil,
   RefreshCw,
   Save,
   ScanSearch,
@@ -20,12 +21,11 @@ import {
 import type { PacketStatus } from "@/lib/packet-coverage";
 import { EndpointPackets } from "./EndpointPackets";
 import { FieldReview } from "./FieldReview";
-import { IdentityPanel } from "./IdentityPanel";
 import { ApiRouting, MemberDetails } from "./ApiRouting";
 import type { ApiMemberInfo } from "@/lib/api-routing";
 import { MethodBadge } from "@/components/ui/MethodBadge";
 import { Checkbox, Input } from "@/components/ui/Input";
-import { Pagination } from "@/components/ui/Pagination";
+import { Pagination, PageViewport } from "@/components/ui/Pagination";
 import { resourceLabels, type ResourceKind } from "@/lib/endpoint-kind";
 import { Select, type SelectOption } from "@/components/ui/Select";
 import { TermTooltip } from "@/components/ui/TermTooltip";
@@ -52,6 +52,8 @@ import {
 
 export interface AssetsTabProps {
   initialAssetId?: string;
+  reviewMode?: boolean;
+  onReview?: () => void;
   onInspectInGraph?: (assetId: string) => void;
 }
 
@@ -116,7 +118,7 @@ function fieldTags(fields:AssetSensitiveFieldDTO[]){
 }
 
 export function AssetsTab({
-  initialAssetId,
+  initialAssetId, reviewMode=false, onReview,
   onInspectInGraph,
 }: AssetsTabProps) {
   const [assets, setAssets] = useState<AssetItemDTO[]>([]);
@@ -124,6 +126,11 @@ export function AssetsTab({
   const [error, setError] = useState<string | null>(null);
 
   // Filters & Pagination
+  const [panel,setPanel]=useState<"edit"|"routing"|"">("");
+  const [business,setBusiness]=useState("");
+  const [path,setPath]=useState("");
+  const [showList,setShowList]=useState(false);
+  const [pendingOnly,setPendingOnly]=useState(false);
   const [search, setSearch] = useState("");
   const [shadowOnly, setShadowOnly] = useState(false);
   const [exposureFilter, setExposureFilter] = useState<string>("");
@@ -134,6 +141,7 @@ export function AssetsTab({
   const [pageSize, setPageSize] = useState(20);
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
+  const [showCoverage,setShowCoverage]=useState(false);
   const [packetFilter,setPacketFilter]=useState<keyof typeof packetLabels|"">("");
   const [mismatch,setMismatch]=useState(false);
   const [endpointPage, setEndpointPage] = useState(1);
@@ -168,6 +176,7 @@ export function AssetsTab({
       params.set("page", String(page));
       params.set("pageSize", String(pageSize));
       if (search.trim()) params.set("search", search.trim());
+      if (reviewMode && pendingOnly) params.set("pending","1");
       if (shadowOnly) params.set("status", "shadow");
       if (exposureFilter) params.set("exposure", exposureFilter);
       const qs = params.toString();
@@ -191,21 +200,21 @@ export function AssetsTab({
         if (initialAssetId && res.assets.some((a) => a.id === initialAssetId)) {
           return initialAssetId;
         }
-        return res.assets[0]?.id ?? null;
+        return null;
       });
     } catch (err) {
       if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "加载资产台账失败");
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
-  }, [search, shadowOnly, exposureFilter, page, pageSize, initialAssetId]);
+  }, [reviewMode,pendingOnly,search, shadowOnly, exposureFilter, page, pageSize, initialAssetId]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void loadAssets();
-    }, 180);
+    }, search.trim() ? 180 : 0);
     return () => { window.clearTimeout(timer); listRequest.current?.abort(); };
-  }, [loadAssets]);
+  }, [loadAssets, search]);
 
   const selectedAsset = useMemo(
     () => assets.find((a) => a.id === selectedId) ?? null,
@@ -213,9 +222,11 @@ export function AssetsTab({
   );
 
   useEffect(() => {
+    setPanel("");setPath("");setBusiness("");setEndpointShadowOnly(false);
     setEndpointPage(1);
     setMismatch(false);
     setPacketFilter("");
+    setShowCoverage(false);
     setResourceKind("api");
     setSensitiveOnly(false);
   }, [selectedId]);
@@ -333,19 +344,22 @@ export function AssetsTab({
   type ResourcePage = {
     pagination: PaginationMeta;
     differences?:number;
+    businesses?:{id:string;name:string}[];
+    riskCount?:number;
     coverage?:Record<keyof typeof packetLabels|"total",number>;
     rows: ({packet?:PacketStatus;members?:ApiMemberInfo[];entries?:string[]} & Pick<AssetEndpointDTO, "id" | "method" | "normalizedPath" | "observedPort" | "authType" |
       "isShadow" | "hitCount" | "lastSeenAt" | "sensitiveFields" | "activeRiskFactsCount">)[];
   };
-  const [packets,showPackets]=useState<Pick<AssetEndpointDTO,"id"|"method"|"normalizedPath">&{host?:string;reason?:string}>();
+  const [packets,showPackets]=useState<Pick<AssetEndpointDTO,"id"|"method"|"normalizedPath">&{host?:string;packet?:PacketStatus}>();
   const [resources, setResources] = useState<{ key: string; data?: ResourcePage; error?: string }>();
-  const [fieldRevision,updateFields]=useState(0);
   const resourceQuery = new URLSearchParams({
-    packet:resourceKind==="api"?packetFilter:"",mismatch:mismatch?"1":"0",sensitive: sensitiveOnly ? "1" : "0", view: "resources", assetId: selectedAsset?.id ?? "", kind: resourceKind, shadow: endpointShadowOnly ? "1" : "0",
+    ...(resourceKind==="api" && {business,path:path.trim()}),
+    ...(resourceKind==="api"&&showCoverage&&{packet:packetFilter}),
+    mismatch:mismatch?"1":"0",sensitive: sensitiveOnly ? "1" : "0", view: "resources", assetId: selectedAsset?.id ?? "", kind: resourceKind, shadow: endpointShadowOnly ? "1" : "0",
     page: String(endpointPage), pageSize: String(endpointPageSize),
   }).toString();
   useEffect(() => {
-    if (!selectedAsset) return;
+    if (!selectedAsset || reviewMode) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       apiFetch<ResourcePage>("/api/v1/assets?" + resourceQuery, {signal: controller.signal})
@@ -357,19 +371,27 @@ export function AssetsTab({
         .catch(error => {
           if (!controller.signal.aborted) setResources({key: resourceQuery, error: error instanceof Error ? error.message : "读取接口失败"});
         });
-    }, 0);
+    }, path.trim()?180:0);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [selectedAsset, resourceQuery, endpointPage,fieldRevision]);
+  }, [selectedAsset, resourceQuery, endpointPage,reviewMode,path]);
 
   const resourcePage = resources?.key === resourceQuery ? resources : undefined;
   const pagedEndpoints = resourcePage?.data?.rows ?? [];
-  const coverage=resourcePage?.data?.coverage;
-  const endpointTotal = resourcePage?.data?.pagination.total ?? 0;
+  const sameAsset=resources && new URLSearchParams(resources.key).get("assetId")===selectedId;
+  const overview=sameAsset&&!resourcePage?.error?resources?.data:undefined;
+  const coverage=showCoverage?overview?.coverage:undefined;
+  const businessOptions=[{value:"",label:"全部业务系统"},...(overview?.businesses??[]).map(b=>({value:b.id,label:b.name}))];
+  const endpointTotal = resources && samePageScope(resources.key, resourceQuery) ? resources.data?.pagination.total ?? 0 : 0;
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col gap-4 lg:flex-row">
       {/* Left Column: Asset Inventory List */}
-      <section className="flex max-h-[420px] w-full shrink-0 flex-col rounded-xl border border-slate-200 bg-white shadow-sm lg:h-full lg:max-h-none lg:min-h-0 lg:w-[320px] xl:w-[350px] dark:border-slate-800 dark:bg-slate-900">
+      {selectedAsset&&<button type="button" className="flex shrink-0 items-center justify-between gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs dark:border-slate-700 lg:hidden"
+        aria-expanded={showList} onClick={()=>setShowList(v=>!v)}>
+        <span className="truncate">{selectedAsset.host}</span>
+        <span className="flex shrink-0 items-center gap-1 text-cyan-700 dark:text-cyan-400">{showList?"收起列表":"切换资产"}<ChevronDown size={14}/></span>
+      </button>}
+      <section className={(showList||!selectedAsset?"flex":"hidden lg:flex")+" h-[420px] w-full shrink-0 flex-col rounded-xl border border-slate-200 bg-white shadow-sm lg:h-full lg:max-h-none lg:min-h-0 lg:w-[320px] xl:w-[350px] dark:border-slate-800 dark:bg-slate-900"}>
         <div className="relative z-10 shrink-0 space-y-3 border-b border-slate-200 p-4 dark:border-slate-800">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -396,12 +418,15 @@ export function AssetsTab({
               setSearch(e.target.value);
               setPage(1);
             }}
-            placeholder="搜索域名、IP、服务名或接口路径…"
+            placeholder="搜索服务资产、域名或 IP…"
             leftIcon={<Search className="h-3.5 w-3.5" />}
           />
 
-          <p className="text-xs text-slate-500 dark:text-slate-400">按完整域名或 IP 归集，端口在接口中显示。</p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">{reviewMode?"选择资产，核实字段识别结果。":"按域名或 IP 归集。查找具体接口请用接口路径搜索。"}</p>
 
+          {reviewMode&&<label className="flex items-center gap-2 text-xs">
+            <Checkbox checked={pendingOnly} onChange={e=>{setPendingOnly(e.target.checked);setPage(1);}}/>仅看有待复核字段的资产
+          </label>}
           {/* Filters */}
           <div className="flex items-center gap-2">
             <div className="inline-flex shrink-0 items-center">
@@ -446,7 +471,7 @@ export function AssetsTab({
         )}
 
         {/* Asset Cards */}
-        <div className="min-h-0 flex-1 divide-y divide-slate-200 overflow-y-auto rounded-b-xl dark:divide-slate-800">
+        <div key={page+"-"+pageSize} className="min-h-0 flex-1 divide-y divide-slate-200 overflow-y-auto rounded-b-xl dark:divide-slate-800">
           {!loading && assets.length === 0 ? (
             <div className="px-4 py-12 text-center text-xs text-slate-500 dark:text-slate-400">
               未匹配到符合条件的 API 服务资产
@@ -457,13 +482,13 @@ export function AssetsTab({
               return (
                 <div
                   key={asset.id}
-                  onClick={() => setSelectedId(asset.id)}
+                  onClick={() => {setSelectedId(asset.id);setShowList(false);}}
                   role="button"
                   tabIndex={0}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
-                      setSelectedId(asset.id);
+                      setSelectedId(asset.id);setShowList(false);
                     }
                   }}
                   className={`cursor-pointer p-4 transition-colors ${
@@ -524,6 +549,7 @@ export function AssetsTab({
                     <div className="flex items-center gap-3 tabular-nums">
                       <span>{asset.hostType === "ip" ? "IP 地址" : "域名"}</span>
                       <span>接口 {asset.endpointsCount}</span>
+                      {!!asset.pendingFields&&<span className="font-medium text-amber-700 dark:text-amber-400">待复核 {asset.pendingFields}</span>}
                       {asset.shadowEndpointsCount > 0 && (
                         <span className="font-semibold text-amber-600 dark:text-amber-400">
                           影子 {asset.shadowEndpointsCount}
@@ -574,16 +600,19 @@ export function AssetsTab({
       <section className="flex min-w-0 flex-1 flex-col gap-4 lg:h-full lg:min-h-0 lg:overflow-y-auto lg:pr-1">
         {!selectedAsset ? (
           <div className="flex min-h-[240px] flex-1 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400">
-            请在左侧选择一个服务资产查看其归属配置与 API 接口列表
+            {reviewMode?"请选择有待复核字段的资产，或调整筛选条件。":"请在左侧选择一个服务资产查看 API 接口列表"}
           </div>
+        ) : reviewMode ? (
+          <FieldReview key={selectedAsset.id} assetId={selectedAsset.id} host={selectedAsset.host}
+            pending={!!selectedAsset.pendingFields} refresh={()=>void loadAssets()}/>
         ) : (
-          <>
+          <div className="flex shrink-0 flex-col gap-4">
             {/* Asset Header & Inline Governance Form */}
-            <div className="relative z-10 shrink-0 overflow-visible rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
+            <div className="relative z-10 shrink-0 overflow-visible rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+              <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                    <h3 className="break-all text-base font-bold text-slate-900 dark:text-slate-100">
                       {selectedAsset.serviceName || selectedAsset.host}
                     </h3>
                     <span
@@ -600,7 +629,7 @@ export function AssetsTab({
                     )}
                   </div>
                   <p className="mt-1 font-mono text-xs text-slate-500 dark:text-slate-400">
-                    {selectedAsset.host} · 最近活跃{" "}
+                    {selectedAsset.serviceName&&selectedAsset.host+" · "}{selectedAsset.owner||"未指定责任人"} · 最近活跃{" "}
                     {formatRelativeTime(selectedAsset.lastSeenAt)}
                     {selectedAsset.lastScannedAt && (
                       <>
@@ -629,19 +658,27 @@ export function AssetsTab({
                       <span>一键认领归属</span>
                     </button>
                   )}
-                  {onInspectInGraph && (
-                    <button
-                      type="button"
-                      onClick={() => onInspectInGraph(selectedAsset.id)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-300 bg-cyan-50 px-3 py-1.5 text-xs font-semibold text-cyan-800 transition-colors hover:bg-cyan-100 dark:border-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-200 dark:hover:bg-cyan-900/60"
-                    >
-                      <Network className="h-3.5 w-3.5" />
-                      <span>在图谱中查看</span>
-                    </button>
-                  )}
+                  {!!selectedAsset.pendingFields&&onReview&&<button type="button" onClick={onReview}
+                    className="rounded-lg bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-700 dark:text-amber-300">
+                    待复核字段 {selectedAsset.pendingFields} →
+                  </button>}
+                  <button type="button" aria-expanded={panel==="edit"} onClick={()=>setPanel(panel==="edit"?"":"edit")}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-300 px-3 text-xs hover:border-cyan-500 dark:border-slate-700">
+                    <Pencil size={14}/>{panel==="edit"?"收起编辑":"编辑资产"}
+                  </button>
+                  <Select size="sm" className="w-32" ariaLabel="更多操作" value="" placeholder="更多操作"
+                    options={[{value:"routing",label:"API 入口与节点映射"},...(onInspectInGraph?[{value:"graph",label:"关联溯源"}]:[])]}
+                    onChange={v=>v==="graph"?onInspectInGraph?.(selectedAsset.id):setPanel("routing")}/>
                 </div>
               </div>
 
+              {coverage&&resourceKind==="api"&&
+                <div className="flex flex-wrap items-center mt-3 gap-x-5 gap-y-2 border-t border-slate-200 pt-3 text-xs tabular-nums dark:border-slate-800 text-slate-500 dark:text-slate-400" aria-busy={!resourcePage}>
+                  <span className="inline-flex items-center gap-1">API 数量<TermTooltip termKey="path_normalize" iconSize={12}/> <strong className="ml-1 text-base text-slate-900 dark:text-slate-100">{coverage.total}</strong></span>
+                  <span title="有待处置风险的接口数，同一接口只计一次">风险接口 <strong className={"ml-1 text-base "+(overview?.riskCount?"text-rose-600 dark:text-rose-400":"text-slate-900 dark:text-slate-100")}>{overview?.riskCount??"—"}</strong></span>
+                  <span>报文覆盖率 <strong className="ml-1 text-base text-cyan-700 dark:text-cyan-400">{coverage.total?(100*coverage.ready/coverage.total).toFixed(1)+"%":"—"}</strong> （{coverage.ready} / {coverage.total}）</span>
+                </div>
+              }
               {feedback && (
                 <div
                   className={`mt-4 flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${
@@ -659,7 +696,7 @@ export function AssetsTab({
                 </div>
               )}
 
-              {/* Edit Form */}
+              {panel==="edit"&&<>
               <form
                 onSubmit={handleSaveAsset}
                 className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5"
@@ -808,39 +845,43 @@ export function AssetsTab({
                   </button>
                 </div>
               </div>
+              </>}
             </div>
-
-            <IdentityPanel key={"identity"+selectedAsset.id} assetId={selectedAsset.id}/>
-            <FieldReview key={"review"+selectedAsset.id} assetId={selectedAsset.id} refresh={()=>{updateFields(x=>x+1);void loadAssets();}}/>
-            <ApiRouting key={selectedAsset.id} id={selectedAsset.id} host={selectedAsset.host}
-              onSave={()=>{setEndpointPage(1);setMismatch(false);setFeedback({type:"success",text:"已更新 API 映射"});void loadAssets();}}/>
+            {panel==="routing"&&<ApiRouting key={selectedAsset.id} id={selectedAsset.id} host={selectedAsset.host}
+              onClose={()=>setPanel("")}
+              onSave={()=>{setEndpointPage(1);setMismatch(false);setFeedback({type:"success",text:"已更新 API 映射"});void loadAssets();}}/>}
             {/* Endpoints List under Asset */}
             <div className="shrink-0 rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
-                <div className="flex items-center gap-2">
-                  <Globe className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />
-                  <h4 className="inline-flex items-center text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    <span>
-                      {resourceLabels[resourceKind]} · {resourcePage?.data ? endpointTotal : "—"}
-                    </span>
-                    <TermTooltip termKey="path_normalize" />
-                  </h4>
-                </div>
-                <Select<ResourceKind> ariaLabel="资源类别" size="sm" className="w-44" value={resourceKind}
-                  onChange={kind => { setResourceKind(kind); setPacketFilter(""); setEndpointPage(1); setEndpointShadowOnly(false); setSensitiveOnly(false); }}
+                <Select<ResourceKind> ariaLabel="资源类别" size="sm" className="min-w-0 flex-1 sm:w-44 sm:flex-none" value={resourceKind}
+                  onChange={kind => { setResourceKind(kind); setBusiness(""); setPath(""); setPacketFilter(""); setEndpointPage(1); setEndpointShadowOnly(false); setSensitiveOnly(false); }}
                   options={(Object.keys(resourceLabels) as ResourceKind[]).map(value => {
                     const count = selectedAsset.resourceCounts?.[value] ?? 0;
                     return { value, label: resourceLabels[value] + " (" + count + ")" };
                   })}/>
-                {resourceKind==="api" && (resourcePage?.data?.differences!==undefined || mismatch) && <label className="flex items-center gap-2 text-xs">
+                {resourceKind==="api"&&<>
+                  <Select size="sm" ariaLabel="业务系统筛选" className="min-w-0 flex-1 sm:w-44 sm:flex-none" value={business} options={businessOptions}
+                    onChange={value=>{setBusiness(value);setPacketFilter("");setEndpointPage(1);}}/>
+                  <Input type="search" aria-label="搜索接口路径" placeholder="搜索接口路径，如 /auth/login" size="sm" maxLength={1024}
+                    leftIcon={<Search size={15}/>} containerClassName="min-w-0 basis-full sm:min-w-56 sm:flex-1 sm:basis-56" value={path}
+                    onChange={e=>{setPath(e.target.value);setEndpointPage(1);}}/>
+                </>}
+              </div>
+              {resourceKind==="api"&&<div className="flex flex-wrap items-center gap-x-5 gap-y-2 px-5 pt-3 text-xs">
+                <button type="button" aria-expanded={showCoverage}
+                  className="font-medium text-cyan-700 hover:underline dark:text-cyan-400"
+                  onClick={()=>{setShowCoverage(!showCoverage);setPacketFilter("");if(packetFilter)setEndpointPage(1);}}>
+                  {showCoverage?"收起报文覆盖":"查看报文覆盖"}
+                </button>
+                {(overview?.differences!==undefined || mismatch) && <label className="flex items-center gap-2 text-xs">
                   <Checkbox checked={mismatch} onChange={e=>{setMismatch(e.target.checked);setEndpointPage(1);}}/>
-                  鉴权识别差异 ({resourcePage?.data?.differences??"…"})
+                  鉴权识别差异 ({overview?.differences??"…"})
                 </label>}
-                {resourceKind === "api" && <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
                   <Checkbox checked={sensitiveOnly} onChange={e => { setSensitiveOnly(e.target.checked); setEndpointPage(1); }} />
                   仅看敏感数据流转
-                </label>}
-                {resourceKind === "api" && <div className="inline-flex items-center">
+                </label>
+                <div className="inline-flex items-center">
                   <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
                     <Checkbox
                       checked={endpointShadowOnly}
@@ -852,20 +893,13 @@ export function AssetsTab({
                     <span>仅显示影子接口 ({selectedAsset.shadowEndpointsCount})</span>
                   </label>
                   <TermTooltip termKey="shadow_api" />
-                </div>}
-              </div>
+                </div>
+              </div>}
 
               {sensitiveOnly && <p className="px-5 pt-3 text-xs text-slate-500 dark:text-slate-400">
                 字段命中表示观察到敏感数据流转，不能单独证明越权或泄露。
               </p>}
               {coverage && resourceKind==="api" && <div className="space-y-2 border-b border-slate-200 px-5 py-4 text-xs dark:border-slate-800">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                  <span className="font-medium">报文覆盖率</span>
-                  <strong className="text-base tabular-nums text-cyan-700 dark:text-cyan-400">
-                    {coverage.total?(100*coverage.ready/coverage.total).toFixed(1)+"%":"—"}
-                  </strong>
-                  <span className="text-slate-500 dark:text-slate-400">当前资产 {coverage.ready} / {coverage.total} 个接口有可查看的报文</span>
-                </div>
                 <div className="flex flex-wrap gap-2">
                   {(["","ready","logs","waiting","off","related"] as const).map(key=>
                     key==="related"&&!coverage.related&&key!==packetFilter?null:
@@ -880,13 +914,17 @@ export function AssetsTab({
               {resourceKind !== "api" && <p className="px-5 pt-3 text-xs text-slate-500 dark:text-slate-400">
                 {resourceKind === "missing" ? "仅记录到 404 或 410 响应，收到其他状态后会重新分类。" : "此类资源单独统计，保留风险检测和历史证据。"}
               </p>}
-              {!resourcePage?.data ? (
+              <PageViewport page={endpointPage} pageSize={endpointPageSize} total={endpointTotal}>
+                {!resourcePage?.data ? (
                 <div role="status" className="px-5 py-12 text-center text-xs text-slate-500 dark:text-slate-400">
                   {resourcePage?.error ?? "正在读取资源…"}
                 </div>
               ) : endpointTotal === 0 ? (
                 <div className="px-5 py-12 text-center text-xs text-slate-500 dark:text-slate-400">
                   该筛选条件下暂无记录
+                  {resourceKind==="api"&&<button className="ml-2 text-cyan-700 dark:text-cyan-400" onClick={()=>{
+                    setPath("");setBusiness("");setMismatch(false);setSensitiveOnly(false);setEndpointShadowOnly(false);setPacketFilter("");setEndpointPage(1);
+                  }}>清除筛选</button>}
                 </div>
               ) : (
                 <div className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -901,12 +939,13 @@ export function AssetsTab({
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-2">
                               <MethodBadge method={ep.method} />
-                              <button type="button" onClick={()=>showPackets({...ep,reason:ep.packet?.reason})} aria-haspopup="dialog"
+                              <button type="button" onClick={()=>showPackets(ep)} aria-haspopup="dialog"
                                 className="break-all text-left font-mono text-sm font-medium text-slate-900 hover:text-cyan-600 hover:underline dark:text-slate-100 dark:hover:text-cyan-400">
                                 {ep.normalizedPath}
                               </button>
                               <span className="text-xs text-slate-500 dark:text-slate-400">
-                                {ep.entries?.length ? ep.entries.join(" / ") : ep.observedPort ? `观测端口 ${ep.observedPort}` : "端口未上报"}
+                                {ep.entries?.length ? ep.entries.join(" / ") : ep.observedPort ? `观测端口 ${ep.observedPort}` :
+                                  ep.packet?.proxy ? (ep.packet.proxy.observed?"已观测后端 ":"反代配置 ")+ep.packet.proxy.port : "入口未显式指定端口"}
                               </span>
                               {resourceKind === "api" && ep.isShadow && (
                                 <span className="inline-flex items-center">
@@ -947,7 +986,7 @@ export function AssetsTab({
                                 <span>活跃事实 {ep.activeRiskFactsCount}</span>
                               </span>
 
-                              <button type="button" aria-haspopup="dialog" onClick={()=>showPackets({...ep,reason:ep.packet?.reason})}
+                              <button type="button" aria-haspopup="dialog" onClick={()=>showPackets(ep)}
                                 className="rounded border border-cyan-300 px-2 py-1 text-xs font-medium text-cyan-700 hover:bg-cyan-50 dark:border-cyan-900 dark:text-cyan-300 dark:hover:bg-cyan-950">
                                 {ep.packet&&ep.packet.status!=="ready"?"查看记录":"查看报文"}
                               </button>
@@ -1017,6 +1056,7 @@ export function AssetsTab({
                   })}
                 </div>
               )}
+              </PageViewport>
               <Pagination label={resourceKind === "api" ? "接口分页" : "资源分页"}
                 compact
                 page={endpointPage}
@@ -1030,7 +1070,7 @@ export function AssetsTab({
                 className="px-3"
               />
             </div>
-          </>
+          </div>
         )}
       </section>
       {packets&&<EndpointPackets key={packets.id} endpoint={packets} close={()=>showPackets(undefined)}/>}

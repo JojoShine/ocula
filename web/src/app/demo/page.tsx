@@ -5,18 +5,19 @@ import { useEffect, useState } from "react";
 import { Activity, ArrowRight, Radio, ShieldAlert } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { BusinessHealthTab } from "@/components/BusinessHealthTab";
+import { RiskStatistics } from "@/components/RiskStatistics";
 import { MethodBadge } from "@/components/ui/MethodBadge";
 import { appPath } from "@/lib/app-path";
 import type { NavTabId } from "@/lib/ui-types";
 import { agents, behavior, demoSecurity, findings, graphSample, health, inventory, network, overview, services } from "./samples";
 
-const Overview = dynamic(() => import("@/components/OverviewTab").then(m=>m.OverviewTab));
+
 const Topology = dynamic(() => import("@/components/BusinessTopology").then(m=>m.BusinessTopology));
 const Graph = dynamic(() => import("@/components/GraphExplorerTab"));
 const Behavior = dynamic(() => import("@/components/BehaviorTab").then(m=>m.BehaviorTab));
 const Network = dynamic(() => import("@/components/NetworkTab").then(m=>m.NetworkTab));
 
-const tabs = ["health","overview","incidents","topology","assets","graph","facts","behavior","network","agents"] as const satisfies readonly NavTabId[];
+const tabs = ["health","incidents","topology","assets","graph","facts","behavior","network","agents"] as const satisfies readonly NavTabId[];
 type Tab = typeof tabs[number];
 const card = "min-w-0 rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900";
 const muted = "text-xs leading-5 text-slate-500 dark:text-slate-400";
@@ -28,7 +29,7 @@ function go(tab:NavTabId, id="") {
 
 function DemoContent({tab,id}:{tab:Tab;id:string}) {
   const [filter,setFilter]=useState(id);
-  const [report]=useState(overview);
+  const [report]=useState(()=>tab==="facts"?overview():undefined);
   const openAsset=(id:string)=>go("assets",id);
   const openFact=(id:string)=>go("facts",id);
   switch(tab){
@@ -38,8 +39,6 @@ function DemoContent({tab,id}:{tab:Tab;id:string}) {
         endedAt:null,uncertain:false,title:s.failures?"订单查询错误率升高":rule.name})).reverse(),
         total:findings.length,unlinked:0,newApis:0,...demoSecurity()}} onOpen={openAsset}
       onNavigateTab={tab=>go(tab)} onIncidents={s=>go("incidents",s.id)}/>;
-    case "overview": return <Overview sample={report} onSelectFact={openFact}
-      onNavigateTab={(tab,context)=>go(tab,context?.assetId??context?.dataType??findings.find(f=>f.rule.code===context?.ruleCode)?.service.id)}/>;
     case "topology": return <Topology data={inventory} filter={filter} change={setFilter} inspect={openAsset}/>;
     case "graph": return <Graph sample={graphSample} initialAssetId={services.find(s=>s.id===id)?.id}
       initialDataType={findings.find(f=>f.dataType===id)?.dataType} onSelectAsset={openAsset} onSelectFact={openFact}/>;
@@ -88,6 +87,8 @@ function DemoContent({tab,id}:{tab:Tab;id:string}) {
       const finding=findings.find(f=>f.service.id===s.id);
       return <section className="grid min-h-0 gap-4 text-sm lg:grid-cols-[minmax(16rem,1fr)_2fr] lg:overflow-y-auto">
         <div className="space-y-2">
+          {risk&&<RiskStatistics sample={report} onNavigateTab={(tab,context)=>
+            go(tab,context?.factId??context?.assetId??context?.dataType??findings.find(f=>f.rule.code===context?.ruleCode)?.service.id)}/>}
           {items.map(item=><button key={item.id} aria-pressed={item===s}
             onClick={()=>go(tab,item.id)}
             className={card+" block w-full space-y-1.5 p-4 text-left hover:border-cyan-500 aria-pressed:border-cyan-600 aria-pressed:bg-cyan-500/10 dark:aria-pressed:border-cyan-400"}>

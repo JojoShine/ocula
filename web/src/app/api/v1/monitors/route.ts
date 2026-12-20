@@ -1,9 +1,10 @@
+import { recentChecks } from "@/lib/recent-checks";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
 import { jsonError, parseJsonBody, requireAdminSession, writeAuditLog } from "@/lib/api-auth";
 import { parsePaginationParams } from "@/lib/pagination";
-import { monitorInput } from "@/lib/availability";
+import { enabledMonitorKinds, monitorInput } from "@/lib/availability";
 import { devicePublicKey } from "@/lib/ssh-monitor";
 import { allowedHosts, readCredential } from "@/lib/service-check";
 
@@ -15,21 +16,24 @@ export async function GET(req:Request) {
   const id = params.get("id");
   const hours = Number(params.get("hours") ?? 24);
   if (![1,24,168,720].includes(hours)) return jsonError("时段无效");
-  const where = id ? {id} : {};
+  const where = {kind:{in:enabledMonitorKinds},...(id?{id}:{})};
   const total = await prisma.serviceMonitor.count({where});
+  if (id && !total) return jsonError("监控目标不存在。",404);
   const current = Math.min(page,Math.max(1,Math.ceil(total/pageSize)));
   const since = new Date(Date.now()-hours*3600000);
   const monitors = await prisma.serviceMonitor.findMany({
     where,orderBy:[{createdAt:"asc"},{id:"asc"}],skip:(current-1)*pageSize,take:pageSize,
-    select:{id:true,name:true,host:true,kind:true,port:true,path:true,ifIndex:true,paused:true,
-      checks:{orderBy:{at:"desc"},take:id?20:1,select:{at:true,ok:true,ms:true,message:true,metrics:true}}},
+    select:{id:true,name:true,host:true,kind:true,port:true,path:true,ifIndex:true,paused:true},
   });
   type Summary = {monitorId:string;total:number;success:number;avgMs:number|null};
-  const stats = monitors.length ? await prisma.$queryRaw<Summary[]>`
+  const [checks,stats] = await Promise.all([
+    recentChecks(prisma,id?20:1,monitors.map(m=>m.id)),
+    monitors.length ? await prisma.$queryRaw<Summary[]>`
     SELECT "monitorId", count(*)::int AS total, count(*) FILTER(WHERE ok)::int AS success,
       round(avg(ms) FILTER(WHERE ok))::int AS "avgMs"
-    FROM "ServiceCheck" WHERE "at" >= ${since} AND "monitorId" IN (${Prisma.join(monitors.map(m=>m.id))}) GROUP BY 1` : [];
-  const rows = monitors.map(m=>({total:0,success:0,avgMs:null,...m,...stats.find(s=>s.monitorId===m.id)}));
+    FROM "ServiceCheck" WHERE "at" >= ${since} AND "monitorId" IN (${Prisma.join(monitors.map(m=>m.id))}) GROUP BY 1` : [],
+  ]);
+  const rows = monitors.map(m=>({total:0,success:0,avgMs:null,...m,checks:checks.get(m.id)??[],...stats.find(s=>s.monitorId===m.id)}));
   const buckets = id ? await prisma.$queryRaw`
     SELECT floor(extract(epoch FROM ("at"-${since}::timestamp))/${hours*60})::int AS bucket,
       count(*)::int AS total, count(*) FILTER (WHERE ok)::int AS success,
@@ -58,6 +62,7 @@ export async function POST(req:Request) {
   let targetId:string;
   if (data.action==="add") {
     const d = data.monitor;
+    if (!enabledMonitorKinds.includes(d.kind)) return jsonError("该监控类型已停用。",403);
     if (!allowedHosts().includes(d.host)) return jsonError("目标未获监控授权。",403);
     if (d.kind.startsWith("snmp")) {
       if (!data.sealed) return jsonError("需要 SNMP 只读凭据。");
@@ -72,7 +77,7 @@ export async function POST(req:Request) {
     }
   } else {
     targetId = data.id;
-    const where = {id:targetId};
+    const where = {id:targetId,kind:{in:enabledMonitorKinds}};
     const result = data.action==="remove" ? await prisma.serviceMonitor.deleteMany({where})
       : await prisma.serviceMonitor.updateMany({where,data:{paused:data.action==="pause",nextPollAt:new Date()}});
     if (!result.count) return jsonError("监控目标不存在。",404);

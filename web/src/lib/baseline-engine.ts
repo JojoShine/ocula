@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import prisma from "./prisma";
 import { collect } from "./baseline-collect";
-import { activeMode,controlSchema,day,decisions,deviations,localDay,periodAt,reference,step,valuesSchema,type History } from "./baseline-rules";
+import { activeMode,controlSchema,day,decisions,deviations,localDay,periodAt,referencePlan,summarize,step,valuesSchema,type History } from "./baseline-rules";
 
 type DB=Prisma.TransactionClient;
 export const baselineLock=48151727;
@@ -50,21 +50,32 @@ export async function analyzeBaselineWindow(db:DB,start:number,replay?:Replay){
     const ids=objects.map(o=>o.id);
     const controls=new Map((await db.baselineObject.findMany({where:{id:{in:ids}},select:{id:true,control:true}}))
       .map(o=>[o.id,controlSchema.parse(o.control)]));
-    const customized=ids.filter(id=>controls.get(id)?.start!==undefined);
-    const prior=await db.$queryRaw<{objectId:string;at:Date;decision:string;period:string;values:Prisma.JsonValue;features:string[]}[]>`
-      SELECT "objectId",at,decision,period,"values",features FROM "BaselineSample"
+    const observing=page.filter(g=>{
+      const c=controls.get(g.id)!;
+      return !c.frozen&&activeMode(c,start)!=="watch"&&g.blocks.size===1&&g.blocks.has("流量用途待核实");
+    }).map(g=>g.id);
+    const activity=ids.filter(id=>activeMode(controls.get(id)!,start)==="activity");
+    const dates=await db.$queryRaw<{objectId:string;times:number[]}[]>`
+      SELECT "objectId",array_agg((extract(epoch FROM at)*1000)::float8 ORDER BY at) AS times FROM "BaselineSample"
       WHERE "objectId"=ANY(${ids}::text[]) AND NOT EXISTS (
         SELECT FROM "BaselineRecheck" q JOIN "BaselineObject" b ON b."agentId"=q."agentId"
         WHERE q.at="BaselineSample".at AND b.id="BaselineSample"."objectId"
           AND q.scope=CASE WHEN b.kind IN ('network','process') THEN 'network' WHEN b.kind<>'host' THEN 'api' END)
         AND at<${at} AND at>=${new Date(start-30*day)}
-        AND decision IN ('ready','normal') AND ("objectId"=ANY(${customized}::text[]) OR extract(hour FROM at)=extract(hour FROM ${at}::timestamp))
-      ORDER BY at`;
+        AND (period LIKE '活动%')=("objectId"=ANY(${activity}::text[]))
+        AND CASE WHEN "objectId"=ANY(${observing}::text[]) THEN
+          decision='blocked' AND blockers=ARRAY['流量用途待核实']::text[] AND reference->>'observationOnly'='true'
+          ELSE decision IN ('ready','normal') END
+      GROUP BY "objectId"`;
+    const times=new Map(dates.map(d=>[d.objectId,d.times]));
+    const plans=new Map(ids.map(id=>[id,referencePlan(times.get(id)??[],start,controls.get(id)!,30,observing.includes(id))]));
+    const selected=[...plans].filter(([,plan])=>plan.times.length).map(([id,plan])=>({id,dates:plan.times.map(t=>new Date(t))}));
+    const prior=selected.length?await db.$queryRaw<(History & {objectId:string})[]>`
+      SELECT s."objectId",s.at,s.decision,s."values",s.features
+      FROM jsonb_to_recordset(${JSON.stringify(selected)}::jsonb) AS x(id text,dates timestamp[])
+      JOIN "BaselineSample" s ON s."objectId"=x.id AND s.at=ANY(x.dates) ORDER BY s.at`:[];
     const byId=new Map<string,History[]>();
     for(const s of prior){
-      const c=controls.get(s.objectId)!;
-      // A previous special event must never leak into the ordinary calendar after expiry.
-      if(s.period.startsWith("活动")&&periodAt(start,c)!==s.period)continue;
       const rows=byId.get(s.objectId)??[];
       rows.push({...s,values:valuesSchema.parse(s.values)});byId.set(s.objectId,rows);
     }
@@ -72,11 +83,12 @@ export async function analyzeBaselineWindow(db:DB,start:number,replay?:Replay){
       const c=controls.get(g.id)!;
       const history=byId.get(g.id)??[];
       const mode=activeMode(c,start);
-      const ref=reference(history,start,c,netKinds.includes(g.kind)?7:30);
+      const ref=summarize(history,plans.get(g.id)!.info);
+      if(g.classification.size)ref.classification=[...g.classification];
       if(!ref.windows&&!g.blocks.size)ref.state="learning";
       const reasons=deviations(g.values,ref);
       const features=[...g.features];
-      if(g.kind==="process"&&g.zone==="公网"&&ref.days>=3&&ref.windows>=6&&mode!=="known"){
+      if(g.kind==="process"&&g.zone==="公网"&&ref.basis!=="recent"&&ref.days>=3&&ref.windows>=6&&mode!=="known"){
         const accepted=new Set(ref.recent);
         const seen=new Set(history.filter(h=>accepted.has(+h.at)).flatMap(h=>h.features));
         const fresh=features.filter(f=>!f.startsWith("域名 ")&&!seen.has(f));
@@ -133,8 +145,7 @@ export async function runBaselines(now=Date.now()){
     let start=Math.max(last?+last+step:end-6*step,end-24*step);
     for(let i=0;i<3&&start<end;i++,start+=step)await analyzeBaselineWindow(db,start);
     if(!last||localDay(+last)!==localDay(now)||+last<end-step){
-      await db.baselineSample.deleteMany({where:{incidentId:null,OR:[{at:{lt:new Date(now-30*day)}},
-        {at:{lt:new Date(now-7*day)},object:{kind:{in:netKinds}}}]}});
+      await db.baselineSample.deleteMany({where:{incidentId:null,at:{lt:new Date(now-30*day)}}});
       await db.baselineObject.deleteMany({where:{latest:{lt:new Date(now-7*day)},samples:{none:{}},revision:0}});
     }
   },{timeout:20000});

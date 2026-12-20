@@ -82,7 +82,7 @@ test ! -e .env && test ! -e pgdata && cp .env.example .env
 
 - 分别设置新的 `POSTGRES_PASSWORD`、`OCULA_ADMIN_PASSWORD`、`OCULA_SESSION_SECRET` 和 `OCULA_VAULT_KEY`。可分别用 `openssl rand -hex 32` 生成，独立保管。
 - 选择对应版本的 `OCULA_IMAGE`，例如 `ghcr.io/jojoshine/ocula:sha-4884e5a`。本机反向代理使用 `OCULA_PORT=127.0.0.1:3200` 和 `OCULA_COOKIE_SECURE=true`。若入口带 `/ocula`，请按下文「访问路径和镜像」选择相应镜像。
-- 邮件提醒、设备监控和旁路采集按需开启。只采集访问日志时，可跳过 SMTP、SSH/SNMP 监控和旁路探针配置。
+- 邮件提醒、设备监控和旁路采集按需开启。只采集访问日志时，可跳过 SMTP、SSH 监控和旁路探针配置。
 
 ```bash
 docker compose --env-file .env -f docker-compose.prod.yml config --quiet
@@ -134,7 +134,7 @@ Compose 会启动 PostgreSQL 16 和控制台，应用首次启动自动建表并
 | --- | --- |
 | 旁路与日志 Agent | 对应的 systemd 单元、安装程序、`/etc/ocula/agent.json`、`/etc/ocula/agent-logs.json`。配置文件仅允许所有者读写。日志节点还需 `/var/lib/ocula-agent-logs/` 中的检查点、待确认批次、原日志及轮转文件。 |
 | 自定义 Nginx 采集器 | `ocula-nginx-log.service`、`/usr/local/lib/ocula/ocula_nginx_access.py`、`/etc/ocula/nginx-log.token`、`/var/lib/ocula-nginx-log/`，以及 Nginx 到 journal 的日志规则。新机 journal 可能无法识别旧游标，应记录最后上报时间并核对切换边界。 |
-| 监控与清理任务 | `ocula-network` 的服务和定时器、`/opt/ocula-network/`、`/var/lib/ocula-network/`，`ocula-snmp` 服务及其配置和状态，证据过期清理脚本及已启用的定时器实例。按需恢复并验证。 |
+| 监控与清理任务 | `ocula-network` 的服务和定时器、`/opt/ocula-network/`、`/var/lib/ocula-network/`、证据过期清理脚本及已启用的定时器实例。按需恢复并验证。 |
 
 同一节点迁到新机器时，先停旧服务再复制状态，每份 Token 同时只运行一个实例。换机器或复制文件可能改变文件标识。即使路径相同，也要核对最后确认位置、是否出现断点缺失及重复上报。仅做日志发现、尚未确认文件的节点无需迁移历史采集进度。
 
@@ -146,7 +146,7 @@ Compose 会启动 PostgreSQL 16 和控制台，应用首次启动自动建表并
 | ☐ | 主机和容量 | Docker Engine、Compose v2 或更高版本、可用的镜像仓库访问权限。核对 CPU 架构、时间同步、磁盘和备份空间。按实际数据库大小、恢复期间的 WAL、备份副本、镜像和业务增长预留容量。 |
 | ☐ | 数据库 | 准备一致的完整逻辑备份、SHA-256 校验文件、源库业务数据基线。保留 `_prisma_migrations`、节点身份、协作成员、事件记录和通知队列。 |
 | ☐ | 配置和密钥 | 单独加密保管源机实际使用的环境变量、Compose 覆盖文件、设备私钥、证据密钥、反向代理配置、TLS 证书与续期配置。密钥与数据库分开传输。 |
-| ☐ | 网络 | 准备域名、DNS 切换及回退记录、HTTPS 入口和防火墙规则。允许 Agent、网关及流水线访问控制台。新主机按需访问监控目标、SSH、SNMP、SMTP。检查对端是否限制来源 IP。 |
+| ☐ | 网络 | 准备域名、DNS 切换及回退记录、HTTPS 入口和防火墙规则。允许 Agent、网关及流水线访问控制台。新主机按需访问监控目标、SSH、SMTP。检查对端是否限制来源 IP。 |
 | ☐ | 切换窗口 | 确定负责人、可接受的停写时长和数据损失范围。安排采集暂停或缓冲，记录待发邮件和群通知，确保同一时间仅有一套生产调度器工作。 |
 
 **发布和上线分两步。** [仓库工作流](../.github/workflows/docker-publish.yml)会在推送主分支或版本标签等情况下构建并推送 Linux amd64 镜像到 GHCR。它不更新生产主机。未提交的本地文件不会进入该镜像。ARM64 控制台主机需要自行构建对应镜像，Agent 的 ARM64 安装包不能替代控制台镜像。
@@ -191,7 +191,7 @@ services:
       - /var/lib/ocula-network:/run/ocula-network:ro
 ```
 
-- **SSH 和 SNMP** 使用原 `OCULA_DEVICE_KEY_FILE` 指向的 RSA 私钥。缺失时旧凭据无法解密。核对只读挂载、文件权限及 `OCULA_MONITOR_HOSTS` 允许的监控目标。
+- **SSH 和历史 SNMP 凭据** 使用原 `OCULA_DEVICE_KEY_FILE` 指向的 RSA 私钥。缺失时旧凭据无法解密。核对只读挂载、文件权限及 `OCULA_MONITOR_HOSTS` 允许的监控目标。
 - **外部数据** 复核调用与变更上报、可信审计来源的 Agent ID 列表。保留原授权范围，ID 与 Token 分开管理。
 - **本机网络流量** 复核 [采样服务和定时器](../deploy/network/)、实际网卡名、采样目录和本机 sniff 探针 ID。历史 JSONL 文件独立于数据库，换主机时区分新旧网卡。按域名清理证据的部署还需迁移 [清理脚本及定时器](../deploy/evidence/) 和实例名。
 - **Agent 也换主机时** 另存对应的 `/etc/ocula/agent*.json`、systemd 单元和自定义启动参数。日志模式还需保留 `logStateDir`（默认 `/var/lib/ocula-agent-logs`）和源日志。服务地址与 Token 参与检查点标识，换地址或重发 Token 后须核对日志续读位置。只迁移控制台且地址不变时通常无需重装 Agent。
@@ -300,7 +300,7 @@ ocula_compose exec -T ocula sh -c 'curl -fsS "http://127.0.0.1:3200${NEXT_PUBLIC
 | 验收 | 通过条件 |
 | --- | --- |
 | ☐ 入口和权限 | 在正式切流前通过目标机测试入口检查 HTTPS、登录、静态资源、会话和成员的业务范围。健康接口仅表示 Web 可响应，还需验证真实数据库读写。 |
-| ☐ 历史和凭据 | 业务、资产、风险、成员、事件与源库一致。抽查有权查看的历史证据能解密，SSH 和 SNMP 设备能更新采样。 |
+| ☐ 历史和凭据 | 业务、资产、风险、成员、事件与源库一致。抽查有权查看的历史证据能解密，SSH 设备能更新采样。 |
 | ☐ 节点和数据 | 在「Agent 管理」核对四个平台安装包和版本，用测试节点确认心跳、采集计数和上报。核对网关、发布流水线、日志源及监控任务。 |
 | ☐ 通知 | 核对管理员和成员收件地址、SMTP 状态与待发队列。获准后用测试事件核对收件、重试和重复投递情况。 |
 | ☐ 正式切换 | 将代理或 DNS 指向新机，恢复采集与写入，观察至少一个完整的 10 分钟恢复验证周期。对比在线节点、请求量、异常事件和队列。记录切换时间、镜像版本与验收人。 |

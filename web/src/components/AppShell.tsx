@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import {
-  Activity, Inbox, Users, SlidersHorizontal,
+  ClipboardCheck, Activity, Inbox, Users, SlidersHorizontal,
   Bell,
   BookOpen, ChevronDown, ChevronRight, Menu, Search, X,
   ListTree,
@@ -31,11 +31,12 @@ import { ThemeToggle } from "@/components/ui/ThemeToggle";
 
 const GuideContent = dynamic(() => import("./GuideContent"));
 
-const NAV_GROUPS = ["工作台","事件中心","业务系统","资产中心","安全分析","设置"] as const;
+const NAV_GROUPS = ["工作台","事件中心","资产中心","安全分析","系统设置"] as const;
 
 interface NavItemConfig {
   group: (typeof NAV_GROUPS)[number];
   id: NavTabId;
+  parent?:NavTabId;
   label: string;
   subtitle: string;
   icon: React.ComponentType<{ className?: string }>;
@@ -45,8 +46,8 @@ const NAV_ITEMS: NavItemConfig[] = [
   {
     id: "health",
     group: "工作台",
-    label: "运行看板",
-    subtitle: "业务总览 · 按业务查看请求、错误率、可用性和待处置风险",
+    label: "综合看板",
+    subtitle: "运行看板、运行态势 · 按业务查看请求、错误率、可用性和待处置风险",
     icon: HeartPulse,
   },
   {
@@ -67,19 +68,20 @@ const NAV_ITEMS: NavItemConfig[] = [
     id: "alerts",
     group: "事件中心",
     label: "告警明细",
-    subtitle: "告警中心 · 主机、服务、SNMP 与 API 风险的统一跟踪和处置",
+    subtitle: "告警中心 · 主机、服务与 API 风险的统一跟踪和处置",
     icon: BellRing,
   },
   {
     id: "businesses",
-    group: "业务系统",
-    label: "业务列表",
-    subtitle: "业务系统 · 管理业务归属、API 匹配规则、主机和服务依赖",
+    group: "资产中心",
+    label: "业务系统",
+    subtitle: "业务列表 · 管理业务归属、API 匹配规则、主机和服务依赖",
     icon: Boxes,
   },
   {
     id: "topology",
-    group: "业务系统",
+    parent: "businesses",
+    group: "资产中心",
     label: "业务拓扑",
     subtitle: "查看 API 归属、业务系统和共享资源的关系",
     icon: Workflow,
@@ -88,103 +90,52 @@ const NAV_ITEMS: NavItemConfig[] = [
     id: "assets",
     group: "资产中心",
     label: "API 资产",
-    subtitle: "资产台账 · API 服务资产归属、影子接口治理与鉴权暴露面盘点",
+    subtitle: "接口清单、资产台账 · 按业务系统或路径查找接口、反代链路与报文",
     icon: Layers,
+  },
+  {
+    id: "field-review",
+    parent: "assets",
+    group: "资产中心",
+    label: "敏感数据治理",
+    subtitle: "敏感字段复核 · 核实识别结果、排除误识别并查看历史",
+    icon: ClipboardCheck,
   },
   {
     id: "devices",
     group: "资产中心",
     label: "主机设备",
-    subtitle: "设备管理 · 查看主机运行指标，管理 SSH 设备与探针",
+    subtitle: "主机列表、设备管理 · 查看主机运行指标，管理 SSH 设备与探针",
     icon: ServerCog,
   },
   {
     id: "monitors",
     group: "资产中心",
-    label: "服务与 SNMP",
-    subtitle: "服务可用性、响应耗时和网络设备只读监控",
+    label: "服务监控",
+    subtitle: "HTTP、HTTPS、TCP 和 ICMP 可用性与响应耗时",
     icon: HeartPulse,
   },
   {
     id: "network",
+    parent: "devices",
     group: "资产中心",
     label: "网络流量",
     subtitle: "网络流量分析 · 对照整机收发带宽、API 请求与 HTTP 错误",
     icon: ChartSpline,
   },
-  {
-    id: "graph",
-    group: "资产中心",
-    label: "知识图谱",
-    subtitle: "五层 API 资产—敏感字段—风险事实—规则交互溯源图谱",
-    icon: Network,
-  },
-  {
-    id: "facts",
-    group: "安全分析",
-    label: "风险发现",
-    subtitle: "风险事实 · 已验证的风险事实工单、脱敏证据回溯与处置流转",
-    icon: ShieldAlert,
-  },
-  {
-    id: "attack-events",
-    group: "安全分析",
-    label: "攻击记录",
-    subtitle: "攻击事件 · 查看攻击尝试、拦截与已证实影响",
-    icon: ShieldCheck,
-  },
-  {
-    id: "observations",
-    group: "安全分析",
-    label: "流量与外联",
-    subtitle: "核对请求用途、敏感读取与主动外联，查看关联证据",
-    icon: Radio,
-  },
-  {
-    id: "baselines",
-    group: "安全分析",
-    label: "行为基线",
-    subtitle: "比较同期行为，核实偏离并管理学习样本",
-    icon: ChartSpline,
-  },
-  {
-    id: "behavior",
-    group: "安全分析",
-    label: "API 行为",
-    subtitle: "API 行为异常分析 · 接口访问基线、来源分布与高敏数据读取趋势",
-    icon: ChartNoAxesCombined,
-  },
-  {
-    id: "overview",
-    group: "安全分析",
-    label: "态势总览",
-    subtitle: "全局风险指标、P0 优先事实与敏感数据暴露趋势",
-    icon: Activity,
-  },
-  {
-    id: "scans",
-    group: "安全分析",
-    label: "主动自查",
-    subtitle: "白名单资产受控主动自查、每周定时体检与整改清单导出",
-    icon: ScanSearch,
-  },
-  {
-    id: "collectors",
-    group: "安全分析",
-    label: "采集与规则",
-    subtitle: "管理日志源、导入 HAR、配置规则与白名单，查看被动检测结果和第三方告警",
-    icon: SlidersHorizontal,
-  },
-  {
-    id: "agents",
-    group: "设置",
-    label: "Agent 管理",
-    subtitle: "节点状态、采集健康、安装包与版本升级",
-    icon: Radio,
-  },
+  { id:"scans", group:"资产中心", label:"主动自查", subtitle:"资产授权、自查计划与整改清单", icon:ScanSearch },
+  { id:"facts", group:"安全分析", label:"风险研判", subtitle:"风险发现、待研判风险、已处置风险与证据", icon:ShieldAlert },
+  { id:"attack-events", group:"安全分析", label:"攻击分析", subtitle:"攻击记录、来源、目标与攻击链路", icon:ShieldCheck },
+  { id:"behavior", group:"安全分析", label:"行为分析", subtitle:"API 行为、用户画像、敏感数据行为、流量分类与权限", icon:ChartNoAxesCombined },
+  { id:"observations", group:"安全分析", label:"外联分析", subtitle:"流量与外联、异常外联、外联记录、通信拓扑与外联白名单", icon:Radio },
+  { id:"agents", group:"系统设置", label:"Agent 管理", subtitle:"节点状态、日志源、部署、采集质量与关联质量", icon:Radio },
+  { id:"collectors", group:"系统设置", label:"检测规则", subtitle:"采集与规则、规则库与白名单、HAR 离线导入、被动检测", icon:SlidersHorizontal },
+  { id:"engines", group:"系统设置", label:"检测引擎", subtitle:"检测引擎管理与第三方告警", icon:Activity },
+  { id:"graph", parent:"assets", group:"资产中心", label:"关联溯源", subtitle:"知识图谱、API 资产与风险关系", icon:Network },
+  { id:"baselines", parent:"behavior", group:"安全分析", label:"行为基线", subtitle:"偏离核实、学习样本与基线管理", icon:ChartSpline },
   {
     id: "members",
-    group: "设置",
+    group: "系统设置",
     label: "协作成员",
     subtitle: "管理事件处置角色和可访问的业务",
     icon: Users,
@@ -216,8 +167,8 @@ type NavigationProps = Pick<AppShellProps, "onTabChange" | "badges" | "role" | "
   current: NavItemConfig;
 };
 
-function availableItems({role,demoTabs}:Pick<AppShellProps,"role"|"demoTabs">) {
-  return NAV_ITEMS.filter(item=>role ? item.id==="incidents" || item.id==="inbox" : !demoTabs || demoTabs.includes(item.id));
+export function availableItems({role,demoTabs}:Pick<AppShellProps,"role"|"demoTabs">,search=false) {
+  return NAV_ITEMS.filter(item=>role ? item.id==="incidents" || item.id==="inbox" : demoTabs ? demoTabs.includes(item.id) : !item.parent || search);
 }
 
 function PageLink({item,current,badges,onTabChange,role}:NavigationProps & {item:NavItemConfig}) {
@@ -233,9 +184,9 @@ function PageLink({item,current,badges,onTabChange,role}:NavigationProps & {item
 function Navigation(props:NavigationProps) {
   const [query,setQuery]=useState("");
   const keyword=query.replace(/\s+/g,"").toLowerCase();
-  const items=availableItems(props);
+  const items=availableItems(props,!!keyword);
   const contains=(text:string)=>text.replace(/\s+/g,"").toLowerCase().includes(keyword);
-  const named=items.filter(item=>contains(item.label)||contains(item.group));
+  const named=items.filter(item=>contains(item.label)||(!item.parent&&contains(item.group)));
   const matches=named.length?named:items.filter(item=>contains(item.subtitle));
   return <nav aria-label="页面目录" className="flex min-h-0 flex-1 flex-col gap-3 px-3 py-4">
     {!props.role && <Input autoFocus type="search" aria-label="搜索菜单" placeholder="搜索页面或功能" leftIcon={<Search size={16}/>}
@@ -285,7 +236,7 @@ function TopNav(props:NavigationProps) {
           {label}{multiple && <ChevronDown size={13} className={expanded?"rotate-180":"opacity-70"}/>}
           {selected && <span className="absolute inset-x-2 bottom-0 h-0.5 bg-cyan-500"/>}
         </button>
-        {expanded && <div aria-label={label+"页面"} role="group" className={popup+(pages.length>4?" -left-24 grid w-96 grid-cols-2":" left-0 grid w-48")}>
+        {expanded && <div aria-label={label+"页面"} role="group" className={popup+(label==="系统设置"?" right-0 grid w-48":" left-0 grid w-48")}>
           {pages.map(item=><PageLink key={item.id} {...props} item={item} onTabChange={id=>{setOpen("");props.onTabChange(id);}}/>)}
         </div>}
       </div>;
@@ -340,6 +291,7 @@ export function AppShell({
 
   const currentNav =
     NAV_ITEMS.find((item) => item.id === activeTab) ?? NAV_ITEMS[0];
+  const selectedNav = (!demoTabs && currentNav.parent && NAV_ITEMS.find(item=>item.id===currentNav.parent)) || currentNav;
   const main = useRef<HTMLElement>(null);
   const homeScroll = useRef(0);
   React.useLayoutEffect(()=>{
@@ -350,7 +302,7 @@ export function AppShell({
   },[activeTab,backHome!==undefined]);
 
   const isWorkbenchTab =
-    activeTab === "graph" || activeTab === "assets" || activeTab === "facts" || activeTab === "behavior";
+    activeTab === "graph" || activeTab === "assets" || activeTab === "field-review" || activeTab === "facts" || activeTab === "behavior";
 
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-slate-50 text-slate-900 transition-colors duration-150 dark:bg-slate-950 dark:text-slate-100">
@@ -368,7 +320,7 @@ export function AppShell({
               <X size={20} />
             </button>
           </div>
-          {menuOpen && <Navigation demoTabs={demoTabs} current={currentNav} role={role} badges={badges} onTabChange={selectTab} />}
+          {menuOpen && <Navigation demoTabs={demoTabs} current={selectedNav} role={role} badges={badges} onTabChange={selectTab} />}
         </div>
       </dialog>
 
@@ -397,7 +349,7 @@ export function AppShell({
           <button type="button" aria-label="打开菜单" aria-haspopup="dialog" aria-expanded={menuOpen}
             onClick={openMenu} className={utility+" -ml-2 lg:hidden"}><Menu size={20}/></button>
           <div className="hidden sm:block"><OculaLogo size={33} showWordmark/></div>
-          <TopNav demoTabs={demoTabs} current={currentNav} role={role} badges={badges} onTabChange={selectTab}/>
+          <TopNav demoTabs={demoTabs} current={selectedNav} role={role} badges={badges} onTabChange={selectTab}/>
           {demoTabs && <span className="whitespace-nowrap rounded-md bg-cyan-500/10 px-2 py-1 text-xs text-cyan-800 dark:text-cyan-300" title="模拟数据 · 只读体验"><span className="hidden xl:inline">模拟数据 · </span>只读访客</span>}
           <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1.5">
             {!role && <button type="button" aria-label="搜索菜单" aria-haspopup="dialog" title="搜索菜单 (Ctrl / ⌘ K)"
@@ -429,7 +381,7 @@ export function AppShell({
           {backHome && <button onClick={backHome} className="flex items-center gap-1 text-xs text-cyan-700 hover:underline dark:text-cyan-300">
             <ChevronRight className="rotate-180" size={14}/>返回工作台
           </button>}
-          <h1 className="text-base font-semibold">{role && activeTab==="incidents"?"事件中心":currentNav.label}</h1>
+          <h1 className="text-base font-semibold">{role && activeTab==="incidents"?"事件中心":activeTab==="graph"?currentNav.label:selectedNav.label}</h1>
         </div>}
 
         <main ref={main} onClickCapture={event=>{

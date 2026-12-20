@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LayoutDashboard, List, Minimize, Maximize, ArrowUpRight, HeartPulse, Radio, Workflow, ArrowRight, ChartNoAxesColumn, ChevronDown, RefreshCw } from "lucide-react";
 import { healthPage, type BusinessHealth, thresholds, windowCount, windowMs, type HealthPage, type HealthState } from "@/lib/business-health";
 import { WorkbenchBoard } from "./WorkbenchBoard";
@@ -10,7 +10,7 @@ import { BusinessCheckSetup } from "./BusinessCheckSetup";
 import { WorkbenchSignal } from "./WorkbenchSignal";
 import { apiFetch, type NavTabId } from "@/lib/ui-types";
 import { Input } from "./ui/Input";
-import { Pagination } from "./ui/Pagination";
+import { Pagination, PageViewport } from "./ui/Pagination";
 
 const panel = "rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900";
 const muted = "text-xs text-slate-500 dark:text-slate-400";
@@ -109,11 +109,11 @@ function HealthSummary({data, onOpen, brief}: {data: HealthPage; onOpen: Actions
 
 const shortcuts = [
   {id:"agents", label:"Agent 管理", description:"安装探针，发现日志源", icon:Radio},
-  {id:"monitors", label:"服务与 SNMP", description:"添加服务可用性检查", icon:HeartPulse},
+  {id:"monitors", label:"服务监控", description:"添加服务可用性检查", icon:HeartPulse},
   {id:"topology", label:"业务拓扑", description:"查看业务与资源的依赖关系", icon:Workflow},
 ] as const;
 
-export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,onFact,sample,sampleBrief,visible=true}:Actions & {visible?:boolean; onTask:(id:string)=>void; onFact?:(id:string)=>void; sampleBrief?:Brief; sample?: BusinessHealth; onNavigateTab:(tab:NavTabId,priority?:boolean)=>void}) {
+export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,onFact,sample,sampleBrief,visible=true,scopeControls}:Actions & {scopeControls?:ReactNode; visible?:boolean; onTask:(id:string)=>void; onFact?:(id:string)=>void; sampleBrief?:Brief; sample?: BusinessHealth; onNavigateTab:(tab:NavTabId,priority?:boolean)=>void}) {
   const [data,setData] = useState<HealthPage>();
   const [brief,setBrief] = useState<Brief|undefined>(sampleBrief);
   const [failed,warn] = useState(false);
@@ -202,11 +202,12 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,onFac
   return <section ref={root} className={[styles.surface,board?styles.fit:"",present?styles.present:""].join(" ")}>
     <div className={styles.toolbar}>
       <div>
-        <h1>{showingDetails?"运行明细":"运行看板"}</h1>
+        <h1>{showingDetails?"运行明细":"综合看板"}</h1>
         {data && <time data-stale={error} dateTime={new Date(data.at).toISOString()}>
           {error?"上次更新":"每分钟更新"} · {new Date(data.at).toLocaleTimeString("zh-CN",{hour12:false})}
         </time>}
       </div>
+      {!large && scopeControls && <aside className="order-last w-full lg:order-none lg:ml-auto lg:w-auto">{scopeControls}</aside>}
       <div>
         {hasSystems && <button onClick={()=>setDetail(!detail)}>
           {detail?<><LayoutDashboard/>返回看板</>:<><List/>运行明细</>}
@@ -258,7 +259,8 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,onFac
           <Input aria-label="搜索业务或负责人" className="w-full sm:w-56" placeholder="搜索业务或负责人" value={query} maxLength={200}
             onChange={e=>{search(e.target.value);turn(1);expand("");}}/>
         </div>
-        {!ready && !error && <p className="p-6 text-center" role="status">正在加载业务…</p>}
+        <PageViewport {...data.pagination}>
+          {!ready && !error && <p className="p-6 text-center" role="status">正在加载业务…</p>}
         {ready && !data.systems.length && <p className="p-6 text-center">没有符合条件的业务</p>}
         {ready && data.systems.map(row=>{
           const {id,state,importance,environment,owner,current:c} = row;
@@ -292,6 +294,7 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,onFac
               onEnabled={sample?undefined:()=>{notify(row.name);snapshot.current=0;refresh(n=>n+1);}}/>}
           </article>;
         })}
+        </PageViewport>
         <Pagination className="px-4" page={data.pagination.page} total={data.pagination.total} pageSize={size} onPageChange={n=>{turn(n);expand("");}}
           onPageSizeChange={n=>{resize(n);turn(1);}}/>
       </div>
