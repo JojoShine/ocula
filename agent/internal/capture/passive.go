@@ -34,7 +34,10 @@ func reportingScope(cfg StreamConfig, req *parsedHTTPReq, port uint16) (bool, bo
 }
 
 func passiveScope(cfg StreamConfig, req *parsedHTTPReq) bool {
-	host := cfg.RawEvidenceHost
+	host := cfg.PassiveHTTPHost
+	if host == "" {
+		host = cfg.RawEvidenceHost
+	}
 	p := req.rawPath
 	if host == "" || !matchesRawEvidenceHost(req.authority, host) || !matchesRawEvidenceHost(req.host, host) ||
 		path.Clean(p) != strings.TrimSuffix(p, "/") || strings.ContainsAny(p, "\\%;?#\x00") {

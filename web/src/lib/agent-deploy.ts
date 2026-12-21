@@ -393,7 +393,7 @@ export function buildAgentConfigObject(params: ParsedInstallScriptParams): Recor
     mode: params.mode,
     server: params.serverUrl,
     token: params.token,
-    includeEphemeralRaw: params.mode !== "logs" && params.mode !== "unified",
+    includeEphemeralRaw: params.mode !== "logs",
   };
 
   if (params.mode === "sniff" || params.mode === "unified") {

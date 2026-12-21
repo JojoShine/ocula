@@ -25,7 +25,7 @@ import (
 	"ocula/agent/internal/reporter"
 )
 
-const agentVersion = "0.5.9"
+const agentVersion = "0.5.10"
 
 type AgentConfig struct {
 	RiskHTTPPackets    bool                `json:"riskHttpPackets,omitempty"`
@@ -209,8 +209,8 @@ func main() {
 	}
 
 	cfg.Mode = strings.ToLower(strings.TrimSpace(cfg.Mode))
-	if cfg.RawEvidenceHost != "" && cfg.Mode != protocol.ModeSniff {
-		logger.Fatal("rawEvidenceHost is supported only in sniff mode")
+	if cfg.RawEvidenceHost != "" && cfg.Mode != protocol.ModeSniff && cfg.Mode != protocol.ModeUnified {
+		logger.Fatal("rawEvidenceHost is supported only in sniff or unified mode")
 	}
 	switch cfg.Mode {
 	case protocol.ModeProxy, protocol.ModeMirror, protocol.ModeReplay, protocol.ModeSniff, protocol.ModeLogs, protocol.ModeUnified:
@@ -225,7 +225,6 @@ func main() {
 		if cfg.LogStateDir == "/var/lib/ocula-agent-logs" {
 			cfg.LogStateDir = "/var/lib/ocula-agent-unified"
 		}
-		cfg.IncludeEphemeralRaw = false
 		detector.ConfigureBehaviorKey(cfg.Token)
 	}
 	if cfg.Mode == protocol.ModeLogs || cfg.Mode == protocol.ModeUnified {

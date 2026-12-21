@@ -110,6 +110,13 @@ export function EvidenceDetailDrawer({
     return () => controller.abort();
   }, [factId, evidenceId]);
 
+  const isLocallyShredded = Boolean(evidence && shreddedIds[evidence.id]);
+  const hasPacket = Boolean(evidence?.packetAvailable && !isLocallyShredded);
+  const hasBusiness = Boolean(evidence?.businessAvailable && !isLocallyShredded);
+  const isFullRawSnapshot = Boolean(!isLocallyShredded && !hasPacket && !hasBusiness && evidence?.ephemeralAvailable);
+  const hasSnapshot = Boolean(!isLocallyShredded && (hasPacket || hasBusiness || evidence?.ephemeralAvailable));
+  const autoRevealedRef = useRef<string | null>(null);
+
   useEffect(() => {
     setShreddedIds({});
   }, [factId]);
@@ -124,18 +131,29 @@ export function EvidenceDetailDrawer({
     return () => { reqSeqRef.current += 1; };
   }, [factId, selectedEvidenceId]);
 
+  useEffect(() => {
+    if (!isFullRawSnapshot || !selectedEvidenceId) {
+      if (!selectedEvidenceId) autoRevealedRef.current = null;
+      return;
+    }
+    const key = `${factId}:${selectedEvidenceId}`;
+    if (autoRevealedRef.current === key) return;
+    autoRevealedRef.current = key;
+    setRequested({ id: selectedEvidenceId, mode: "snapshot" });
+  }, [factId, selectedEvidenceId, isFullRawSnapshot]);
+
   useEffect(()=>{
-    if (!revealed) return;
+    if (!revealed || isFullRawSnapshot) return;
     const expiresAt = revealed.expiresAt ?? evidence?.ephemeralExpiresAt;
     const remaining = expiresAt ? Date.parse(expiresAt)-Date.now() : 60000;
     const timer = window.setTimeout(()=>setRevealed(null),Math.min(60000,Math.max(0,remaining)));
     return ()=>window.clearTimeout(timer);
-  },[revealed,evidence?.ephemeralExpiresAt]);
+  },[revealed,evidence?.ephemeralExpiresAt,isFullRawSnapshot]);
 
   useEffect(() => {
     if (!evidence) return;
     const hide = () => {
-      if (!document.hidden) return;
+      if (!document.hidden || isFullRawSnapshot) return;
       // Cancel an in-flight read without discarding the result of a pending deletion.
       if (requested) reqSeqRef.current += 1;
       setRequested(null);
@@ -151,13 +169,7 @@ export function EvidenceDetailDrawer({
       window.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("visibilitychange", hide);
     };
-  }, [evidence, onClose, requested]);
-
-  const isLocallyShredded = Boolean(evidence && shreddedIds[evidence.id]);
-  const hasPacket = Boolean(evidence?.packetAvailable && !isLocallyShredded);
-  const hasBusiness = Boolean(evidence?.businessAvailable && !isLocallyShredded);
-
-  const hasSnapshot = Boolean(!isLocallyShredded && (hasPacket || hasBusiness || evidence?.ephemeralAvailable));
+  }, [evidence, onClose, requested, isFullRawSnapshot]);
 
   useEffect(() => {
     if (!hasSnapshot || !selectedEvidenceId || requested?.id !== selectedEvidenceId) {
@@ -186,7 +198,7 @@ export function EvidenceDetailDrawer({
           `/api/v1/facts/${factId}/evidences/${selectedEvidenceId}/reveal`,
           { method: "POST", signal: controller.signal, cache: "no-store" }
         );
-        if (!isCurrent() || document.hidden) return;
+        if (!isCurrent() || (!isFullRawSnapshot && document.hidden)) return;
         if (!result.available || result.evidenceId !== selectedEvidenceId || !result.raw) {
           throw new Error("快照已失效或不可用");
         }
@@ -202,17 +214,20 @@ export function EvidenceDetailDrawer({
     }
     void loadSnapshot(requested);
     return () => controller.abort();
-  }, [factId, endpointId, selectedEvidenceId, hasSnapshot, requested]);
+  }, [factId, endpointId, selectedEvidenceId, hasSnapshot, requested, isFullRawSnapshot]);
 
   if (!evidence || typeof document === "undefined") return null;
 
   const review = evidenceReview(evidence.summary);
   const shown = hasSnapshot && revealed?.id === evidence.id ? revealed.packet : null;
   const filtered = !!shown && hasPacket && revealed?.mode !== "snapshot";
+  const pendingAutoReveal = isFullRawSnapshot && !shown && (revealing || requested?.id === evidence.id);
   const snapshotLabel = hasPacket ? "查看脱敏报文" : hasBusiness ? "查看业务明文" : "查看报文明文";
   const viewLabel = hasPacket
     ? !shown ? "按权限查看" : filtered ? (revealed?.mode==="personal" ? "敏感业务字段" : "普通业务字段") : "脱敏报文"
-    : shown ? "明文展示中" : "明文可查";
+    : isFullRawSnapshot
+      ? shown ? "完整明文" : revealing ? "读取报文中…" : "完整报文"
+      : shown ? "明文展示中" : "明文可查";
   const toggle = (mode:SnapshotRequest["mode"]) => {
     setRevealed(null);
     if (!shown || revealed?.mode !== mode) setRequested({id:evidence.id,mode});
@@ -444,7 +459,7 @@ export function EvidenceDetailDrawer({
             仅展示已记录的普通请求头和业务字段，凭证始终隐藏。每次读取均记录审计，原值将在 60 秒后隐藏。
           </p>}
           {bodyError ? <p role="alert" className="text-rose-500">{bodyError}</p> :
-          body?.id !== evidence.id ? <p role="status">正在读取本条证据…</p> :
+          body?.id !== evidence.id || pendingAutoReveal ? <p role="status">正在读取本条证据…</p> :
           body.maskedRequestJson && typeof body.maskedRequestJson==="object" && "externalAlert" in body.maskedRequestJson ?
             <p className="break-all text-sm leading-6">第三方告警 · {String(body.maskedRequestJson.externalAlert).slice(0,12)}<br/>{review?.reason} 本系统未保存第三方报文。</p> :
           <RequestPacketView

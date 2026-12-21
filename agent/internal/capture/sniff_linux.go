@@ -93,6 +93,7 @@ func RunSniff(ctx context.Context, cfg SniffConfig, sink EventSink) error {
 		RiskBusinessFields:  cfg.RiskBusinessFields,
 		RiskHTTPPackets:     cfg.RiskHTTPPackets,
 		RawEvidenceHost:     cfg.RawEvidenceHost,
+		PassiveHTTPHost:     cfg.PassiveHTTPHost,
 		PassiveHTTPPaths:    cfg.PassiveHTTPPaths,
 	}, sink)
 

@@ -46,7 +46,9 @@ func newModuleManager(ctx context.Context, cfg AgentConfig, logger *log.Logger) 
 }
 
 func (m *moduleManager) Enqueue(event protocol.IngestEvent) bool {
-	event.EphemeralRaw = nil
+	if !m.cfg.IncludeEphemeralRaw {
+		event.EphemeralRaw = nil
+	}
 	if !m.sink.Enqueue(event) {
 		return false
 	}
@@ -136,10 +138,10 @@ func (m *moduleManager) apply(p protocol.CollectionPolicy) {
 		if u, err := url.Parse(m.cfg.Server); err == nil {
 			base = strings.TrimRight(u.Path, "/")
 		}
-		opts := capture.SniffConfig{BindPorts: m.bindPorts, Flows: &m.flows, Reporting: m.reporting.Load, RiskBusinessFields: m.cfg.RiskBusinessFields && strings.HasPrefix(m.cfg.Server, "https://"), Iface: m.cfg.Iface, Ports: m.cfg.Ports, OculaBasePath: base, MaxInspectBytes: m.cfg.MaxInspectBytes, Salt: m.cfg.Salt, Logger: m.logger, OnReady: func() { m.state.Store("running") }}
+		opts := capture.SniffConfig{BindPorts: m.bindPorts, Flows: &m.flows, Reporting: m.reporting.Load, RiskBusinessFields: m.cfg.RiskBusinessFields && strings.HasPrefix(m.cfg.Server, "https://"), Iface: m.cfg.Iface, Ports: m.cfg.Ports, OculaBasePath: base, MaxInspectBytes: m.cfg.MaxInspectBytes, Salt: m.cfg.Salt, IncludeEphemeralRaw: m.cfg.IncludeEphemeralRaw, RawEvidenceHost: m.cfg.RawEvidenceHost, Logger: m.logger, OnReady: func() { m.state.Store("running") }}
 		if opts.RiskBusinessFields && m.cfg.Token != "" && !m.cfg.DryRun && m.cfg.PassiveHTTPHost != "" {
 			opts.RiskHTTPPackets = m.cfg.RiskHTTPPackets
-			opts.RawEvidenceHost = m.cfg.PassiveHTTPHost
+			opts.PassiveHTTPHost = m.cfg.PassiveHTTPHost
 			opts.PassiveHTTPPaths = m.cfg.PassiveHTTPPaths
 		}
 		for ctx.Err() == nil {

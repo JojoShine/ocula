@@ -575,4 +575,103 @@ describe("Ocula /api/v1 Route Handlers", () => {
     );
     expect(badGzipRes.status).toBe(400);
   });
+
+  it("accepts ephemeralRaw in unified network batches while rejecting it in access-log batches", async () => {
+    const active = generateAgentToken();
+    mockPrisma.agentNode.findUnique.mockResolvedValue({
+      id: "agt_unified_1",
+      name: "unified-node-1",
+      tokenHash: active.tokenHash,
+      tokenPrefix: active.tokenPrefix,
+      status: "active",
+      mode: "unified",
+      collectionPolicy: { host: true, network: true, logs: true, discovery: true },
+      logCollection: [{ path: "/var/log/nginx/access.log", host: "api.example.com" }],
+      samplePackets: false,
+      statsJson: null,
+    });
+    mockPrisma.agentNode.update.mockResolvedValue({ id: "agt_unified_1" });
+    mockIngestEvents.mockResolvedValue({
+      processedEvents: 1,
+      assetsUpserted: 1,
+      endpointsUpserted: 1,
+      sensitiveFieldsUpserted: 1,
+      factsTriggered: 1,
+      factsCreated: 1,
+      factsReopened: 0,
+      evidencesCreated: 1,
+      edgesUpserted: 4,
+      skippedByWhitelist: 0,
+    });
+
+    const rawEvent = {
+      occurredAt: "2026-12-21T12:00:00.000Z",
+      host: "api.example.com",
+      method: "POST",
+      rawPath: "/api/login",
+      normalizedPath: "/api/login",
+      statusCode: 200,
+      authType: "none",
+      sourceIp: "10.0.0.5",
+      actorHash: "actor_unified",
+      responseBytes: 64,
+      findings: [
+        {
+          direction: "request_body",
+          jsonPath: "$.password",
+          dataType: "password",
+          level: "L4",
+          matchedCount: 1,
+          maskedSample: "[REDACTED_PASSWORD]",
+        },
+      ],
+      maskedRequest: {
+        queryKeys: [],
+        headerKeys: ["host", "content-type"],
+        maskedQuery: "",
+        contentType: "application/json",
+      },
+      maskedResponseSnippet: '{"ok":true}',
+      requestKeys: ["$.password"],
+      responseKeys: ["$.ok"],
+      ephemeralRaw: {
+        requestLine: "POST /api/login HTTP/1.1",
+        requestHeaders: { Host: "api.example.com", Authorization: "Basic dXNlcjpwYXNz" },
+        requestBody: '{"password":"PlainUnifiedPass!1"}',
+        responseStatus: 200,
+        responseBody: '{"ok":true}',
+      },
+    };
+
+    const netRes = await ingestBatchPost(
+      new Request("http://localhost:3000/api/v1/ingest/batch", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${active.token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ agentVersion: "0.5.9", mode: "unified", events: [rawEvent] }),
+      })
+    );
+    expect(netRes.status).toBe(200);
+    expect(mockIngestEvents).toHaveBeenCalledTimes(1);
+    expect(mockIngestEvents.mock.calls[0][0][0].ephemeralRaw).toEqual(rawEvent.ephemeralRaw);
+
+    const logRes = await ingestBatchPost(
+      new Request("http://localhost:3000/api/v1/ingest/batch", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${active.token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          agentVersion: "0.5.9",
+          mode: "unified",
+          logBatch: { streamId: "a".repeat(32), sequence: 1 },
+          events: [rawEvent],
+        }),
+      })
+    );
+    expect(logRes.status).toBe(400);
+  });
 });

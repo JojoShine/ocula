@@ -1073,7 +1073,7 @@ export function FactsTab({
                             ) : ev.ephemeralAvailable ? (
                               <span className="inline-flex shrink-0 items-center gap-1 rounded border border-cyan-300 bg-cyan-50 px-1.5 py-0.5 text-[11px] font-medium text-cyan-800 dark:border-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300">
                                 <Eye className="h-3 w-3" />
-                                明文可查
+                                完整报文
                               </span>
                             ) : (
                               <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">

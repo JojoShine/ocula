@@ -440,3 +440,34 @@ func TestEmptyPortSetStopsHTTP(t *testing.T) {
 		t.Fatal("failed to resume")
 	}
 }
+
+func TestHTTPStreamEphemeralRawIndependentOfPassiveHTTPHost(t *testing.T) {
+	sink := newMemorySink()
+	reassembler := NewHTTPStreamReassembler(StreamConfig{
+		Ports:               []uint16{31000},
+		IncludeEphemeralRaw: true,
+		RiskBusinessFields:  true,
+		RiskHTTPPackets:     true,
+		PassiveHTTPHost:     "scoped.example",
+		PassiveHTTPPaths:    []string{"/shop"},
+	}, sink)
+	reqBody := `{"username":"alice","password":"PlaintextPass!123"}`
+	req := fmt.Sprintf("POST /api/login HTTP/1.1\r\nHost: other.example\r\nAuthorization: Bearer secret-tok\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(reqBody), reqBody)
+	resBody := `{"mobile":"13800138000"}`
+	res := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(resBody), resBody)
+	reassembler.ProcessPacket(buildEthIPv4TCPFrame("127.0.0.1", "127.0.0.1", 55000, 31000, 1000, 0x18, []byte(req), 0))
+	reassembler.ProcessPacket(buildEthIPv4TCPFrame("127.0.0.1", "127.0.0.1", 31000, 55000, 5000, 0x18, []byte(res), 0))
+	if len(sink.events) != 1 {
+		t.Fatalf("expected 1 event, got %d", len(sink.events))
+	}
+	ev := sink.events[0]
+	if ev.HasPacket {
+		t.Fatalf("expected HasPacket=false outside PassiveHTTPHost scope")
+	}
+	if ev.EphemeralRaw == nil || !strings.Contains(ev.EphemeralRaw.RequestBody, "PlaintextPass!123") || !strings.Contains(ev.EphemeralRaw.ResponseBody, "13800138000") {
+		t.Fatalf("expected full unredacted EphemeralRaw on all hosts, got %+v", ev.EphemeralRaw)
+	}
+	if ev.EphemeralRaw.RequestHeaders["Authorization"] != "Bearer secret-tok" {
+		t.Fatalf("expected unredacted Authorization header, got %+v", ev.EphemeralRaw.RequestHeaders)
+	}
+}

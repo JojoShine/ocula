@@ -1576,3 +1576,115 @@ it("filters an older Agent's mirrored cache-buster matches before creating risk 
   expect(store.riskFacts.length).toBeGreaterThan(0);
   expect(store.sensitiveFields.map(field => field.jsonPath)).toEqual(["$.query.cardNumber"]);
 });
+
+it("persists direct ephemeralRaw in unified network mode and skips duplicate 2-step riskPacket receipt", async () => {
+  const { db, store } = createMockDb();
+  const savedRaw: Array<{ id: string; payload: unknown }> = [];
+  const customStore = {
+    ...store,
+    saveEncryptedRawEvidence: async (evidenceId: string, payload: unknown) => {
+      savedRaw.push({ id: evidenceId, payload });
+    },
+  };
+  const now = new Date();
+  store.assets.push({
+    id: "asset_unified_1",
+    host: "shop.example.test",
+    status: "shadow",
+    environment: "unknown",
+    exposure: "unknown",
+    inventoryExcluded: false,
+    firstSeenAt: now,
+    lastSeenAt: now,
+  });
+  const unifiedDb = {
+    ...db,
+    $queryRaw: async () => [{ category: null, firstVisitAt: null, lastVisitAt: null }],
+    $executeRaw: async () => 0,
+    apiVisit: {
+      findFirst: async () => null,
+      findMany: async () => [],
+      create: async ({ data }: { data: Record<string, unknown> }) => ({ id: "visit_1", ...data }),
+      update: async () => ({}),
+      deleteMany: async () => ({ count: 0 }),
+      count: async () => 0,
+    },
+  } as unknown as typeof db;
+  const baseEvent: IngestEvent = {
+    occurredAt: now.toISOString(),
+    host: "shop.example.test",
+    method: "POST",
+    rawPath: "/shop/checkout",
+    normalizedPath: "/shop/checkout",
+    statusCode: 200,
+    authType: "none",
+    responseBytes: 128,
+    sourceIp: "10.0.0.8",
+    actorHash: "act_unified_test",
+    maskedResponseSnippet: '{"mobile":"138****8000"}',
+    requestKeys: ["$.orderId"],
+    responseKeys: ["$.mobile"],
+    maskedRequest: { queryKeys: [], headerKeys: ["host"], maskedQuery: "", contentType: "application/json" },
+    securitySignals: [],
+    hasPacket: true,
+    findings: [
+      { direction: "response_body", jsonPath: "$.mobile", dataType: "cn_phone", level: "L3", matchedCount: 1, maskedSample: "138****8000" },
+    ],
+  };
+
+  // 1. With ephemeralRaw: saves full unredacted payload directly and does NOT queue a 2-step riskPacket receipt
+  const businessWithRaw: Array<{ index: number; id: string; packet?: boolean }> = [];
+  await ingestEvents(
+    [
+      {
+        ...baseEvent,
+        ephemeralRaw: {
+          requestLine: "POST /shop/checkout HTTP/1.1",
+          requestHeaders: { Host: "shop.example.test", Cookie: "sid=raw_cookie" },
+          requestBody: '{"orderId":"ORD-1"}',
+          responseStatus: 200,
+          responseBody: '{"mobile":"13800138000"}',
+        },
+      },
+    ],
+    {
+      db: unifiedDb,
+      store: customStore,
+      agentId: "agt_unified_1",
+      unifiedSource: "network",
+      businessRequests: businessWithRaw,
+      packetScope: () => true,
+    }
+  );
+  expect(savedRaw.length).toBeGreaterThan(0);
+  expect(savedRaw).toHaveLength(store.factEvidences.length);
+  for (const saved of savedRaw) {
+    expect(saved.payload).toMatchObject({
+      requestLine: "POST /shop/checkout HTTP/1.1",
+      responseBody: '{"mobile":"13800138000"}',
+    });
+  }
+  expect(businessWithRaw).toEqual([]);
+  for (const ev of store.factEvidences) {
+    const meta = ev.maskedRequestJson as Record<string, unknown>;
+    expect(meta.businessPendingUntil).toBeUndefined();
+    expect(meta.packetPending).toBeUndefined();
+  }
+
+  // 2. Without ephemeralRaw: still requests the existing 2-step riskPacket receipt
+  const beforeCount = store.factEvidences.length;
+  const businessWithoutRaw: Array<{ index: number; id: string; packet?: boolean }> = [];
+  await ingestEvents([baseEvent], {
+    db: unifiedDb,
+    store: customStore,
+    agentId: "agt_unified_1",
+    unifiedSource: "network",
+    businessRequests: businessWithoutRaw,
+    packetScope: () => true,
+  });
+  expect(businessWithoutRaw.length).toBeGreaterThan(0);
+  expect(businessWithoutRaw).toHaveLength(store.factEvidences.length - beforeCount);
+  for (const req of businessWithoutRaw) {
+    expect(req).toMatchObject({ index: 0, packet: true });
+  }
+});

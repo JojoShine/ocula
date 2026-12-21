@@ -100,7 +100,7 @@ export async function POST(req: Request) {
     const policy = desiredPolicy(auth.agent.collectionPolicy);
     if (logBatch ? !policy.logs : !policy.network) return jsonError("Collection paused", 409);
     if (logBatch && !collections(auth.agent.logCollection).length) return jsonError("No verified log source",409);
-    if (events.some(e => e.ephemeralRaw)) return jsonError("Unified Agent accepts no raw evidence", 400);
+    if (logBatch && events.some(e => e.ephemeralRaw)) return jsonError("Access-log batches accept no raw evidence", 400);
   }
   if (logBatch || mode === "logs" || auth.agent.mode === "logs") {
     if (!logBatch || mode !== auth.agent.mode || !acceptsLogs(auth.agent.mode)) {

@@ -1784,8 +1784,9 @@ export async function ingestEvents(
         const artifactSha256 = hit.code==="SECRET_KEY_RESPONSE_LEAK"
           ? hit.matchedFindings.find(f=>f.dataType==="private_key" && f.jsonPath==="$raw" && f.artifactSha256)?.artifactSha256
           : undefined;
+        const hasDirectRaw = !hit.behavior && !scoped && Boolean(event.ephemeralRaw && hasRawPayloadContent(event.ephemeralRaw));
         const requestPacket=event.hasPacket && options.packetScope?.(host,normalizedPath,observedPort);
-        const requestBusiness = options.businessRequests && options.businessRequests.length < 100 &&
+        const requestBusiness = !hasDirectRaw && options.businessRequests && options.businessRequests.length < 100 &&
           options.unifiedSource==="network" &&
           (requestPacket ? PACKET_FACT_STATUSES.includes(fact.status) && (!hit.behavior || !!visitId) :
             event.hasBusiness && !hit.behavior && !scoped && !observeOnly && rule.mode!=="observe" && ACTIVE_FACT_STATUSES.includes(fact.status));
@@ -1827,7 +1828,7 @@ export async function ingestEvents(
             port:observedPort,occurredAt:safeOccurredAt,
           },hit.code,createdEvidence.id);
         }
-        if (!hit.behavior && !scoped && event.ephemeralRaw && hasRawPayloadContent(event.ephemeralRaw)) {
+        if (hasDirectRaw && event.ephemeralRaw) {
           ephemeralVault.put(createdEvidence.id, event.ephemeralRaw);
           await store.saveEncryptedRawEvidence?.(createdEvidence.id, event.ephemeralRaw);
         }

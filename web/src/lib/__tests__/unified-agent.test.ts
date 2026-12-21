@@ -16,9 +16,9 @@ describe("unified agent",()=>{
     expect(matchesMode("unified","unified")).toBe(true);
   });
 
-  it("installs a separate service with one credential and raw evidence disabled",()=>{
+  it("installs a separate service with one credential and full raw HTTP capture enabled by default",()=>{
     const cfg={mode:"unified",serverUrl:"https://console.test",token:"fixture_token",iface:"eth0",ports:"8080"} as const;
-    expect(buildAgentConfigObject(cfg)).toMatchObject({mode:"unified",includeEphemeralRaw:false,iface:"eth0",ports:"8080"});
+    expect(buildAgentConfigObject(cfg)).toMatchObject({mode:"unified",includeEphemeralRaw:true,iface:"eth0",ports:"8080"});
     const script=renderInstallScript(cfg);
     expect(spawnSync("bash",["-n"],{input:script}).status).toBe(0);
     expect(script).toContain("StateDirectory=ocula-agent-unified");

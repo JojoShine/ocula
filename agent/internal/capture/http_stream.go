@@ -41,6 +41,7 @@ type SniffConfig struct {
 	RiskBusinessFields  bool
 	RiskHTTPPackets     bool
 	RawEvidenceHost     string
+	PassiveHTTPHost     string
 	PassiveHTTPPaths    []string
 	Logger              *log.Logger
 	OnReady             func()
@@ -60,6 +61,7 @@ type StreamConfig struct {
 	RiskBusinessFields  bool
 	RiskHTTPPackets     bool
 	RawEvidenceHost     string
+	PassiveHTTPHost     string
 	PassiveHTTPPaths    []string
 	OnEvent             func(protocol.IngestEvent)
 }

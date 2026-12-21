@@ -30,11 +30,11 @@ func TestUnifiedModules(t *testing.T) {
 	m.sink = sink
 	started := make(chan struct{}, 2)
 	m.run = func(ctx context.Context, cfg capture.SniffConfig, s capture.EventSink) error {
-		if cfg.IncludeEphemeralRaw || cfg.Iface != "lo" || cfg.Ports != "auto" {
+		if !cfg.IncludeEphemeralRaw || cfg.Iface != "lo" || cfg.Ports != "auto" {
 			t.Error("unexpected capture scope")
 		}
 		cfg.OnReady()
-		s.Enqueue(protocol.IngestEvent{EphemeralRaw: &protocol.EphemeralRaw{}})
+		s.Enqueue(protocol.IngestEvent{EphemeralRaw: &protocol.EphemeralRaw{RequestLine: "POST /login HTTP/1.1"}})
 		started <- struct{}{}
 		<-ctx.Done()
 		return ctx.Err()
@@ -60,14 +60,49 @@ func TestUnifiedModules(t *testing.T) {
 			t.Fatal(m.status())
 		}
 		m.apply(protocol.CollectionPolicy{Logs: true})
-		if m.sample() != nil || m.status().NetworkState != "off" || len(sink.events) != n || sink.events[n-1].EphemeralRaw != nil {
-			t.Fatal("stop, redaction or restart failed")
+		if m.sample() != nil || m.status().NetworkState != "off" || len(sink.events) != n || sink.events[n-1].EphemeralRaw == nil {
+			t.Fatal("stop, raw forwarding or restart failed")
 		}
 	}
 	cancel()
 	m.apply(p)
 	if m.status().Applied.Network {
 		t.Fatal("late heartbeat restarted capture")
+	}
+}
+
+func TestUnifiedModulesRespectsDisabledEphemeralRaw(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.IncludeEphemeralRaw = false
+	cfg.Server = "https://console.example.test"
+	cfg.Token = "tok"
+	cfg.RiskBusinessFields = true
+	cfg.PassiveHTTPHost = "passive.example.test"
+	cfg.PassiveHTTPPaths = []string{"/shop"}
+	m := newModuleManager(context.Background(), cfg, log.New(io.Discard, "", 0))
+	defer m.shutdown()
+	sink := &testSink{}
+	m.sink = sink
+	started := make(chan struct{}, 1)
+	m.run = func(ctx context.Context, opts capture.SniffConfig, s capture.EventSink) error {
+		if opts.IncludeEphemeralRaw || opts.RawEvidenceHost != "" || opts.PassiveHTTPHost != "passive.example.test" {
+			t.Errorf("unexpected opts: includeRaw=%v rawHost=%q passiveHost=%q", opts.IncludeEphemeralRaw, opts.RawEvidenceHost, opts.PassiveHTTPHost)
+		}
+		opts.OnReady()
+		s.Enqueue(protocol.IngestEvent{EphemeralRaw: &protocol.EphemeralRaw{RequestLine: "GET /x HTTP/1.1"}})
+		started <- struct{}{}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	m.apply(protocol.CollectionPolicy{Network: true})
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("capture not started")
+	}
+	m.shutdown()
+	if len(sink.events) != 1 || sink.events[0].EphemeralRaw != nil {
+		t.Fatalf("expected EphemeralRaw stripped when disabled, got %+v", sink.events)
 	}
 }
 
