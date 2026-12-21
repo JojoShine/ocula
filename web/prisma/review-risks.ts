@@ -1,5 +1,5 @@
 import { PrismaClient, type Prisma } from "@prisma/client";
-import { QUERY_RULE, queryAssessment, AUTH_REVIEW, PII_REVIEW, passiveReview, ambiguousNumber, classifyHistorical, credentialContext, passwordMetadata, RESPONSE_RULES, SHADOW_FLOW } from "../src/lib/risk-review";
+import { accessId, QUERY_RULE, queryAssessment, AUTH_REVIEW, PII_REVIEW, passiveReview, ambiguousNumber, classifyHistorical, credentialContext, passwordMetadata, RESPONSE_RULES, SHADOW_FLOW } from "../src/lib/risk-review";
 import { computePriorityScore } from "../src/lib/ingest";
 import { parseLocalOverride } from "../src/lib/governance";
 
@@ -31,14 +31,16 @@ async function metadataBulk(tx:Prisma.TransactionClient, samples:Sample[]) {
   return samples.length>0;
 }
 
-export async function reviewRisks(db:PrismaClient, apply=false, queryScope:boolean | "all"=false) {
+export async function reviewRisks(db:PrismaClient, apply=false, queryScope:boolean | "all" | "cloud-ids"=false) {
+  const cloudOnly=queryScope==="cloud-ids";
   const result:Record<string,number> = {};
   let cursor = "";
   for (;;) {
     const page = await db.riskFact.findMany({
       where:{id:{gt:cursor},excludedAt:null,status:"open",source:"passive_traffic",
         resolutionNote:null,assignee:null,reopenCount:0,asset:{inventoryExcluded:false},
-        rule:{isBuiltin:true,inTheWild:false,code:{in:queryScope ? [QUERY_RULE] : RESPONSE_RULES}}},
+        ...(cloudOnly && {evidences:{some:{matchedDataTypes:{hasSome:["aliyun_ak","aws_ak"]}}}}),
+        rule:{isBuiltin:true,inTheWild:false,code:{in:queryScope && !cloudOnly ? [QUERY_RULE] : RESPONSE_RULES}}},
       orderBy:{id:"asc"},take:50,select:{id:true},
     });
     if (!page.length) break;
@@ -54,6 +56,9 @@ export async function reviewRisks(db:PrismaClient, apply=false, queryScope:boole
             f.source!=="passive_traffic" || f.asset.inventoryExcluded || f.rule.inTheWild ||
             parseLocalOverride(f.rule.localOverrideJson) || !f.evidences.length) return;
         const code=f.rule.code;
+        if (cloudOnly && (f.occurrenceCount!==f.evidences.length || f.evidences.some(e=>
+          e.attackImpact || !e.matchedDataTypes.length || !e.matchedDataTypes.every(accessId) ||
+          !e.matchedPaths.length || e.matchedPaths.includes("$raw")))) return;
         if (code===QUERY_RULE) {
           if (!queryScope || f.rule.mode!=="enforce" || !f.rule.isBuiltin || f.rule.severity!=="high" ||
               f.evidences.some(e=>e.attackImpact || !e.matchedDataTypes.length || !e.matchedPaths.length ||
@@ -111,12 +116,12 @@ export async function reviewRisks(db:PrismaClient, apply=false, queryScope:boole
         if (!review && code==="BULK_SENSITIVE_EXPORT" && await metadataBulk(tx,f.evidences)) {
           review={confidence:"watch",reason:"扣除同一响应的密码状态字段后不足批量阈值。"};
         }
-        if (!review || await tx.auditLog.findFirst({where:{targetType:"risk_fact",targetId:id,action:"fact.update"},select:{id:true}})) return;
+        if (!review || await tx.auditLog.findFirst({where:{targetType:"risk_fact",targetId:id,action:{in:["fact.update","fact.verification"]}},select:{id:true}})) return;
         if (apply) {
           const severity=code==="UNAUTH_SENSITIVE_PLAINTEXT" || f.evidences.some(e=>e.matchedDataTypes.includes("china_id_card")) ? "medium":"low";
           const priorityScore=computePriorityScore({severity, exposure:f.asset.exposure,environment:f.asset.environment,
             isShadow:f.endpoint.isShadow,occurrenceCount:f.occurrenceCount});
-          const title=(code===AUTH_REVIEW ? "敏感字段返回，鉴权待核实" : code===PII_REVIEW ? "多类个人信息返回，用途待核实" : code===SHADOW_FLOW ? "待核实的影子接口数据流" : "历史字段命中待复核")+
+          const title=(cloudOnly ? "云访问密钥 ID 待核实" : code===AUTH_REVIEW ? "敏感字段返回，鉴权待核实" : code===PII_REVIEW ? "多类个人信息返回，用途待核实" : code===SHADOW_FLOW ? "待核实的影子接口数据流" : "历史字段命中待复核")+
             ` (${f.endpoint.method} ${f.endpoint.normalizedPath})`;
           const after={severity,priorityScore,status:"observing",title};
           const changed=await tx.riskFact.updateMany({where:{id,status:"open",excludedAt:null,
@@ -136,7 +141,7 @@ export async function reviewRisks(db:PrismaClient, apply=false, queryScope:boole
 if (process.argv[1]?.endsWith("/review-risks.ts")) {
   const db=new PrismaClient();
   const apply=process.argv[2]==="--apply";
-  reviewRisks(db,apply,process.argv.includes("--query") ? "all" : process.argv.includes("--query-phones")).then(counts=>console.log(JSON.stringify({apply,counts})))
+  reviewRisks(db,apply,process.argv.includes("--cloud-ids") ? "cloud-ids" : process.argv.includes("--query") ? "all" : process.argv.includes("--query-phones")).then(counts=>console.log(JSON.stringify({apply,counts})))
     .catch(e=>{console.error("Risk review failed",e.name,e.code);process.exitCode=1;})
     .finally(()=>db.$disconnect());
 }

@@ -347,6 +347,7 @@ export interface RawHttpPacketDTO {
 }
 
 export interface FactEvidenceDTO {
+  bulk?: {windowed:boolean; phones?:import("./bulk-evidence").PhoneStats};
   id: string;
   occurredAt: string;
   sourceIp: string | null;
@@ -695,8 +696,11 @@ export const DATA_TYPE_LABEL: Record<string, string> = {
   email: "电子邮箱",
   jwt: "JWT 令牌",
   password: "明文密码",
-  aliyun_ak: "阿里云 AK",
-  aws_ak: "AWS AK",
+  aliyun_ak: "阿里云 AccessKey ID",
+  aws_ak: "AWS Access Key ID",
+  signed_resource: "签名资源",
+  signed_resource_long: "签名有效期过长",
+  signed_resource_scope: "签名范围待核实",
   private_key: "私钥",
   api_key: "API 密钥",
   access_token: "访问令牌",

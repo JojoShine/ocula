@@ -1,7 +1,7 @@
 import { comparable,learningGate } from "./baseline-admission";
 import {fieldTypes} from "./field-threshold";
 import { apiPeers } from "./api-routing";
-import { ambiguousNumber, observedCredentialContext } from "./risk-review";
+import { accessId, ambiguousNumber, observedCredentialContext } from "./risk-review";
 import { createHash, randomUUID } from "node:crypto";
 import { visitQuality } from "./visit-quality";
 import type { Observation } from "./unified-overlap";
@@ -52,7 +52,7 @@ export async function recordVisit({ endpointId, agentId, event, findings, path, 
   const actor = quality.sourceBasis==="proxy" && anonymous ? ip : event.actorHash && /^act_[a-f0-9]{20}$/.test(event.actorHash) ? event.actorHash : ip;
   const high = findings.filter(f => f.direction === "response_body" && ["L3", "L4"].includes(f.level) &&
     !ambiguousNumber(f.jsonPath,f.dataType));
-  const eligible = event.statusCode >= 200 && event.statusCode < 300 && high.length &&
+  const eligible = high.some(f=>!accessId(f.dataType)) && event.statusCode >= 200 && event.statusCode < 300 && high.length &&
     !(isBenignAuthJwtOnlyResponse(path, high.map(f => f.dataType)) && observedCredentialContext(event,path,high,findings)) &&
     !isReviewedPrototypeMockPreviewHit({ host, method: event.method, pathTemplate: path,
       responseSnippet: event.ephemeralRaw?.responseSnippet || event.maskedResponseSnippet,

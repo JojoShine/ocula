@@ -25,6 +25,7 @@ import { FactVerification } from "./FactVerification";
 import type { Verification, VerificationInput } from "@/lib/fact-verification";
 import type { FactPort } from "@/lib/fact-groups";
 import { ATTACK_RULES, PRACTICE_RULES, KEY_LABEL, HEADER_RULE, QUERY_RULE, AUTH_REVIEW, AUTH_GUIDANCE, evidenceAuthHint, historicalNumberLabel, CONFIDENCE, evidenceReview, type RiskReview } from "@/lib/risk-review";
+import { BulkEvidence } from "./BulkEvidence";
 import { BehaviorDetail } from "@/components/BehaviorTab";
 import { EvidenceDetailDrawer } from "@/components/EvidenceDetailDrawer";
 import { Input } from "@/components/ui/Input";
@@ -868,6 +869,14 @@ export function FactsTab({
                 )}
               </div>
 
+              {detail.evidences[0]?.bulk && (
+                <div className="space-y-2">
+                  <BulkEvidence evidence={detail.evidences[0]} onOpen={setSelectedEvidenceId} />
+                  <p className="text-xs leading-5 text-slate-600 dark:text-slate-300">
+                    命中仅表明读取量达到阈值。核对调用方权限和业务用途，授权范围内的必要返回可登记为合法访问，超出授权范围才需按疑似越权核查。
+                  </p>
+                </div>
+              )}
               {detail.rule.code.startsWith("BEHAVIOR_") && <BehaviorDetail endpointId={detail.endpointId} />}
 
               <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3.5 text-sm dark:border-emerald-900 dark:bg-emerald-950/30">
@@ -1059,6 +1068,11 @@ export function FactsTab({
                             ) : (
                               <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
                                 {detail.source==="external"?"外部摘要":missingLabels[ev.unavailable??"summary"]}
+                              </span>
+                            )}
+                            {ev.bulk?.phones?.distinct && (
+                              <span className="text-xs font-semibold text-cyan-700 dark:text-cyan-300">
+                                本次去重手机号 {ev.bulk.phones.distinct} 个{ev.bulk.phones.inferred ? "（推算）" : ""}
                               </span>
                             )}
                             {review?.relatedRules?.length ? (

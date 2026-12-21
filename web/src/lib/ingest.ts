@@ -1,7 +1,8 @@
+import { BULK_MIN, isBulkRule, responsePhones } from "./bulk-evidence";
 import { resolveProxyRoute } from "./proxy-routes";
 import { visitSource } from "./attack-trace";
 import { changeField, detectorVersion, fieldConcern, signalRank } from "./field-review";
-import { KEY_LABEL, keyReview, QUERY_RULE, queryAssessment, AUTH_REVIEW, PII_REVIEW, authClue, businessIdentifier, passiveReview, ambiguousNumber, observedCredentialContext, distinctResponseCount, passwordMetadata, isMetadataField, RESPONSE_RULES, reviewHit, SHADOW_FLOW, type RiskReview } from "./risk-review";
+import { bindingIssuance, singleProfileRead, accessId, KEY_LABEL, keyReview, QUERY_RULE, queryAssessment, AUTH_REVIEW, PII_REVIEW, authClue, businessIdentifier, passiveReview, ambiguousNumber, observedCredentialContext, distinctResponseCount, passwordMetadata, isMetadataField, RESPONSE_RULES, responsePageReview, reviewHit, SHADOW_FLOW, type RiskReview } from "./risk-review";
 import { runtimeRules, matchThresholds } from "./runtime-rules";
 import type { BehaviorRuleCode } from "./behavior-rules";
 import { classify, responseKind } from "./endpoint-kind";
@@ -59,6 +60,9 @@ export type PrismaClientLike = Prisma.TransactionClient;
 
 export type BuiltinRuleCode =
   | BehaviorRuleCode
+  | "SIGNED_URL_LIFETIME"
+  | "SIGNED_URL_SCOPE"
+  | "CLOUD_ACCESS_SECRET"
   | "UNAUTH_SENSITIVE_PLAINTEXT"
   | "BULK_SENSITIVE_EXPORT"
   | "QUERY_SENSITIVE_LEAK"
@@ -618,13 +622,30 @@ function evaluateSensitiveRules(
 ): RuleHit[] {
   const hits: RuleHit[] = [];
   const allHigh = responseFindings.filter(f=>isHighSensitivity(f.level));
-  const secrets = responseFindings.filter(f=>SECRET_DATA_TYPES.has(f.dataType));
+  const ids = responseFindings.filter(f=>accessId(f.dataType));
+  // An earlier false-positive decision for an ID must not hide a later Secret.
+  const cloudSecrets = responseFindings.filter(f=>f.dataType==="secret_key" && f.keyEvidence!=="secret_weak" &&
+    (/\.(?:aws[-_]?)?(?:access[-_]?key[-_]?secret|secret[-_]?access[-_]?key)$/i.test(f.jsonPath) ||
+      ids.some(id=>id.jsonPath===f.jsonPath && f.jsonPath!=="$raw")));
+  for (const [code,fields] of [
+    ["SIGNED_URL_LIFETIME",responseFindings.filter(f=>f.dataType==="signed_resource_long")],
+    ["SIGNED_URL_SCOPE",responseFindings.filter(f=>f.dataType==="signed_resource_scope")],
+    ["CLOUD_ACCESS_SECRET",cloudSecrets],
+  ] as const) {
+    if (enabled.has(code) && fields.length) hits.push({code, matchedFindings:fields,
+      affectedRecords:fields.reduce((sum,f)=>sum+f.matchedCount,0)});
+  }
+  const secrets = responseFindings.filter(f=>SECRET_DATA_TYPES.has(f.dataType) &&
+    !(enabled.has("CLOUD_ACCESS_SECRET") && cloudSecrets.includes(f)));
+  const independent = secrets.filter(f=>!accessId(f.dataType));
+  const credentialFields = independent.length ? independent : secrets;
   const context = observedCredentialContext(event,endpoint.normalizedPath,secrets,findings);
-  const assessment = context ?? keyReview(secrets, endpoint.normalizedPath);
-  const disclosures = assessment?.confidence==="watch" ? allHigh.filter(f=>!secrets.includes(f)) : allHigh;
+  const assessment = context ?? keyReview(credentialFields, endpoint.normalizedPath);
+  const disclosures = allHigh.filter(f=>accessId(f.dataType) ? f.jsonPath==="$raw" :
+    !(assessment?.confidence==="watch" && secrets.includes(f)));
   const clue = event.authType === "none" ? authClue(event.maskedRequest.headerKeys,event.requestKeys,event.maskedRequest.queryKeys,event.maskedRequest.bodyPreview?.shape) : undefined;
   const credible = responseFindings.filter(f=>!ambiguousNumber(f.jsonPath,f.dataType));
-  const responseHighFindings = credible.filter(f=>disclosures.includes(f));
+  const responseHighFindings = credible.filter(f=>!accessId(f.dataType) && disclosures.includes(f));
   const parsedAuthority = parseAssetAuthority(event.host);
   const canonicalHost = parsedAuthority
     ? parsedAuthority.port === 0
@@ -640,14 +661,14 @@ function evaluateSensitiveRules(
   });
 
   // 1. UNAUTH_SENSITIVE_PLAINTEXT
+  const denied = [401,403].includes(event.statusCode) && responseHighFindings.some(f=>
+    f.jsonPath.startsWith("$.") && (f.dataType==="china_id_card" || f.dataType==="private_key"));
   if (
     enabled.has("UNAUTH_SENSITIVE_PLAINTEXT") &&
     !isReviewedPrototypeMock &&
-    event.authType === "none" &&
+    (event.authType === "none" || denied) &&
     disclosures.length > 0
   ) {
-    const denied = [401,403].includes(event.statusCode) && responseHighFindings.some(f=>
-      f.jsonPath.startsWith("$.") && (f.dataType==="china_id_card" || f.dataType==="private_key"));
     const total = disclosures.reduce((sum, f) => sum + f.matchedCount, 0);
     hits.push({
       code: "UNAUTH_SENSITIVE_PLAINTEXT",
@@ -661,7 +682,7 @@ function evaluateSensitiveRules(
   // 2. BULK_SENSITIVE_EXPORT
   const responseHighTotal = enabled.has("BULK_SENSITIVE_EXPORT") && responseHighFindings.length
     ? countBulkResponseFindings(event, responseHighFindings) : 0;
-  if (responseHighTotal >= 20) {
+  if (responseHighTotal >= BULK_MIN) {
     hits.push({
       code: "BULK_SENSITIVE_EXPORT",
       affectedRecords: responseHighTotal,
@@ -686,20 +707,21 @@ function evaluateSensitiveRules(
   const normalIssuance = context && isBenignAuthJwtResponseSecretHit(
     endpoint.normalizedPath, secrets.map(f => f.dataType)
   );
-  if (enabled.has("SECRET_KEY_RESPONSE_LEAK") && secrets.length > 0 && !normalIssuance) {
+  if (enabled.has("SECRET_KEY_RESPONSE_LEAK") && secrets.length > 0 && !normalIssuance &&
+      (independent.length || !cloudSecrets.length)) {
     hits.push({
       code: "SECRET_KEY_RESPONSE_LEAK",
       affectedRecords: Math.max(
         1,
-        secrets.reduce((sum, f) => sum + f.matchedCount, 0)
+        credentialFields.reduce((sum, f) => sum + f.matchedCount, 0)
       ),
-      matchedFindings: secrets,
+      matchedFindings: credentialFields,
       review: assessment,
     });
   }
 
   // 5. SHADOW_API_SENSITIVE_FLOW
-  const shadowFields = context && secrets[0].dataType==="jwt" ? disclosures : allHigh;
+  const shadowFields = context && secrets[0].dataType==="jwt" ? disclosures : allHigh.filter(f=>!accessId(f.dataType) || f.jsonPath==="$raw");
   if (
     enabled.has("SHADOW_API_SENSITIVE_FLOW") &&
     !isReviewedPrototypeMock &&
@@ -717,7 +739,7 @@ function evaluateSensitiveRules(
   }
 
   // 6. EXCESSIVE_PII_EXPOSURE
-  const pii = credible.filter(f=>!SECRET_DATA_TYPES.has(f.dataType));
+  const pii = credible.filter(f=>!SECRET_DATA_TYPES.has(f.dataType) && !f.dataType.startsWith("signed_resource"));
   const distinctResponseTypes = new Set(pii.map(f=>f.dataType));
   if (enabled.has("EXCESSIVE_PII_EXPOSURE") && distinctResponseTypes.size >= 3) {
     hits.push({
@@ -1564,10 +1586,17 @@ export async function ingestEvents(
     );
 
     const eligibleHits: RuleHit[] = [];
+    const profile = !pending.length && singleProfileRead(event,sanitizedFindings);
     for (const hit of ruleHits) {
       const rule = ruleMap.get(hit.code);
       if (!rule || isReviewedSuccessResponse(rule.ruleConfigJson, event, hit)) {
         continue;
+      }
+      const binding = hit.code==="SECRET_KEY_RESPONSE_LEAK" && hit.review?.confidence==="watch" &&
+        bindingIssuance(event,hit.matchedFindings);
+      if ((binding || (profile && (hit.code===SHADOW_FLOW || hit.code===PII_REVIEW))) && !rule.inTheWild) {
+        const override = parseLocalOverride(rule.localOverrideJson);
+        if (!override?.severity && !override?.mode && !override?.inTheWild) continue;
       }
 
       const exempted = await evaluateWhitelistExemption(
@@ -1667,14 +1696,21 @@ export async function ingestEvents(
         hit.titleOverride = KEY_LABEL[kind]+" ("+method+" "+normalizedPath+")";
       } else if (automatic && hit.review) {
         hit.severityOverride = "low";
-        hit.titleOverride = `凭证使用场景待核实 (${method} ${normalizedPath})`;
+        hit.titleOverride = (hit.matchedFindings.every(f=>accessId(f.dataType)) ? "云访问密钥 ID 待核实" : "凭证使用场景待核实") + ` (${method} ${normalizedPath})`;
+      }
+      const page = rule.isBuiltin && !override?.mode && !override?.severity && !override?.inTheWild && hit.matchedSignals?.length
+        ? responsePageReview(hit.code,event) : undefined;
+      if (page) {
+        review = {confidence:"watch",reason:page.reason};
+        hit.severityOverride = "low";
+        hit.titleOverride = `${page.title} (${method} ${normalizedPath})`;
       }
       const pendingOnly=hintsOnly && hit.matchedFindings.length>0 && !hit.matchedSignals?.length;
       if(pendingOnly){
         review={confidence:"watch",reason:"字段识别依据不足，请先在资产详情复核。"};
         hit.severityOverride="low";
       }
-      const observeOnly = pendingOnly || (automatic && (query?.review.confidence==="watch" || shadow || ambiguous || hit.review?.confidence==="watch")) || !!linked;
+      const observeOnly = !!page || pendingOnly || (automatic && (query?.review.confidence==="watch" || shadow || ambiguous || hit.review?.confidence==="watch")) || !!linked;
       const persist = async (db: PrismaClientLike, scoped: boolean) => {
         const traversalImpact = scoped ? await recordTraversalObservation(db, event, {
           assetId: asset.id, agentId, service: `${asset.id}:${observedPort}`, method, path: normalizedPath,
@@ -1744,6 +1780,7 @@ export async function ingestEvents(
           ])
         );
 
+        const phoneStats = isBulkRule(hit.code) ? responsePhones(event,hit.matchedFindings) : undefined;
         const artifactSha256 = hit.code==="SECRET_KEY_RESPONSE_LEAK"
           ? hit.matchedFindings.find(f=>f.dataType==="private_key" && f.jsonPath==="$raw" && f.artifactSha256)?.artifactSha256
           : undefined;
@@ -1766,6 +1803,7 @@ export async function ingestEvents(
             matchedPaths,
             matchedCount: scoped ? 1 : hit.affectedRecords,
             maskedRequestJson: {
+              ...(phoneStats && {phoneStats}),
               ...(hit.behavior ? {behavior:hit.behavior} : traversalImpact ? {attackOutcome:traversalImpact.reason} : {
                 ...evidencePayload.maskedRequestJson,
                 ...(source==="network" && event.hasPacket && event.passwordCheck && {passwordCheck:event.passwordCheck}),

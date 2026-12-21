@@ -1,3 +1,4 @@
+import { DISTINCT_LIMIT } from "./bulk-evidence";
 import { calendar } from "./baseline-rules";
 const definitions = [
   ["BEHAVIOR_SURGE", "接口访问量异常激增", "medium", "5 分钟请求超过 100 次且达到同类日期同时段中位数的 5 倍。", "核对发布、活动和调用方变化，按接口容量设置限流。"],
@@ -48,8 +49,8 @@ export function analyze(c: Counts, ref: ReturnType<typeof baseline>) {
   }
   const rate = Math.max(c.actor, c.ip);
   if (c.mature && rate > 100) alerts.push({ code: "BEHAVIOR_RATE", observed: rate, reason: `同一${c.actor >= c.ip ? "主体" : " IP"} 1 分钟请求 ${rate} 次` });
-  if (c.distinct > 100) alerts.push({ code: "BEHAVIOR_DISTINCT", observed: c.distinct, reason: `同一主体 5 分钟成功读取至少 ${c.distinct} 个不同的高敏值` });
-  if (c.distinct <= 100 && (c.pages ?? 0) >= 5 && c.pagedValues !== undefined && c.pagedValues >= 30)
+  if (c.distinct > DISTINCT_LIMIT) alerts.push({ code: "BEHAVIOR_DISTINCT", observed: c.distinct, reason: `同一主体 5 分钟成功读取至少 ${c.distinct} 个不同的高敏值` });
+  if (c.distinct <= DISTINCT_LIMIT && (c.pages ?? 0) >= 5 && c.pagedValues !== undefined && c.pagedValues >= 30)
     alerts.push({code:"BEHAVIOR_PAGED",observed:c.pagedValues,reason:`同一凭据 5 分钟内分批读取，${c.pages} 次不同的小批量响应含 ${c.pagedValues} 个不同高敏值。请核对分页和授权范围。`});
   if (c.downloads!==undefined && c.downloads>=3 && c.downloadBytes!==undefined && c.downloadBytes>=50*1024*1024)
     alerts.push({code:"BEHAVIOR_DOWNLOAD",observed:c.downloads,reason:`同一凭据 5 分钟内成功下载 ${c.downloads} 次，响应合计 ${(c.downloadBytes/1048576).toFixed(1)} MiB。请核对导出授权和重试。`});

@@ -63,6 +63,14 @@ it("recognizes only named auth hints and exact business identifiers",()=>{
   expect(historicalNumberLabel("bank_card",["$.activeDeptIds","$.cardNumber"])).toBeUndefined();
 });
 
+it("distinguishes a cleartext hop from the public login connection",()=>{
+  const fact={status:"open",rule:{code:"CLEARTEXT_PASSWORD_TRANSPORT"}};
+  const evidence={maskedRequestJson:{plaintextHttp:{scope:"non_loopback",destinationPort:6002}},
+    matchedCount:1,matchedPaths:["$.password"],matchedDataTypes:["password"]};
+  expect(factReview(fact,evidence).reason).toContain("公网入口");
+  expect(factReview({...fact,status:"confirmed"},evidence).confidence).toBe("high");
+});
+
 it("distinguishes formats from verified credentials and dates header findings",()=>{
   const evidence={maskedRequestJson:{riskReview:{confidence:"high",reason:"old"}},matchedCount:1,
     matchedPaths:["$raw"],matchedDataTypes:["private_key"]};
@@ -98,4 +106,12 @@ it("limits signed download and session exceptions to the matching credential",()
   expect(check({image:"other",data:{image:url}})).toBeNull();
   expect(credentialContext("POST","/oauth/token",200,["jwt"],["$.access_token"],"",false)?.confidence).toBe("watch");
   expect(credentialContext("POST","/oauth/token",403,["jwt"],["$.access_token"],"",false)).toBeNull();
+});
+
+it("reviews identifier-only history without removing independent exposures",()=>{
+  const sample={matchedPaths:["$.data[*].sitePhoto"],matchedDataTypes:["aliyun_ak"],matchedCount:231};
+  expect(classifyHistorical("SECRET_KEY_RESPONSE_LEAK",[sample])?.confidence).toBe("watch");
+  for(const other of ["cn_phone","secret_key","private_key"]) {
+    expect(classifyHistorical("SECRET_KEY_RESPONSE_LEAK",[sample,{...sample,matchedDataTypes:[other]}])).toBeNull();
+  }
 });

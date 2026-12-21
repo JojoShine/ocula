@@ -314,11 +314,12 @@ describe("Ocula V1.1 Web Security Rules & Signals", () => {
     windowStore = new SlidingWindowStore();
   });
 
-  it("exposes 33 built-in risk rules and valid protocol schemas", () => {
-    expect(BUILTIN_RISK_RULES).toHaveLength(33);
+  it("exposes 36 built-in risk rules and valid protocol schemas", () => {
+    expect(BUILTIN_RISK_RULES).toHaveLength(36);
     expect(WEAK_PASSWORD_SET.size).toBeGreaterThanOrEqual(100);
 
     const expectedNewCodes = [
+      "SIGNED_URL_LIFETIME", "SIGNED_URL_SCOPE", "CLOUD_ACCESS_SECRET",
       "BEHAVIOR_SURGE", "BEHAVIOR_RATE", "BEHAVIOR_DISTINCT", "BEHAVIOR_DORMANT", "BEHAVIOR_ANON", "BEHAVIOR_PAGED", "BEHAVIOR_DOWNLOAD",
       "WEAK_PASSWORD_LOGIN",
       "CLEARTEXT_BASIC_AUTH",
@@ -635,6 +636,34 @@ describe("Ocula V1.1 Web Security Rules & Signals", () => {
     expect(getTriggeredRuleCodes(store)).toContain("CMD_INJECTION_OR_SSRF");
   });
 
+  it("keeps a redirected SQL request as an attempt and promotes later non-redirect evidence", async () => {
+    const event = makeBaseEvent({
+      statusCode: 301,
+      maskedResponseSnippet: "<html>\r\n<head><title>301 Moved Permanently</title></head>\r\n<body><center><h1>301 Moved Permanently</h1></center><hr><center>nginx/1.26.0</center></body></html>",
+      securitySignals: [{signalType:"sqli_payload",direction:"request_body",location:"$.code",sampleSnippet:"[masked]"}],
+    });
+    await ingestEvents([event], {db, windowStore});
+    expect(store.riskFacts).toMatchObject([{status:"observing",severity:"low"}]);
+    expect(store.attackObservations).toMatchObject([{outcome:"attempt",httpStatus:301}]);
+    await ingestEvents([{...event, statusCode:200}], {db, windowStore});
+    expect(store.riskFacts).toMatchObject([{status:"open",severity:"high"}]);
+  });
+
+  it("distinguishes a front-end HTML fallback from configuration data at a nested .env path", async () => {
+    const path = "/blog/.env";
+    const html = '<!DOCTYPE html><html lang="zh"><head><meta name="viewport"><link href="/_next/style.css"><script src="/_next/page.js"></script></head>';
+    const event = makeBaseEvent({
+      method:"GET", rawPath:path, normalizedPath:path, maskedResponseSnippet:html,
+      securitySignals: [{signalType:"sensitive_debug_path",direction:"response_body",location:path,sampleSnippet:"HTTP 200 /.env"}],
+    });
+    await ingestEvents([event], {db, windowStore});
+    expect(store.riskFacts).toMatchObject([{status:"observing",severity:"low"}]);
+    await ingestEvents([{...event,maskedResponseSnippet:html+"\nAPP_ENV=production"}], {db, windowStore});
+    expect(store.riskFacts).toMatchObject([{status:"open",severity:"high"}]);
+    await ingestEvents([event], {db, windowStore});
+    expect(store.riskFacts).toMatchObject([{status:"open",severity:"high"}]);
+  });
+
   it("10. SENSITIVE_DEBUG_PATH_EXPOSED: fires on 200 for /.env, /.git, /actuator, /swagger; skips 404", async () => {
     const env200 = detectWebSecuritySignals({
       method: "GET",
@@ -680,6 +709,19 @@ describe("Ocula V1.1 Web Security Rules & Signals", () => {
     );
 
     expect(getTriggeredRuleCodes(store)).toContain("SENSITIVE_DEBUG_PATH_EXPOSED");
+  });
+
+  it("observes a short Spring 405 page but keeps evidence of real stack frames actionable", async () => {
+    const sampleSnippet = "<html><body><h1>Whitelabel Error Page</h1><p>This application has no explicit mapping ";
+    const event = makeBaseEvent({
+      method:"GET", statusCode:405, responseBytes:337, maskedResponseSnippet:"",
+      securitySignals:[{signalType:"stack_trace_leak",direction:"response_body",location:"$raw",sampleSnippet}],
+    });
+    await ingestEvents([event], {db, windowStore});
+    expect(store.riskFacts).toMatchObject([{status:"observing",severity:"low"}]);
+    expect(store.factEvidences[0].matchedDataTypes).toEqual(["stack_trace_leak"]);
+    await ingestEvents([{...event,maskedResponseSnippet:sampleSnippet+"<pre>at app.Foo.run(Foo.java:24)</pre>"}], {db, windowStore});
+    expect(store.riskFacts).toMatchObject([{status:"open",severity:"medium"}]);
   });
 
   it("11. STACK_TRACE_LEAK: detects Python/Java/Node/Go stack traces in response body", async () => {

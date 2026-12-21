@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"sort"
+	"time"
 
 	"ocula/agent/internal/protocol"
 )
@@ -24,6 +25,7 @@ func ConfigureBehaviorKey(token string) {
 }
 
 type responseStats struct {
+	occurred   time.Time
 	phones     map[string]struct{}
 	hashes     map[string]struct{}
 	incomplete bool

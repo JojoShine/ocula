@@ -1,4 +1,5 @@
-import { evidenceSummaries } from "@/lib/evidence-summary";
+import { isBulkRule, phoneStatsSchema } from "@/lib/bulk-evidence";
+import { evidenceSummaries, historicalPhones } from "@/lib/evidence-summary";
 import { missingPacketState } from "@/lib/packet-state";
 import { affectsEvidence, changeField, FieldConflict, fieldSelection, matchesField, visibleFields } from "@/lib/field-review";
 import { factKnowledge } from "@/lib/knowledge";
@@ -115,6 +116,10 @@ export async function GET(
   const timeline = factData.evidences.map(ev => ({
     ...ev, maskedRequestJson: summaries.get(ev.id)?.meta ?? {},
   }));
+  const bulk = isBulkRule(fact.rule.code) && fact.rule.isBuiltin;
+  const historical = await historicalPhones(bulk ? timeline.filter(ev =>
+    !ev.maskedRequestJson.phoneStats && ev.matchedDataTypes.includes("cn_phone") && ev.matchedDataTypes.includes("aliyun_ak")
+  ).map(ev=>ev.id) : []);
   const review = factReview(factData, timeline[0]);
   if (factData.status === "observing" && evidenceReview(timeline[0]?.maskedRequestJson)?.confidence!=="watch") {
     const audit = await prisma.auditLog.findFirst({
@@ -143,6 +148,8 @@ export async function GET(
         id: ev.id, occurredAt: ev.occurredAt, httpStatus: ev.httpStatus, authType: ev.authType,
         actorHash: ev.actorHash, sourceIp: ev.sourceIp, agent: ev.agent,
         matchedDataTypes: ev.matchedDataTypes, matchedPaths: ev.matchedPaths, matchedCount: ev.matchedCount,
+        ...(bulk && {bulk:{windowed:fact.rule.code==="BEHAVIOR_DISTINCT",
+          phones:historical.get(ev.id) ?? phoneStatsSchema.safeParse(meta.phoneStats).data}}),
         summary: { riskReview: meta.riskReview, authClue: meta.authClue, behavior: meta.behavior, plaintextHttp: meta.plaintextHttp },
         unavailable, packetAvailable, businessAvailable: !packetAvailable && meta.businessSnapshot === true && !!snapshot,
         ephemeralAvailable: !!snapshot, rawPacket: null, ephemeralExpiresAt: snapshot?.expiresAt ?? null,

@@ -19,7 +19,7 @@ function leaf(path: string) {
 // Old Agents split camelCase and classify any nonempty isPassword as a password.
 // Only match the full metadata key. Never exempt nested values or other detectors.
 export function passwordMetadata(path: string) {
-  return /^(?:ispass|(?:is|has|need|needs|require|requires|enable|disable|allow|use)(?:password|pwd|passwd)|(?:password|passwd|pwd)(?:policy|policyid|enabled|disabled|required|status|flag|switch|set|isset|minlength|maxlength|length|strength|expired|expiresat|updatedat|changedat|retrycount|errorcount))$/.test(leaf(path));
+  return /^(?:ispass|pass(?:enabled|disabled|required|status|flag|switch|isset|expired|expiresat|updatedat|changedat|retrycount|errorcount)|(?:is|has|need|needs|require|requires|enable|disable|allow|use)(?:password|pwd|passwd)|(?:password|passwd|pwd)(?:policy|policyid|enabled|disabled|required|status|flag|switch|set|isset|minlength|maxlength|length|strength|expired|expiresat|updatedat|changedat|retrycount|errorcount))$/.test(leaf(path));
 }
 
 export function isMetadataField(f: IngestFinding) {
@@ -61,8 +61,16 @@ export const KEY_LABEL: Record<KeyEvidence,string> = {
 };
 
 // Weak matches must not downgrade independent credentials in the same response.
+export function accessId(type:string) {
+  return type==="aliyun_ak" || type==="aws_ak";
+}
+
+const idOnlyReview:RiskReview = {confidence:"watch",
+  reason:"仅命中云访问密钥 ID，未见配套 Secret。签名链接信息不足时保留观察，重复次数不代表密钥数量。"};
+
 export function keyReview(fields: IngestFinding[], path: string): RiskReview | undefined {
   if (!fields.length) return;
+  if (fields.every(f=>accessId(f.dataType))) return {...idOnlyReview};
   const asset = frontendAsset.test(path);
   const has = (kind: KeyEvidence) => fields.some(f => f.keyEvidence === kind);
   if (has("pem_parsed")) return {confidence:"high", keyEvidence:"pem_parsed",
@@ -130,12 +138,41 @@ function headerReview(metadata:unknown,observed?:Date|string):RiskReview {
     {confidence:"suspected",reason:"响应头检测缺少明细，需复检。"};
 }
 
+export function responsePageReview(code:string, event:IngestEvent) {
+  const page = event.maskedResponseSnippet?.trim();
+  if (event.findings.some(f => f.direction === "response_body" && (f.level === "L3" || f.level === "L4"))) return;
+  const signal = event.securitySignals?.length === 1 ? event.securitySignals[0] : undefined;
+  // Older Agents report the Spring fallback title even without stack frames.
+  if (code === "STACK_TRACE_LEAK" && event.statusCode === 405 && event.responseBytes > 0 && event.responseBytes <= 384 &&
+    signal?.signalType === "stack_trace_leak" && signal.direction === "response_body" &&
+    /^<html><body><h1>Whitelabel Error Page<\/h1><p>This application has no explicit mapping\s*$/i.test(signal.sampleSnippet ?? "") &&
+    ![page,event.ephemeralRaw?.responseBody,event.ephemeralRaw?.responseSnippet].some(text =>
+      text && /<pre\b|exception|traceback|stack\s*trace|\bat\s+\S+\(|\.\w+:\d+|caused by:/i.test(text))) {
+    return {title:"HTTP 405 默认错误页，未见堆栈证据",reason:"仅命中 Spring 默认错误页标题，现有摘要未见调用栈。保留记录供复核。"};
+  }
+  if (!page) return;
+  if (code === "SQLI_ATTACK_DETECTED" && event.statusCode === 301 &&
+    !event.securitySignals?.some(s => s.signalType !== "sqli_payload") &&
+    /^<html>\s*<head><title>301 Moved Permanently<\/title><\/head>\s*<body>\s*<center><h1>301 Moved Permanently<\/h1><\/center>\s*<hr><center>nginx(?:\/[\d.]+)?(?: \((?:Ubuntu|Debian)\))?<\/center>\s*<\/body>\s*<\/html>$/i.test(page)) {
+    return {title:"SQL 注入尝试，响应为 301 跳转",reason:"请求命中注入特征，响应为 Nginx 标准跳转页。已保留攻击记录，未见数据库执行证据。"};
+  }
+  if (code === "SENSITIVE_DEBUG_PATH_EXPOSED" && event.method === "GET" && event.statusCode === 200 &&
+    /\/\.env$/i.test(event.rawPath) && /^<!doctype html>\s*<html\b[^>]*>\s*<head\b/i.test(page) &&
+    /<link\b[^>]*\bhref=["']\/_next\//i.test(page) && /<script\b[^>]*\bsrc=["']\/_next\//i.test(page) &&
+    !/^\s*(?:export\s+)?[a-z_]\w*\s*=/im.test(page)) {
+    return {title:"敏感路径返回前端页面",reason:"响应摘要匹配 Next.js 页面，未见配置赋值。仅据路径与 HTTP 200 无法确认文件泄露。"};
+  }
+}
+
 export function reviewHit(code: string, fields: IngestFinding[]): RiskReview | undefined {
   if (code === SHADOW_FLOW) {
     if (fields.every(f=>ambiguousNumber(f.jsonPath,f.dataType))) return {
       confidence:"watch",reason:"仅在非结构化内容、链接或编号中匹配到数字，尚不能确认数据类型。"};
     return {confidence:"watch",reason:"接口尚未纳管，响应出现敏感字段。请在资产管理核对归属和访问权限。"};
   }
+  if (code==="SIGNED_URL_LIFETIME") return {confidence:"high",reason:"资源签名有效期超过 24 小时。旧版 OSS 按剩余时长计算，V4 按声明时长计算，直传表单按签发时间和策略到期时间计算。未校验签名有效性。"};
+  if (code==="SIGNED_URL_SCOPE") return {confidence:"suspected",reason:"签名链接出现桶级、列表或管理操作特征，或签名范围异常。请核对授权。"};
+  if (code==="CLOUD_ACCESS_SECRET") return {confidence:"suspected",reason:"识别到云密钥 Secret 字段特征，未验证是否在用。"};
   if (code===QUERY_RULE) return queryAssessment(fields.map(f=>f.dataType)).review;
   if (code==="SECRET_KEY_RESPONSE_LEAK" && fields.some(f=>f.dataType==="private_key")) return {...privateKeyReview};
   if (code === "SECRET_KEY_RESPONSE_LEAK") return {
@@ -150,6 +187,8 @@ export function reviewHit(code: string, fields: IngestFinding[]): RiskReview | u
 type Evidence = {matchedPaths:string[]; matchedDataTypes:string[]; matchedCount:number};
 export function classifyHistorical(code: string, evidence: Evidence[]): RiskReview | null {
   if (!evidence.length) return null;
+  if (["SECRET_KEY_RESPONSE_LEAK", SHADOW_FLOW, AUTH_REVIEW, "BULK_SENSITIVE_EXPORT"].includes(code)
+    && evidence.every(e=>e.matchedDataTypes.length>0 && e.matchedDataTypes.every(accessId))) return {...idOnlyReview};
   if (code === SHADOW_FLOW) return {confidence:"watch",reason:"未纳管状态仅用于资产治理，原始命中保留供复核。"};
   if (!RESPONSE_RULES.includes(code)) return null;
   if (evidence.every(e=>e.matchedDataTypes.length===1 && e.matchedDataTypes[0]==="password" &&
@@ -175,6 +214,13 @@ export function factReview(fact:{status:string;severity?:string;rule:{code:strin
   occurredAt?:Date|string; maskedRequestJson:unknown; matchedDataTypes:string[];matchedPaths:string[]; matchedCount:number;
 }): RiskReview {
   if (fact.status === "confirmed") return {confidence:"high",reason:"风险已由管理员确认。"};
+  if (fact.rule.code === "CLEARTEXT_PASSWORD_TRANSPORT" && latest?.matchedDataTypes.includes("password")) {
+    const summary = latest.maskedRequestJson;
+    const hop = summary && typeof summary === "object" && "plaintextHttp" in summary ? summary.plaintextHttp : null;
+    if (hop && typeof hop === "object" && "scope" in hop && hop.scope === "non_loopback") {
+      return {confidence:"suspected",reason:"采集点在非回环 HTTP 链路上识别到密码字段。请分别核对公网入口是否使用 HTTPS、代理到后端是否加密，以及字段值是否为原始密码。"};
+    }
+  }
   if (latest && fact.rule.code===QUERY_RULE) {
     const grade=queryAssessment(latest.matchedDataTypes);
     if (fact.severity==="medium" && grade.severity==="low") return {
@@ -183,6 +229,8 @@ export function factReview(fact:{status:string;severity?:string;rule:{code:strin
     return grade.review;
   }
   const review = evidenceReview(latest?.maskedRequestJson);
+  if (fact.status==="observing" && latest?.matchedDataTypes.length && latest.matchedDataTypes.every(accessId))
+    return review?.confidence==="watch" ? review : {...idOnlyReview};
   if (fact.rule.code===HEADER_RULE) return headerReview(latest?.maskedRequestJson,latest?.occurredAt);
   if (fact.rule.code==="SECRET_KEY_RESPONSE_LEAK" && review?.keyEvidence) {
     if (review.confidence==="watch" && fact.status!=="observing") return {
@@ -208,13 +256,49 @@ export function factReview(fact:{status:string;severity?:string;rule:{code:strin
   return {confidence:"suspected",reason:"规则已命中，请结合访问权限、用途和响应证据核实影响。"};
 }
 
+// Only de-duplicate passive governance hints. A credential fingerprint cannot establish ownership.
+export function singleProfileRead(event:IngestEvent, fields:IngestFinding[]) {
+  if (event.method!=="GET" || event.statusCode!==200 || event.authType!=="bearer" ||
+    !/^act_[a-f0-9]{20}$/.test(event.actorHash) || !event.maskedRequest.headerKeys.some(k=>k.toLowerCase()==="authorization") ||
+    event.rawPath!==event.normalizedPath || !/\/(?:mine\/info|me(?:\/profile)?|profile\/me|users?\/me)\/?$/i.test(event.rawPath) ||
+    event.responseValuesIncomplete || event.ephemeralRaw?.truncated || event.requestKeys.length || event.maskedRequest.queryKeys.length ||
+    event.maskedRequest.maskedQuery || event.securitySignals.length || event.responseKeys.length>=500 ||
+    event.responseKeys.some(k=>k.includes("[")) || (event.responseDistinctPhoneCount??0)>1 ||
+    !fields.length || fields.length>3 || new Set(fields.map(f=>f.dataType)).size!==fields.length) return false;
+  const parent=fields[0].jsonPath.slice(0,fields[0].jsonPath.lastIndexOf("."));
+  if(!/^\$(?:\.data)?(?:\.(?:user|profile))?$/i.test(parent))return false;
+  return fields.every(f=>f.direction==="response_body" && f.matchedCount===1 && event.responseKeys.includes(f.jsonPath) &&
+    f.jsonPath.slice(0,f.jsonPath.lastIndexOf("."))===parent &&
+    ((f.dataType==="cn_phone" && /^(?:mobile|phone|phonenumber|mobilephone)$/.test(leaf(f.jsonPath))) ||
+     (f.dataType==="china_id_card" && /^(?:idnumber|idcard|idcardno|identityno)$/.test(leaf(f.jsonPath))) ||
+     (f.dataType==="email" && leaf(f.jsonPath)==="email")));
+}
+
+export function bindingIssuance(event:IngestEvent, fields:IngestFinding[]) {
+  const {rawPath,normalizedPath,requestKeys:request,responseKeys:response}=event;
+  if (event.method!=="POST" || event.statusCode!==200 || rawPath!==normalizedPath ||
+    event.responseValuesIncomplete || event.ephemeralRaw?.truncated || event.securitySignals.length ||
+    !request.includes("$.wxLoginCode") || response.length>=500 || response.some(k=>k.includes("["))) return false;
+  const pair=/\/binding\/query-user\/?$/.test(rawPath) && request.includes("$.phoneCode") &&
+    response.includes("$.data.session.expiresIn") && response.includes("$.data.session.user.id");
+  const single=/\/binding\/verify-password-and-bind\/?$/.test(rawPath) &&
+    request.includes("$.account") && request.includes("$.password") && response.includes("$.data.user.id");
+  if (!pair && !single) return false;
+  const expected=pair?["$.data.session.accessToken","$.data.session.refreshToken"]:["$.data.token"];
+  return fields.length===expected.length && expected.every(k=>response.includes(k) &&
+    fields.some(f=>f.jsonPath===k && f.dataType==="jwt" && f.matchedCount===1)) &&
+    !response.some(k=>/token$/i.test(k) && !expected.includes(k));
+}
+
 export function observedCredentialContext(event:Pick<IngestEvent,"method"|"statusCode"|"responseKeys"|"maskedResponseSnippet"|"requestKeys"|"responseValuesIncomplete">,
   path:string,fields:IngestFinding[],findings:IngestFinding[]):RiskReview|null {
-  if (!fields.length) return null;
+  if (!fields.length || event.responseValuesIncomplete) return null;
+  const exchange = /\/(?:session\/(?:create|renew|refresh)|oauth2\/token|auth\/(?:exchange|refresh-session))\/?$/i.test(path);
   // A provider name alone is not evidence of successful code exchange.
-  if(/\/(?:auth|oauth2?|oidc)\/(?:(?:wechat|weixin|wx|google|github|apple|sso|oidc)(?:\/callback)?|callback)\/?$/i.test(path)){
-    if(event.method!=="POST" || ![200,201].includes(event.statusCode) || event.responseValuesIncomplete ||
-      /(?:unbind|export|list)/i.test(path) || !event.requestKeys.some(k=>/^\$\.(?:code|authorization_?code|id_?token)$/i.test(k)) ||
+  if(exchange || /\/(?:auth|oauth2?|oidc)\/(?:(?:wechat|weixin|wx|google|github|apple|sso|oidc)(?:\/callback)?|callback)\/?$/i.test(path)){
+    if(event.method!=="POST" || ![200,201].includes(event.statusCode) ||
+      /(?:unbind|export|list)/i.test(path) || !event.requestKeys.some(k=>/^\$\.(?:code|authorization_?code|id_?token)$/i.test(k) ||
+        (exchange && /^\$\.refresh_?token$/i.test(k))) ||
       fields.some(f=>f.dataType!=="jwt" || f.matchedCount!==1) || fields.length>2)return null;
     const access=fields.find(f=>/^\$(?:\.data)?\.access_?token$/i.test(f.jsonPath));
     if(!access)return null;
@@ -227,7 +311,7 @@ export function observedCredentialContext(event:Pick<IngestEvent,"method"|"statu
         !/^(?:access|refresh)_?token$/i.test(k.slice(prefix.length))))) ||
       names.filter(n=>n==="accesstoken").length!==1 || names.filter(n=>n==="refreshtoken").length>1 ||
       !names.includes("expiresin") || !(names.includes("refreshtoken") || names.includes("tokentype")))return null;
-    return {confidence:"watch",reason:"第三方授权成功，单组会话令牌与有效期同层返回。"};
+    return {confidence:"watch",reason:"授权交换响应中仅见单组会话令牌，含同层有效期信息。"};
   }
   return credentialContext(event.method,path,event.statusCode,[...new Set(fields.map(f=>f.dataType))],
     fields.map(f=>f.jsonPath),event.maskedResponseSnippet,

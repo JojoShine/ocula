@@ -67,8 +67,9 @@ var (
 		"x-management-nonce":     regexp.MustCompile(`(?i)^[0-9a-f]{32}$`),
 	}
 
-	passwordKeyRegex = regexp.MustCompile(`(?i)(?:^|[_.-])(pass(?:word|wd)?|pwd|login_?pass|user_?pass|new_?pass(?:word|wd)?|old_?pass(?:word|wd)?|confirm_?pass(?:word|wd)?)(?:$|[_.-])`)
-	secretKeyRegex   = regexp.MustCompile(`(?i)(?:^|[_.-])(secret(?:_?key)?|access_?key_?secret|private_?key|api_?secret|client_?secret|app_?secret|signing_?key|master_?key|token_?secret|ak_?secret|sk)(?:$|[_.-])`)
+	passwordKeyRegex  = regexp.MustCompile(`(?i)(?:^|[_.-])(pass(?:word|wd)?|pwd|login_?pass|user_?pass|new_?pass(?:word|wd)?|old_?pass(?:word|wd)?|confirm_?pass(?:word|wd)?)(?:$|[_.-])`)
+	passwordStatusKey = regexp.MustCompile(`(?i)^(?:ispass|(?:is|has|need|needs|require|requires|enable|disable|allow|use)(?:password|pwd|passwd)|(?:pass|password|passwd|pwd)(?:enabled|disabled|required|status|flag|switch|isset|expired|expiresat|updatedat|changedat|retrycount|errorcount)|(?:password|passwd|pwd)(?:minlength|maxlength|length|strength|set|policyid))$`)
+	secretKeyRegex    = regexp.MustCompile(`(?i)(?:^|[_.-])(secret(?:_?key)?|access_?key_?secret|private_?key|api_?secret|client_?secret|app_?secret|signing_?key|master_?key|token_?secret|ak_?secret|sk)(?:$|[_.-])`)
 
 	alreadyMaskedRegex = regexp.MustCompile(`(\*{3,}|\[REDACTED[^\]]*\])`)
 
@@ -83,6 +84,7 @@ var (
 )
 
 type DetectedMatch struct {
+	identifier   [32]byte
 	KeyEvidence  string
 	DataType     string
 	Level        string
@@ -130,7 +132,7 @@ func camelToSnake(key string) string {
 // Audit decisions such as annexInfoVo.houseProperty.isPass are not passwords.
 // Keep the redaction check independent from the finding.
 func passStatus(key string) bool {
-	return strings.EqualFold(key, "isPass") || strings.EqualFold(key, "is_pass") || strings.EqualFold(key, "is-pass")
+	return passwordStatusKey.MatchString(strings.ReplaceAll(strings.ReplaceAll(key, "_", ""), "-", ""))
 }
 
 func isPasswordKey(key string) bool {
@@ -144,7 +146,7 @@ func isSecretKey(key string) bool {
 	if key == "" {
 		return false
 	}
-	return secretKeyRegex.MatchString(key) || secretKeyRegex.MatchString(camelToSnake(key))
+	return cloudSecretName.MatchString(key) || secretKeyRegex.MatchString(key) || secretKeyRegex.MatchString(camelToSnake(key))
 }
 
 // IsValidChinaIDCard validates an 18-digit Mainland China ID card number
@@ -385,6 +387,7 @@ func detectSensitiveInString(raw, fieldKey string, stats *responseStats) []Detec
 		matches = append(matches, DetectedMatch{
 			DataType:     protocol.DataTypeAliyunAK,
 			Level:        SensitiveLevelMap[protocol.DataTypeAliyunAK],
+			identifier:   sha256.Sum256([]byte(m)),
 			MaskedSample: stats.mask(protocol.DataTypeAliyunAK, m),
 		})
 	}
@@ -393,6 +396,7 @@ func detectSensitiveInString(raw, fieldKey string, stats *responseStats) []Detec
 		matches = append(matches, DetectedMatch{
 			DataType:     protocol.DataTypeAWSAK,
 			Level:        SensitiveLevelMap[protocol.DataTypeAWSAK],
+			identifier:   sha256.Sum256([]byte(m)),
 			MaskedSample: stats.mask(protocol.DataTypeAWSAK, m),
 		})
 	}
@@ -469,6 +473,9 @@ func SanitizeText(input string) string {
 		input = out
 	}
 	out := input
+	if strings.ContainsAny(input, "?&") {
+		out = signedParameter.ReplaceAllString(input, "${1}[REDACTED]")
+	}
 
 	// 1. PEM private keys
 	out = pemPrivateKeyRegex.ReplaceAllStringFunc(out, func(m string) string {
@@ -526,6 +533,7 @@ func truncateUTF8(s string, maxChars int) string {
 }
 
 type findingAggregator struct {
+	seen  map[string]map[[32]byte]bool
 	order []string
 	items map[string]*protocol.IngestFinding
 }
@@ -538,6 +546,18 @@ func newFindingAggregator() *findingAggregator {
 
 func (a *findingAggregator) add(direction, jsonPath string, m DetectedMatch) {
 	key := direction + "::" + jsonPath + "::" + m.DataType + "::" + m.KeyEvidence
+	if direction == protocol.DirectionResponseBody && m.identifier != ([32]byte{}) {
+		if a.seen == nil {
+			a.seen = make(map[string]map[[32]byte]bool)
+		}
+		if a.seen[key] == nil {
+			a.seen[key] = make(map[[32]byte]bool)
+		}
+		if a.seen[key][m.identifier] {
+			return
+		}
+		a.seen[key][m.identifier] = true
+	}
 	if existing, ok := a.items[key]; ok {
 		existing.MatchedCount++
 		return
@@ -625,10 +645,13 @@ func inspectJSONPayload(payload any, direction string, stats *responseStats) (fi
 		return masked
 	}
 
-	var walk func(node any, path string, fieldKey string) any
-	walk = func(node any, path string, fieldKey string) any {
+	var walk func(node any, path, fieldKey, uploadURL string) any
+	walk = func(node any, path, fieldKey, uploadURL string) any {
 		switch v := node.(type) {
 		case string:
+			if direction == protocol.DirectionResponseBody && agg.inspectResource(v, path, fieldKey, stats) {
+				return "[SIGNED_URL]"
+			}
 			for _, m := range detectSensitiveInString(v, fieldKey, stats) {
 				agg.add(direction, path, m)
 			}
@@ -660,10 +683,15 @@ func inspectJSONPayload(payload any, direction string, stats *responseStats) (fi
 			arrayPath := path + "[*]"
 			out := make([]any, len(v))
 			for i, item := range v {
-				out[i] = walk(item, arrayPath, fieldKey)
+				out[i] = walk(item, arrayPath, fieldKey, "")
 			}
 			return out
 		case map[string]any:
+			_, hasCredential := v["x-oss-credential"]
+			formKind := ""
+			if hasCredential && uploadURL != "" && stats != nil && !stats.incomplete {
+				formKind = ossPostResource(uploadURL, v)
+			}
 			out := make(map[string]any, len(v))
 			sortedKeys := make([]string, 0, len(v))
 			for k := range v {
@@ -679,9 +707,25 @@ func inspectJSONPayload(payload any, direction string, stats *responseStats) (fi
 					keySet[nextPath] = struct{}{}
 					keyOrder = append(keyOrder, truncateUTF8(nextPath, 256))
 				}
-				out[k] = walk(v[k], nextPath, k)
+				if formKind != "" {
+					switch k {
+					case "x-oss-credential":
+						agg.add(direction, nextPath, DetectedMatch{DataType: formKind, Level: protocol.LevelL2, MaskedSample: "[SIGNED_POST]"})
+						out[k] = "[SIGNED_POST]"
+						continue
+					case "policy", "x-oss-signature":
+						// Opaque encodings can contain unrelated digit sequences.
+						out[k] = "[REDACTED_SECRET]"
+						continue
+					}
+				}
+				var endpoint string
+				if direction == protocol.DirectionResponseBody && k == "fields" && v["method"] == "POST" {
+					endpoint, _ = v["url"].(string)
+				}
+				out[k] = walk(v[k], nextPath, k, endpoint)
 				// Inspect before redacting so JWTs and nested findings remain detectable.
-				if sessionField.MatchString(k) {
+				if sessionField.MatchString(k) || k == "x-oss-signature" || (hasCredential && k == "policy") {
 					out[k] = "[REDACTED_SECRET]"
 				}
 			}
@@ -691,7 +735,7 @@ func inspectJSONPayload(payload any, direction string, stats *responseStats) (fi
 		}
 	}
 
-	masked = walk(payload, "$", "")
+	masked = walk(payload, "$", "", "")
 	return agg.list(), keyOrder, masked
 }
 
@@ -736,7 +780,8 @@ func inspectBodyText(bodyText string, direction string, maxSnippetLen int, stats
 		agg.add(direction, "$raw", m)
 	}
 	sanitized := SanitizeText(trimmed)
-	if (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) && strings.Contains(trimmed, "\\u") {
+	if (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) &&
+		(strings.Contains(trimmed, "\\u") || strings.Contains(trimmed, "x-oss-") || strings.Contains(trimmed, `"policy"`)) {
 		sanitized = "[REDACTED_SECRET]"
 	}
 	return agg.list(), []string{}, truncateUTF8(sanitized, maxSnippetLen)
@@ -1100,7 +1145,7 @@ func BuildEvent(ex HTTPExchange) protocol.IngestEvent {
 	}
 
 	// 4. Inspect Response Body
-	stats := &responseStats{phones: make(map[string]struct{}), hashes: make(map[string]struct{}), incomplete: ex.Truncated}
+	stats := &responseStats{occurred: occurred, phones: make(map[string]struct{}), hashes: make(map[string]struct{}), incomplete: ex.Truncated}
 	resFindings, resKeys, maskedSnippet := inspectBodyText(ex.ResponseBody, protocol.DirectionResponseBody, DefaultMaxSnippetLen, stats)
 	phoneCount := len(stats.phones)
 	knownPolicy := isReviewedPasswordPolicyResponse(host, method, rawPath, ex.StatusCode, ex.ResponseBody)

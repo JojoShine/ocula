@@ -563,7 +563,7 @@ func TestBusinessIDsNotPaymentCards(t *testing.T) {
 }
 
 func TestAdmissionStatusIsNotAPassword(t *testing.T) {
-	for _, key := range []string{"isPass", "is_pass", "is-pass", "IS_PASS"} {
+	for _, key := range []string{"isPass", "is_pass", "is-pass", "IS_PASS", "isPassword", "passStatus", "pass_flag", "pwdRequired", "passwordRetryCount"} {
 		if isWeakPasswordFieldKey(key) {
 			t.Fatal("status sent to password check")
 		}

@@ -22,6 +22,27 @@ export interface BuiltinRiskRuleSeed {
 }
 
 export const BUILTIN_RISK_RULES: BuiltinRiskRuleSeed[] = [
+  {
+    code: "SIGNED_URL_LIFETIME", name: "资源签名有效期超过 24 小时",
+    description: "OSS V1 按采集时的剩余时长计算，OSS V4 与 S3 按签名声明的时长计算。OSS 直传表单按签发时间和策略到期时间计算。实际访问权限另行核实。",
+    remediation: "按业务需要缩短有效期，访问时重新为单个对象签发链接或上传表单。",
+    category:"secret_leak", severity:"medium", owaspApiTag:"API2:2023",
+    cveId:null, enabled:true, isBuiltin:true, inTheWild:false, ruleConfigJson:{},
+  },
+  {
+    code: "SIGNED_URL_SCOPE", name: "资源签名链接授权范围待核实",
+    description: "链接指向桶、列表或管理操作，或签名范围与对象存储服务不一致。尚未验证实际权限。",
+    remediation: "核对签发对象、操作和签名范围，限制到业务需要的单个对象。",
+    category:"secret_leak", severity:"high", owaspApiTag:"API5:2023",
+    cveId:null, enabled:true, isBuiltin:true, inTheWild:false, ruleConfigJson:{},
+  },
+  {
+    code: "CLOUD_ACCESS_SECRET", name: "响应疑似包含云访问密钥 Secret",
+    description: "响应中命中非占位的云密钥 Secret 字段或含此类参数的资源地址，未尝试使用密钥。",
+    remediation: "检查返回模型及签名生成逻辑，移除 Secret。确认泄露后立即停用并轮换对应密钥，复查调用审计。",
+    category:"secret_leak", severity:"critical", owaspApiTag:"API3:2023",
+    cveId:null, enabled:true, isBuiltin:true, inTheWild:false, ruleConfigJson:{},
+  },
   ...BEHAVIOR_RULES.map(rule => ({ ...rule, mode:["BEHAVIOR_PAGED","BEHAVIOR_DOWNLOAD"].includes(rule.code)?"observe" as const:"enforce" as const, cveId: null, enabled: true, isBuiltin: true, ruleConfigJson: {} })),
   {
     code: "UNAUTH_SENSITIVE_PLAINTEXT",

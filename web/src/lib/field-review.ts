@@ -3,7 +3,7 @@ import { z } from "zod";
 import { ambiguousNumber, businessIdentifier, passwordMetadata } from "./risk-review";
 import type { IngestFinding } from "./protocol";
 
-export const detectorVersion="field-20261218.2";
+export const detectorVersion="field-20261221.1";
 export const visibleFields = {reviewState:{in:["active","confirmed"]}};
 export const fieldSelection=z.object({id:z.string().min(1).max(128),revision:z.number().int().nonnegative()}).strict();
 type Signal=Pick<SensitiveField,"dataType"|"direction"|"jsonPath">;
@@ -23,6 +23,8 @@ export function fieldConcern(f:Signal,resource:string,path:string) {
   const body=d==="request_body"||d==="response_body";
   if(body && t==="password" && passwordMetadata(p))return "密码配置或状态字段";
   if((t==="cn_phone"||t==="bank_card"||t==="china_id_card")){
+    if(body && t!=="china_id_card" && /\.(?:correlation|span|event|message|job|ticket|audit|log|sequence)[_-]?(?:id|no|number)$/i.test(p))
+      return "业务流水或追踪编号匹配号码格式，需核实字段用途";
     if(body && businessIdentifier(p)) return "业务编号与敏感号码特征重叠";
     if(d==="header" && /(?:^|\.)(?:traceparent|(?:x-)?(?:request|trace|correlation)-id)$/i.test(p))return "追踪标识中的数字";
     if(p==="$raw" || ambiguousNumber(p,t))return "非结构化文本或链接中的数字";
