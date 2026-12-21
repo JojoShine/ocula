@@ -17,12 +17,17 @@ export function correlate(incoming:Observation[], open:Anchor[]):Batch[] {
   return batches.filter(b=>b.signals.length);
 }
 
-type ActiveSignal = Pick<IncidentSignal,"kind"|"lastSeenAt"|"failures"|"uncertain"|"reopenCount">;
+type ActiveSignal = Pick<IncidentSignal,"kind"|"lastSeenAt"|"failures"|"uncertain"|"reopenCount"> & Partial<Pick<IncidentSignal,"detail"|"severity">>;
 export function signalUpdate(old:ActiveSignal,next:Observation|undefined,missing:boolean,at:Date) {
   if (!next && old.kind==="traffic" && missing) return old.uncertain ? null : {uncertain:true};
   // A fact can be fixed and reopened between two polls without ever appearing inactive.
   if (!next || next.reopenCount!==old.reopenCount) return {endedAt:at,uncertain:false};
-  if (next.lastSeenAt<=old.lastSeenAt && !old.uncertain) return null;
+  if (next.lastSeenAt<=old.lastSeenAt && !old.uncertain) {
+    // Dismissing one record or merging late evidence can change a group without a newer timestamp.
+    if ((old.kind==="external"||old.kind==="risk") && (old.detail!==next.detail||old.severity!==next.severity))
+      return {detail:next.detail,severity:next.severity,...(old.kind==="external"&&{title:next.title})};
+    return null;
+  }
   const update = {lastSeenAt:next.lastSeenAt,uncertain:false};
   if (old.kind==="traffic" && (old.failures??0)>=(next.failures??0)) return update;
   return {...update,observedAt:next.lastSeenAt,detail:next.detail,severity:next.severity,
@@ -44,11 +49,16 @@ export function summarize(signals:Evidence[]) {
 }
 
 type Serialized<T> = { [K in keyof T]: T[K] extends Date ? string : T[K] extends Date|null ? string|null : T[K] };
-export type IncidentRow = Serialized<Incident> & ReturnType<typeof summarize> & { count:number; uncertain:boolean };
+export type RiskReview = {
+  title:string; status:string; severity:string; code:string; canOpen:boolean;
+  reason?:string; reviewedAt?:string;
+};
+export type ReviewedSignal = IncidentSignal & {review?:RiskReview};
+export type IncidentRow = Serialized<Incident> & ReturnType<typeof summarize> & { count:number; activeCount:number; uncertain:boolean; closureHint:boolean };
 export type IncidentDetail = IncidentRow & {
   wecom?:{configured:boolean;link:boolean};
   allowed:string[];
   members:{username:string;role:string}[];
   activities:(Serialized<Pick<IncidentActivity,"id"|"at"|"actor"|"action"|"body"|"delivery">> & {emails:{delivery:string}[]})[];
-  diagnosis:Awaited<ReturnType<typeof import("./incident-diagnosis").incidentDiagnosis>>; signals:Serialized<IncidentSignal>[]; related:Pick<Incident,"id"|"businessName">[] };
+  diagnosis:Awaited<ReturnType<typeof import("./incident-diagnosis").incidentDiagnosis>>; signals:Serialized<ReviewedSignal>[]; related:Pick<Incident,"id"|"businessName">[] };
 export type IncidentPage = { rows:IncidentRow[]; page:number; total:number };

@@ -47,6 +47,9 @@ export async function recovery(tx:Tx,item:Watched,at:Date,traffic:Traffic) {
     }
     evidence.push("观察期内采集有数据，未再记录同一对象的异常，需人工复核");
   }
+  const external=item.signals.filter(s=>s.kind==="external").length;
+  if (external && await tx.incidentActivity.count({where:{incidentId:item.id,action:"externalDismiss"}})!==external)
+    return {ok:false,message:"外部告警缺少可自动核验的恢复依据，请管理员回查来源后手动结案"};
   const facts=item.signals.filter(s=>s.kind==="risk");
   if (facts.length) {
     const count=await tx.riskFact.count({where:{id:{in:facts.map(s=>s.sourceId)},status:{in:["fixed","false_positive","accepted","mitigated"]}}});

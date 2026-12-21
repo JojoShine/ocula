@@ -3,11 +3,14 @@
 import {useEffect,useState} from "react";
 import {Check,Logs,Network,ScanLine,ShieldCheck,UsersRound} from "lucide-react";
 import {appPath} from "@/lib/app-path";
-import {feedNames,providers,type Provider} from "@/lib/alert-providers";
-import {apiFetch,formatDateTime,FACT_STATUS_LABEL,SEVERITY_LABEL,type PaginationMeta} from "@/lib/ui-types";
+import {feedNames,providers,probeRule,probeReasons,type Provider} from "@/lib/alert-providers";
+import {apiFetch,formatDateTime,FACT_STATUS_LABEL,SEVERITY_BADGE_CLASS,SEVERITY_LABEL,type PaginationMeta} from "@/lib/ui-types";
 import { Pagination, PageViewport, usePageData } from "./ui/Pagination";
+import {Select} from "./ui/Select";
 import {Input} from "./ui/Input";
 import {ConfirmButton} from "./ui/ConfirmDialog";
+
+import {guidance,platformLevel} from "@/lib/external-guidance";
 
 const api="/api/v1/external-alerts";
 const icons={crowdsec:UsersRound,crs:ShieldCheck,zap:ScanLine,suricata:Network,sigma:Logs};
@@ -18,9 +21,9 @@ const instructions:Record<Provider,string>={
   suricata:"导入 Suricata EVE JSON 或逐行 JSON。只接收 event_type 为 alert 的事件，其他记录跳过。",
   sigma:"接收 SIEM 导出的 Sigma 命中事件。必填 rule_id、timestamp，可选 event_id、level、host、port、method、path、status。请勿上传规则 YAML。",
 };
-const states={pending:"待研判",linked:"已关联",dismissed:"已忽略"};
+const states={pending:"待研判",observing:"探测观察",linked:"已关联",dismissed:"已忽略",archived:"已归档"};
 type Endpoint={id:string;method:string;normalizedPath:string;observedPort:number;asset:{host:string};business:{name:string}|null};
-type Row={id:string;ruleKey:string;level:string;host:string|null;port:number|null;method:string|null;path:string|null;
+type Row={probeSignal?:number|null;mutedUntil?:string|null;sourceIp?:string|null;sourceBasis?:"peer"|"proxy"|null;matchContext:string|null;provider:Provider;id:string;ruleKey:string;level:string;host:string|null;port:number|null;method:string|null;path:string|null;
   observedAt:string|null;receivedAt:string;httpStatus:number|null;factId:string|null;fact:{status:string;endpoint:Endpoint}|null};
 type Page={pending:Record<string,number>;rows:Row[];counts:Record<string,number>;pagination:PaginationMeta;feed:{enabled:boolean;revision:number;lastPushAt:string|null}};
 type Choices={rows:Endpoint[];exact:boolean;pagination:PaginationMeta};
@@ -30,6 +33,35 @@ const action="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium h
 const primary="rounded-lg bg-cyan-700 px-3 py-2 text-xs font-medium text-white hover:bg-cyan-800 disabled:opacity-50";
 const describe=(e:Endpoint)=>[e.business?.name,e.method,e.asset.host+(e.observedPort?":"+e.observedPort:"")+e.normalizedPath].filter(Boolean).join(" · ");
 const message=(e:unknown)=>e instanceof Error?e.message:"操作失败，请重试";
+
+type Decision={until?:string|null;remaining?:number;outcome?:string;token?:string;factId?:string};
+function dismissalNotice(result:Decision){
+  if(result.remaining)return "已忽略本条，同组还有 "+result.remaining+" 条待核对。";
+  switch(result.outcome){
+    case "closed":return "已忽略本条，关联事件已自动结案。";
+    case "otherSignals":return "本组已处理完，事件仍有其他信号。";
+    case "review":return "本组已处理完，事件还涉及其他处置记录，需单独复核。";
+    case "alreadyClosed":return "已忽略本条，关联事件此前已结案。";
+    default:return "已忽略本条告警。";
+  }
+}
+
+export function ThirdPartyAlertsTab({onFact}:{onFact:(id:string)=>void}){
+  const [view,change]=useState("pending");
+  return <div className="min-w-0 space-y-4">
+    <div className="flex flex-wrap items-center gap-2" role="group" aria-label="第三方告警视图">
+      {Object.entries({pending:"待核对目标",observing:"探测观察",sources:"来源记录与接入"}).map(([key,label])=>
+        <button key={key} className={view===key?primary:action} aria-pressed={view===key} onClick={()=>change(key)}>{label}</button>)}
+      <span className={muted}>{view==="sources"?"按来源查看已关联、已忽略和归档记录。":view==="observing"?
+        "观察和关注不生成待办。静默期间仍检查异常访问和影响证据。":"低频路径探测已移至「探测观察」。已关联接口的告警在风险研判中处置。"}</span>
+    </div>
+    {view==="sources"?<ExternalAlertsPanel onFact={onFact}/>:<PendingExternal key={view} observing={view==="observing"}/>}
+  </div>;
+}
+
+function muteNotice(result:Decision){
+  return result.until?"已静默同源同站的频次提醒至 "+formatDateTime(result.until)+"。已有待办保留。":"已解除静默。";
+}
 
 function Candidates({id,busy,link}:{id:string;busy:boolean;link:(endpointId:string)=>void}){
   const [q,search]=useState("");
@@ -54,7 +86,7 @@ function Candidates({id,busy,link}:{id:string;busy:boolean;link:(endpointId:stri
         {data.rows.map(e=><div key={e.id} className="flex flex-wrap items-center justify-between gap-2">
         <span className="break-all font-mono text-xs">{describe(e)}</span>
         <ConfirmButton compact disabled={busy} title="关联已有接口" target={describe(e)}
-          description="新风险先进入观察，同一接口和来源规则的后续证据会合并。关联不会确认风险。" confirmLabel="确认关联" onConfirm={()=>link(e.id)}>关联到风险</ConfirmButton>
+          description="关联后进入待处置。同一接口和来源规则的证据会合并，仍需人工核实影响。" confirmLabel="确认关联" onConfirm={()=>link(e.id)}>关联到风险</ConfirmButton>
       </div>)}
       </PageViewport>
       <Pagination {...data.pagination} onPageChange={turn} compact/>
@@ -89,7 +121,10 @@ export function ExternalAlertsPanel({onFact}:{onFact?:(id:string)=>void}){
   }
   function update(action:string,fields:object){
     return run(async()=>{
-      const result=await apiFetch<{token?:string;factId?:string}>(api,{method:"PATCH",body:JSON.stringify({action,...fields})});
+      const result=await apiFetch<Decision>(api,{method:"PATCH",body:JSON.stringify({action,...fields})});
+      if(action==="mute")notify(muteNotice(result));
+      if(action==="dismiss")notify(dismissalNotice(result));
+      if(action==="restore")notify("已恢复研判，事件中心将在下一轮同步时重新评估。");
       if(action==="rotate"||action==="revoke")show(result.token??"");
       if(result.factId){notify("已加入风险处置，可从「已关联」查看证据。");filter("linked");turn(1);}
     });
@@ -107,7 +142,7 @@ export function ExternalAlertsPanel({onFact}:{onFact?:(id:string)=>void}){
     <section className={panel}>
       <div>
         <h3 className="font-semibold">第三方告警</h3>
-        <p className={muted}>选择来源，查看上游引擎已检出的告警。</p>
+        <p className={muted}>系统每分钟将符合条件的告警纳入待处置风险与事件。唯一匹配时自动关联接口，目标不明确时在「安全分析 → 第三方告警」核对。检测范围与规则数见「引擎管理」。</p>
       </div>
       <div role="group" aria-label="告警来源" className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
         {providers.map(value=>{
@@ -158,32 +193,149 @@ export function ExternalAlertsPanel({onFact}:{onFact?:(id:string)=>void}){
     </section>
     <section className={panel}>
       <div className="flex flex-wrap gap-2">
-        {Object.entries(states).map(([key,name])=><button key={key} className={action+" aria-pressed:bg-cyan-500/10"} disabled={busy} aria-pressed={status===key}
+        {Object.entries(states).filter(([key])=>provider==="crowdsec"||!["archived","observing"].includes(key)).map(([key,name])=><button key={key} className={action+" aria-pressed:bg-cyan-500/10"} disabled={busy} aria-pressed={status===key}
           onClick={()=>{filter(key);turn(1);select("");}}>{name} {data?data.counts[key]??0:"—"}</button>)}
         <button className={action+" ml-auto"} disabled={busy} onClick={()=>{fail("");reload(v=>v+1);}}>刷新</button>
       </div>
       {!data?<p className={muted}>{error?"请刷新重试":"正在读取告警…"}</p>:<>
         {!data.rows.length&&<p className={muted}>{feedNames[provider]} 在此分类下暂无告警。</p>}
         <PageViewport {...data.pagination} loading={paging} className="divide-y divide-slate-200 dark:divide-slate-800">
-          {data.rows.map(r=><article key={r.id} className="py-4">
+          {data.rows.map(r=><AlertRow key={r.id} r={r} busy={busy} status={status} selected={selected} select={select} update={update} onFact={onFact}/>)}
+        </PageViewport>
+        <Pagination {...data.pagination} onPageChange={n=>{turn(n);select("");}}/>
+      </>}
+    </section>
+  </div>;
+}
+
+
+const sourceLabel=(level:string)=>SEVERITY_LABEL[level]??(level==="info"?"信息":"未上报");
+
+export function AlertExplanation({provider,rule}:{provider:string;rule:string}){
+  const info=guidance(provider,rule);
+  return <details className={muted+" rounded-lg bg-slate-500/5 px-3 py-2"}>
+    <summary className="cursor-pointer text-cyan-700 dark:text-cyan-300">命中原因、误报排查与处置</summary>
+    <p className="mt-2"><strong>评级依据</strong>　{info.priority?"按检测场景初评，实际影响需另行核实。":"沿用来源等级，未提供等级或仅为信息时按低危排队。"}</p>
+    <p><strong>检测依据</strong>　{info.signal}</p>
+    <p><strong>如何核实</strong>　{info.check}</p>
+    <p><strong>处置建议</strong>　{info.action}</p>
+  </details>;
+}
+
+function AlertRow({r,busy,status,selected,select,update,onFact}:{r:Row;busy:boolean;status:string;selected:string;
+  select:(id:string)=>void;update:(action:string,fields:object)=>void;onFact?:(id:string)=>void}){
+  const info=guidance(r.provider,r.ruleKey);
+  const probe=r.provider==="crowdsec"&&r.ruleKey===probeRule;
+  const [duration,setDuration]=useState("24");
+  const score=r.probeSignal??0;
+  const hostOnly=r.provider==="crowdsec"&&!r.path;
+  return <article className="py-3">
             <div className="flex flex-wrap items-center gap-3">
               <div className="min-w-0 flex-1 basis-60 space-y-1">
-                <p className="break-all font-medium">{feedNames[provider]} · {r.ruleKey}</p>
-                <p className={muted}>来源等级 {SEVERITY_LABEL[r.level]??(r.level==="info"?"信息":"未知")} · {r.observedAt?"发生":"接收"}于 {formatDateTime(r.observedAt??r.receivedAt)} {r.httpStatus&&" · HTTP "+r.httpStatus}</p>
-                <p className="break-all font-mono text-xs">{r.fact?describe(r.fact.endpoint):[r.method,r.host,r.port&&"端口 "+r.port,r.path].filter(Boolean).join(" ")||"待核对目标"}</p>
-                <p className={muted}>记录 {r.id.slice(0,12)} {r.fact&&" · "+FACT_STATUS_LABEL[r.fact.status]}</p>
+                <p className="break-all font-medium">{info.title}
+                  <span className={muted+" ml-2"}>{feedNames[r.provider]} · {r.ruleKey}</span>
+                </p>
+                <p className={muted}><strong>平台初评 {SEVERITY_LABEL[score>=3?"high":score?"medium":platformLevel(r.provider,r.ruleKey,r.level)]}</strong>{status==="pending"&&" · 影响待核实"} · 来源等级 {sourceLabel(r.level)} · {r.observedAt?"发生":"接收"}于 {formatDateTime(r.observedAt??r.receivedAt)} {r.httpStatus&&" · HTTP "+r.httpStatus}</p>
+                {hostOnly&&<p className="flex flex-wrap items-baseline gap-x-2 text-xs">
+                  <span>来源 IP</span>
+                  {r.sourceIp?<><strong className="break-all font-mono text-cyan-700 dark:text-cyan-300">{r.sourceIp}</strong>
+                    <span className={muted}>{r.sourceBasis==="proxy"?"可信代理还原":"连接对端，可能是网关"}</span></>:
+                    <span className={muted}>无法核实 · 缺少可验证的访问记录或来源依据</span>}
+                </p>}
+                <p className="break-all font-mono text-xs">{hostOnly&&"目标主机 "}{r.fact?describe(r.fact.endpoint):[r.method,r.host,r.port&&"端口 "+r.port,r.path].filter(Boolean).join(" ")||"待核对目标"}</p>
+                <p className={muted}>{r.matchContext??(hostOnly?"站点级告警":r.provider==="crs"?"未留存具体命中字段":"仅有来源摘要")} · 记录 {r.id.slice(0,12)} {r.fact&&" · "+FACT_STATUS_LABEL[r.fact.status]}</p>
+                {probe&&score>0&&<p className="text-xs font-medium">{probeReasons[score]} · 关联线索需核实</p>}
+                {probe&&(r.sourceIp||r.mutedUntil)&&<div className="flex flex-wrap items-center gap-2 py-1">
+                  {r.mutedUntil?<><span className={muted}>频次静默至 {formatDateTime(r.mutedUntil)}</span>
+                    <button className={action} disabled={busy} onClick={()=>update("mute",{id:r.id,hours:0})}>解除静默</button></>:
+                    <><Select ariaLabel="静默时长" className="w-28" value={duration} onChange={setDuration} disabled={busy}
+                      options={[{value:"1",label:"1 小时"},{value:"24",label:"24 小时"},{value:"168",label:"7 天"}]}/>
+                    <button className={action} disabled={busy} onClick={()=>update("mute",{id:r.id,hours:Number(duration)})}>静默同源同站</button></>}
+                  <span className={muted}>只限制后续频次提醒，保留已有待办和异常访问告警。</span>
+                </div>}
+                <AlertExplanation provider={r.provider} rule={r.ruleKey}/>
               </div>
-              {status==="pending"?<>
+              {status==="observing"?<button className={action} disabled={busy} onClick={()=>update("dismiss",{id:r.id})}>忽略本次</button>:
+              status==="archived"?<span className={muted}>观察期满，已归档</span>:status==="pending"?<>
                 <button className={primary} disabled={busy} onClick={()=>select(selected===r.id?"":r.id)}>{selected===r.id?"收起":"核对接口"}</button>
                 <button className={action} disabled={busy} onClick={()=>void update("dismiss",{id:r.id})}>忽略</button>
               </>:status==="dismissed"?<button className={action} disabled={busy} onClick={()=>void update("restore",{id:r.id})}>恢复研判</button>:
               r.factId&&onFact?<button className={action} onClick={()=>onFact(r.factId!)}>查看风险与证据</button>:"风险已移除"}
             </div>
             {selected===r.id&&<Candidates id={r.id} busy={busy} link={endpointId=>void update("link",{id:r.id,endpointId})}/>}
-          </article>)}
-        </PageViewport>
-        <Pagination {...data.pagination} onPageChange={n=>{turn(n);select("");}}/>
+          </article>;
+}
+
+type Group=Pick<Row,"sourceIp"|"sourceBasis"|"mutedUntil"|"probeSignal"|"provider"|"method"|"host"|"port"|"path"|"ruleKey">&{key:string;reason:string;severity:string;sourceLevel:string;hits:number;last:string};
+export function PendingExternal({group="",refresh,observing=false}:{group?:string;refresh?:()=>void;observing?:boolean}){
+  const [search,setSearch]=useState("");
+  const [severity,setSeverity]=useState("");
+  const [source,setSource]=useState("");
+  const [page,turn]=useState(1);
+  const [version,reload]=useState(0);
+  const [chosen,choose]=useState(group);
+  const [groupPage,rememberPage]=useState(1);
+  const [selected,select]=useState("");
+  const [busy,lock]=useState(false);
+  const [error,fail]=useState("");
+  const [notice,notify]=useState("");
+  const [data,set,paging]=usePageData<{rows:(Group|Row)[];pagination:PaginationMeta}>(page,chosen,search,severity,source,observing);
+  const params=new URLSearchParams({queue:chosen,view:observing?"observing":"pending",severity:chosen?"":severity,source,q:chosen?"":search,page:String(page),pageSize:group?"5":"10"}).toString();
+  useEffect(()=>{
+    const c=new AbortController();
+    const timer=setTimeout(()=>{
+      apiFetch<NonNullable<typeof data>>(api+"?"+params,{signal:c.signal}).then(result=>{
+        if(!c.signal.aborted){set(result);fail("");}
+      }).catch(e=>{if(!c.signal.aborted)fail(message(e));});
+    },search?180:0);
+    const refreshTimer=setTimeout(()=>reload(v=>v+1),60000);
+    return ()=>{clearTimeout(timer);clearTimeout(refreshTimer);c.abort();};
+  },[params,version,set,search]);
+  async function update(action:string,fields:object){
+    lock(true);fail("");notify("");
+    try{
+      const result=await apiFetch<Decision>(api,{method:"PATCH",body:JSON.stringify({action,...fields})});
+      if(!group&&action==="dismiss"&&(observing?data?.pagination.total===1:result.remaining===0))open("");
+      notify(action==="mute"?muteNotice(result):observing?"已忽略本次探测，后续记录仍会评估。":action==="link"?"已关联，请在待处置风险中查看。":dismissalNotice(result));
+      select("");reload(v=>v+1);refresh?.();
+    }catch(e){fail(message(e));}finally{lock(false);}
+  }
+  const open=(key:string)=>{
+    if(key)rememberPage(page);
+    choose(key);turn(key?1:groupPage);select("");notify("");
+  };
+  return <section className={panel}>
+    <div className="flex flex-wrap items-center gap-2">
+      {chosen&&!group&&<button className={action} disabled={busy} onClick={()=>open("")}>返回告警分组</button>}
+      <h3 className="font-semibold">{observing?(chosen?"探测记录":"探测来源"):chosen?"待核对告警明细":"待核对目标"} {data&&data.pagination.total+(chosen?" 条":" 组")}</h3>
+      {!chosen&&<>
+        <Input aria-label="搜索第三方告警" value={search} maxLength={120} placeholder="搜索规则、编号、主机或路径"
+          containerClassName="min-w-0 flex-1 basis-64" onChange={e=>{setSearch(e.target.value);turn(1);}}/>
+        {!observing&&<><Select ariaLabel="筛选告警来源" className="w-40" value={source} onChange={v=>{setSource(v);turn(1);}}
+          options={[{value:"",label:"全部来源"},...providers.map(value=>({value,label:feedNames[value]}))]}/>
+        <Select ariaLabel="筛选平台初评" className="w-36" value={severity} onChange={v=>{setSeverity(v);turn(1);}}
+          options={[{value:"",label:"全部初评"},...Object.entries(SEVERITY_LABEL).map(([value,label])=>({value,label}))]}/></>}
       </>}
-    </section>
-  </div>;
+      <button className={action+" ml-auto"} disabled={busy} onClick={()=>reload(v=>v+1)}>刷新告警</button>
+    </div>
+    <p className={muted}>{observing?"同源同站按告警条数统计。24 小时内第 2 条进入关注，1 小时内达 3 条或 24 小时内达 5 条升级预警。观察记录满 24 小时未升级即归档。来源不明时逐条展示。":chosen?"忽略仅作用于单条记录。若事件只包含已忽略的第三方告警，将自动结案。":"平台初评用于排序，来源等级保留原值。命中不代表漏洞已确认。"}</p>
+    {error&&<p className="text-rose-500" role="alert">{error}</p>}
+    {notice&&<p className="text-cyan-700 dark:text-cyan-300" role="status">{notice}</p>}
+    {(!data||paging)&&!error&&<p className={muted}>正在读取告警…</p>}
+    {data&&!data.pagination.total&&<p className={muted}>{observing?"暂无观察中的探测。已归档记录可在「来源记录与接入」查看。":"暂无待核对告警。"}</p>}
+    {data?.rows.map(r=>"key" in r?
+      <button key={r.key} className="flex w-full flex-wrap items-center gap-3 border-t border-slate-500/20 pt-3 text-left" onClick={()=>open(r.key)}>
+        <span className={"rounded-md px-2 py-1 text-xs font-medium "+SEVERITY_BADGE_CLASS[r.severity]}>{observing?(r.hits>1?"关注":"观察"):r.probeSignal?(r.probeSignal>=3?"高风险":"预警"):"初评 "+SEVERITY_LABEL[r.severity]}</span>
+        <span className="min-w-0 flex-1 basis-64 break-all"><strong>{guidance(r.provider,r.ruleKey).title}</strong>
+          <span className={muted+" block"}>{feedNames[r.provider]} · {r.ruleKey} · 来源等级 {sourceLabel(r.sourceLevel)} · 影响待核实</span>
+          {r.ruleKey===probeRule&&<span className="block break-all text-xs text-cyan-700 dark:text-cyan-300">
+            来源 IP {r.sourceIp??"无法核实"}{r.sourceIp&&(r.sourceBasis==="proxy"?" · 可信代理还原":" · 连接对端，可能是网关")}
+            {r.mutedUntil&&" · 频次静默至 "+formatDateTime(r.mutedUntil)}</span>}
+          <span className={muted+" block"}>{r.host&&!r.path&&"目标主机 "}{[r.method,r.host,r.port,r.path].filter(Boolean).join(" ")} · {r.reason}</span>
+        </span>
+        <span className={muted}>最近接收 {formatDateTime(r.last)}</span>
+        <span className="text-cyan-700 dark:text-cyan-300">{observing?"查看":"核对"} {r.hits} 条 →</span>
+      </button>:<AlertRow key={r.id} r={r} busy={busy} selected={selected} select={select} status={observing?"observing":"pending"} update={update}/>)}
+    {data&&data.pagination.totalPages>1&&<Pagination compact={!!group} {...data.pagination} onPageChange={n=>{select("");turn(n);}}/>}
+  </section>;
 }

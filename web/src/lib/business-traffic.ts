@@ -1,3 +1,4 @@
+import { countedErrors,serverErrorPairs } from "@/lib/server-error-pairs";
 import { Prisma } from "@prisma/client";
 import { windowMs, windowCount, type VisitBucket } from "./business-health";
 
@@ -20,7 +21,8 @@ export function businessEndpoints(db:Prisma.TransactionClient, sourcesAt?:number
       ORDER BY e."lastSeenAt" DESC,e.id`;
 }
 
-export function visitBuckets(db:Prisma.TransactionClient,at:number,count=windowCount,step=windowMs) {
+export async function visitBuckets(db:Prisma.TransactionClient,at:number,count=windowCount,step=windowMs) {
+  const pairs=await serverErrorPairs(db,new Date(at-step*count),new Date(at));
   // Only the minute chart needs response details. Keep the scheduler query unchanged.
   const details = step===60000 ? Prisma.sql`,
         count(*) FILTER (WHERE "httpStatus" BETWEEN 200 AND 299)::int AS success,
@@ -31,6 +33,6 @@ export function visitBuckets(db:Prisma.TransactionClient,at:number,count=windowC
       SELECT "endpointId", floor(extract(epoch FROM (${new Date(at)}::timestamp - "occurredAt")) / ${step/1000})::int AS "index",
         count(*)::int AS requests, count("httpStatus")::int AS known,
         count(*) FILTER (WHERE "httpStatus" BETWEEN 500 AND 599)::int AS failures${details}
-      FROM "ApiVisit" WHERE "occurredAt" > ${new Date(at-step*count)} AND "occurredAt" <= ${new Date(at)}
+      FROM "ApiVisit" v WHERE "occurredAt" > ${new Date(at-step*count)} AND "occurredAt" <= ${new Date(at)} ${countedErrors(pairs)}
       GROUP BY 1,2`;
 }

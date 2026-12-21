@@ -16,6 +16,8 @@ import {
   X,
 } from "lucide-react";
 import { RiskStatistics } from "./RiskStatistics";
+import { externalName } from "@/lib/external-guidance";
+import { AlertExplanation } from "./ExternalAlertsPanel";
 import type { OverviewTabProps } from "./OverviewTab";
 import { EndpointPackets } from "./EndpointPackets";
 import { missingLabels } from "@/lib/packet-state";
@@ -78,6 +80,8 @@ interface FactDetailDTO extends FactItem {
 }
 
 function riskTitle(fact:FactItem, evidence?:Pick<FactEvidenceDTO,"matchedDataTypes"> | null) {
+  const external=fact.source==="external"&&externalName(fact.rule.name);
+  if(external&&fact.title.startsWith(fact.rule.name))return external.title+" · "+fact.title;
   const types=evidence?.matchedDataTypes;
   const route=" ("+fact.endpoint.method+" "+fact.endpoint.normalizedPath+")";
   if (fact.status!=="confirmed" && fact.rule.code==="SECRET_KEY_RESPONSE_LEAK" && fact.review?.keyEvidence) {
@@ -193,6 +197,7 @@ export function FactsTab({
   );
   const [loadedDetail, setDetail] = useState<FactDetailDTO | null>(null);
   const detail = loadedDetail?.id === selectedId ? loadedDetail : null;
+  const guide=detail?.source==="external"&&externalName(detail.rule.name);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [kind,setKind]=useState(initialConfirmed?"confirmed":"");
   const [statusFilter, setStatusFilter] = useState(initialRuleCode || initialConfirmed ? "" : "active");
@@ -569,6 +574,10 @@ export function FactsTab({
             <X className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           </button>
         )}
+        {onNavigateTab&&<button type="button" onClick={()=>onNavigateTab("external-alerts")}
+          className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-sm font-medium hover:border-cyan-500 dark:border-slate-700">
+          第三方告警 ↗
+        </button>}
         <RiskStatistics onNavigateTab={onNavigateTab}/>
         <button
           type="button"
@@ -835,6 +844,7 @@ export function FactsTab({
                       <p className="text-xs leading-5 text-slate-500 dark:text-slate-400">同一路径的同类命中已合并展示。下方证据和处置操作仅针对选中的端口记录。</p>
                     </div>
                   )}
+                  {guide&&<AlertExplanation provider={guide.provider} rule={guide.key}/>}
                   {detail.review && (
                     <div className="text-sm leading-6 text-slate-600 dark:text-slate-300">
                       <strong className="mr-2">置信度 · {CONFIDENCE[detail.review.confidence]}</strong>
@@ -852,7 +862,7 @@ export function FactsTab({
                   )}
                   <div className="font-mono text-xs text-slate-600 dark:text-slate-400">
                     {detail.endpoint.method} {detail.asset.host}{detail.endpoint.normalizedPath}
-                    {detail.endpoint.observedPort > 0 && ` · 观测端口 ${detail.endpoint.observedPort}`} · 规则 {detail.rule.code}
+                    {detail.endpoint.observedPort > 0 && ` · 观测端口 ${detail.endpoint.observedPort}`} · 规则 {guide?detail.rule.name:detail.rule.code}
                   </div>
                 </div>
                 {onInspectInGraph && (
@@ -887,7 +897,7 @@ export function FactsTab({
                 <p className="text-slate-800 dark:text-slate-200">{detail.rule.code===AUTH_REVIEW && detail.status==="observing" ? AUTH_GUIDANCE :
                   detail.rule.code==="SECRET_KEY_RESPONSE_LEAK" && detail.status!=="confirmed" && detail.evidences[0]?.matchedDataTypes.includes("private_key")
                     ? "请由应用负责人在受控环境核对构建产物和密钥用途。确认包含有效私钥后立即撤销并轮换，移除前端材料并清理缓存。"
-                    : detail.rule.remediation}</p>
+                    : guide?guide.check+guide.action:detail.rule.remediation}</p>
               </div>
 
               <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
@@ -1057,7 +1067,7 @@ export function FactsTab({
                               </span>
                             </div>
                             {ev.packetAvailable ? (
-                              <span className="rounded border border-cyan-300 px-2 py-0.5 text-xs text-cyan-800 dark:border-cyan-800 dark:text-cyan-200">脱敏报文可查</span>
+                              <span className="rounded border border-cyan-300 px-2 py-0.5 text-xs text-cyan-800 dark:border-cyan-800 dark:text-cyan-200">已留存报文 · 按权限查看明文</span>
                             ) : ev.businessAvailable ? (
                               <span className="rounded border border-cyan-300 px-2 py-0.5 text-xs text-cyan-800 dark:border-cyan-800 dark:text-cyan-200">业务原值可查</span>
                             ) : ev.ephemeralAvailable ? (
@@ -1125,6 +1135,7 @@ export function FactsTab({
       {detail && (
         <EvidenceDetailDrawer
           factId={detail.id}
+          endpointId={detail.endpointId}
           requestMethod={detail.endpoint.method}
           requestPath={detail.endpoint.normalizedPath}
           evidences={detail.evidences}

@@ -1,7 +1,10 @@
+import { externalName } from "./external-guidance";
 import { flushAlertMail } from "./alert-mail";
 import { flushMail, flushDiscoveryMail } from "./incident-mail";
 import { advanceWorkflows } from "./incident-recovery";
 import { flushNotifications, record, team } from "./incident-notifications";
+import { digest } from "./external-alerts";
+import { externalSignal, reconcileAlerts } from "./external-triage";
 import { getAdminCredentials } from "./auth";
 import type { Incident, Prisma } from "@prisma/client";
 import { assignEndpoint, businessRule } from "./business";
@@ -35,7 +38,16 @@ async function observations(tx:Prisma.TransactionClient, at:Date) {
   const signals:Observation[] = [];
   const {systems,endpoints,rows}=await trafficSnapshot(tx,at);
   const traffic=new Map(rows.map(r=>[r.system.id,r.windows]));
-  if (!systems.length) return {systems,signals,pending,traffic};
+  // Keep unassigned findings visible to administrators without fabricating inventory or granting team access.
+  const unassigned=(host:string|null,key:string)=>{
+    const id="unassigned:"+digest(host??key);
+    if(!systems.some(s=>s.id===id))systems.push({id,name:"待归属 · "+(host??"目标未知"),owner:"",importance:"一般",rules:[]});
+    return id;
+  };
+  for (const g of await reconcileAlerts(tx,at)) {
+    signals.push({...noTraffic,businessId:unassigned(g.host,g.key),kind:"external",sourceId:g.key,fingerprint:"external:"+g.key,
+      reopenCount:null,resource:null,endpoints:[],openedAt:g.first,lastSeenAt:g.last,...externalSignal(g)});
+  }
   for (const {system,current,previousRate,abnormalWindows,paths} of rows) {
     if (current.known<thresholds.known) pending.add(system.id);
     if (!abnormalWindows) continue;
@@ -49,17 +61,20 @@ async function observations(tx:Prisma.TransactionClient, at:Date) {
   }
 
   const facts = await tx.riskFact.findMany({where:ACTIONABLE_FACT_WHERE,select:{
-    id:true,title:true,endpointId:true,severity:true,firstSeenAt:true,lastSeenAt:true,
+    id:true,title:true,endpointId:true,severity:true,firstSeenAt:true,lastSeenAt:true,source:true,
+    endpoint:{select:{method:true,normalizedPath:true,observedPort:true,asset:{select:{host:true}}}},
     occurrenceCount:true,reopenCount:true,rule:{select:{name:true}},
   }});
   for (const f of facts) {
     const endpoint = endpoints.get(f.endpointId);
-    if (!endpoint) continue;
+    const host=f.endpoint.asset.host;
+    const guide=f.source==="external"&&externalName(f.rule.name);
+    const businessId=endpoint?.businessId??unassigned(host,f.id);
     signals.push({
-      ...noTraffic,businessId:endpoint.businessId,reopenCount:f.reopenCount,sourceId:f.id,fingerprint:"risk:"+f.id,kind:"risk",
+      ...noTraffic,businessId,reopenCount:f.reopenCount,sourceId:f.id,fingerprint:"risk:"+f.id,kind:"risk",
       openedAt:f.reopenCount?f.lastSeenAt:f.firstSeenAt,lastSeenAt:f.lastSeenAt,
-      severity:f.severity,title:f.title,resource:null,endpoints:[pathName(endpoint)],
-      detail:`${f.rule.name} · 累计命中 ${f.occurrenceCount} 次 · 复发 ${f.reopenCount} 次`,
+      severity:f.severity,title:guide&&f.title.startsWith(f.rule.name)?guide.title+" · "+f.title:f.title,resource:null,endpoints:[pathName(endpoint??{...f.endpoint,host})],
+      detail:`${f.source==="external"?"第三方告警 · ":""}${f.rule.name} · 累计命中 ${f.occurrenceCount} 次 · 复发 ${f.reopenCount} 次`,
     });
   }
 
@@ -91,8 +106,8 @@ const identity = (businessId:string, kind:string, id:string)=>JSON.stringify([bu
 export async function initialDispatch(tx:Prisma.TransactionClient,businessId:string,owner:string,signals:{kind:string}[],at:Date) {
   const members=await team(tx,businessId);
   const assignee=owner===getAdminCredentials().username || members.some(m=>m.username===owner)?owner:null;
-  const risk=signals.some(s=>s.kind==="risk"||s.kind==="observation");
-  const operational=signals.some(s=>s.kind!=="risk");
+  const risk=signals.some(s=>s.kind==="risk"||s.kind==="external"||s.kind==="observation");
+  const operational=signals.some(s=>s.kind!=="risk"&&s.kind!=="external");
   const recipients=members.filter(m=>m.role==="owner" || (risk && m.role==="security") ||
     (operational && m.role==="ops")).map(m=>m.username);
   return {
@@ -109,6 +124,7 @@ export async function syncIncidents(now=Date.now()) {
     if (!lock.acquired) return;
     const {systems,signals,pending,traffic} = await observations(tx,at);
     const incoming = new Map(signals.map(s=>[identity(s.businessId,s.kind,s.sourceId),s]));
+    // Manually closed incidents still consume their ongoing signals until the episode ends.
     const open = await tx.incident.findMany({where:{endedAt:null},include:{signals:{where:{endedAt:null}}}});
     const remaining = [];
     for (let incident of open) {
@@ -132,10 +148,10 @@ export async function syncIncidents(now=Date.now()) {
         if (next && next.lastSeenAt>latest) latest=next.lastSeenAt;
       }
       if (!active || latest>incident.lastSeenAt) await tx.incident.update({
-        where:{id:incident.id},data:{lastSeenAt:latest,endedAt:active?null:at},
+        where:{id:incident.id},data:{lastSeenAt:latest,endedAt:active?null:at,...(!active && {revision:{increment:1}})},
       });
-      if (!active) await record(tx,incident,"inactive","所有信号已结束，请核实修复并开始恢复观察",at);
-      if (active) remaining.push({...incident,lastSeenAt:latest});
+      if (!active) await record(tx,incident,"inactive",incident.stage==="closed"?"手动结案后，所有信号已结束":"所有信号已结束，请核实修复并开始恢复观察",at);
+      if (active && incident.stage!=="closed") remaining.push({...incident,lastSeenAt:latest});
     }
     for (const batch of correlate([...incoming.values()],remaining)) {
       const business = systems.find(s=>s.id===batch.businessId)!;
@@ -144,18 +160,19 @@ export async function syncIncidents(now=Date.now()) {
       const lastSeenAt = rows.reduce((max,s)=>s.lastSeenAt>max?s.lastSeenAt:max,existing?.lastSeenAt??batch.openedAt);
       const data = {lastSeenAt,signals:{createMany:{data:rows}}};
       if (existing) {
-        await tx.incident.update({where:{id:existing.id},data});
+        await tx.incident.update({where:{id:existing.id},data:{...data,revision:{increment:1}}});
         const members=await team(tx,existing.businessId);
-        const extra=members.filter(m=>rows.some(s=>m.role===(s.kind==="risk"?"security":"ops"))).map(m=>m.username);
+        const extra=members.filter(m=>rows.some(s=>m.role===(s.kind==="risk"||s.kind==="external"?"security":"ops"))).map(m=>m.username);
         await record(tx,existing,"attached","新增 "+rows.length+" 条异常信号",at,"系统",extra);
       } else {
-        const previous = await tx.incident.findFirst({
-          where:{businessId:business.id,endedAt:{not:null},signals:{some:{fingerprint:{in:rows.map(s=>s.fingerprint)}}}},
-          orderBy:{endedAt:"desc"},select:{id:true},
+        const previous = await tx.incidentSignal.findFirst({
+          where:{endedAt:{not:null},fingerprint:{in:rows.map(s=>s.fingerprint)},
+            incident:{businessId:business.id,OR:[{endedAt:{not:null}},{stage:"closed"}]}},
+          orderBy:{endedAt:"desc"},select:{incidentId:true},
         });
         const dispatch=await initialDispatch(tx,business.id,business.owner,rows,at);
         const item=await tx.incident.create({data:{...data,...dispatch.fields,businessId:business.id,businessName:business.name,
-          owner:business.owner,importance:business.importance,openedAt:batch.openedAt,previousId:previous?.id}});
+          owner:business.owner,importance:business.importance,openedAt:batch.openedAt,previousId:previous?.incidentId}});
         await dispatch.notify(item);
       }
     }

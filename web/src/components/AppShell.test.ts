@@ -71,10 +71,11 @@ it("limits the demo menu and marks it read-only without granting extra member ac
   expect(navigation({demoTabs,role:"ops"})).not.toContain("业务总览");
 });
 
-it("exposes four investigation destinations, preserving drill-down search and permissions",()=>{
+it("exposes a dedicated third-party alert destination, preserving drill-down search and permissions",()=>{
   const items=availableItems({});
   const group=(name:string)=>items.filter(i=>i.group===name).map(i=>i.label);
-  expect(group("安全分析")).toEqual(["风险研判","攻击分析","行为分析","外联分析"]);
+  expect(group("安全分析")).toEqual(["风险研判","第三方告警","攻击分析","行为分析","外联分析"]);
+  expect(availableItems({role:"ops"},true).some(i=>i.id==="external-alerts")).toBe(false);
   expect(group("资产中心")).toEqual(["业务系统","API 资产","主机设备","服务监控","主动自查"]);
   expect(group("系统设置")).toEqual(["Agent 管理","检测规则","检测引擎","协作成员"]);
   for(const id of ["graph","baselines","topology","field-review","network"] as const){

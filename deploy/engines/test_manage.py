@@ -3,14 +3,26 @@ import os
 import json
 import tarfile
 import tempfile
+import zipfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import manage
+from package import zap_rules
 
 
 class EngineTests(unittest.TestCase):
+    def test_counts_distinct_passive_scanners_only(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self.assertIsNone(zap_rules(root))
+            for n in ('one','two'):
+                with zipfile.ZipFile(root/(n+'.zap'),'w') as plugin:
+                    plugin.writestr('ZapAddOn.xml','<addon><pscanrule>shared</pscanrule><pscanrule>'+n+
+                                    '</pscanrule><ascanrule>ignored</ascanrule></addon>')
+            self.assertEqual(zap_rules(root),3)
+
     def test_edit_routes_preserves_destination_and_rolls_back(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(manage,'LIVE',Path(folder)), \
                 patch.object(manage,'UNITS',Path(folder)), patch.object(manage.shutil,'chown'), \

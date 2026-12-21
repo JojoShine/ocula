@@ -1,3 +1,4 @@
+import { countedErrors,serverErrorPairs } from "@/lib/server-error-pairs";
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { assignEndpoint,businessRule } from "./business";
@@ -79,6 +80,7 @@ export async function collect(db:DB,start:number,replay?:{agentId:string;scope:s
   const risks=await db.observationRisk.findMany({where:{firstAt:{lt:at.lt},lastAt:{gte:at.gte},status:{in:["open","confirmed","allowed"]}},
     select:{kind:true,subject:true,agentId:true,status:true,codes:true}});
   const unresolved=new Map(risks.map(r=>[r.agentId+"/"+r.kind+"/"+r.subject,r]));
+  const pairs=replay?.scope==="network"?new Map<string,string>():await serverErrorPairs(db,at.gte,at.lt,replay?.agentId);
   const visits=replay?.scope==="network"?[]:await db.$queryRaw<Visit[]>`
     SELECT v."agentId",v."occurredAt" at,v.actor,v.ip,v."sourceBasis",v."httpStatus" status,coalesce(i."logicalId",e.id) endpoint,
       e.method||' '||a.host||e."normalizedPath" api,a.host,e."observedPort",e."normalizedPath",e."businessId",v."trafficClass",
@@ -95,7 +97,7 @@ export async function collect(db:DB,start:number,replay?:{agentId:string;scope:s
     LEFT JOIN "TrafficOverride" o ON o."agentId"=v."agentId" AND o."endpointId"=v."endpointId" AND o."clientType"=v."clientType"
       AND o.category=v."trafficClass"
     LEFT JOIN "ApiIdentity" i ON i.id=e.id
-    WHERE (${replay?.agentId??""}='' OR v."agentId"=${replay?.agentId??""}) AND v."occurredAt">=${at.gte} AND v."occurredAt"<${at.lt} AND v."classReason"<>''
+    WHERE (${replay?.agentId??""}='' OR v."agentId"=${replay?.agentId??""}) AND v."occurredAt">=${at.gte} AND v."occurredAt"<${at.lt} AND v."classReason"<>'' ${countedErrors(pairs)}
       AND NOT a."inventoryExcluded" AND e."resourceKind" IN ('api','file') ORDER BY v."occurredAt",v.id LIMIT 20001`;
   for(const v of visits){
     if(!active.has(v.agentId))continue;

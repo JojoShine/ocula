@@ -8,11 +8,28 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import zipfile
+import xml.etree.ElementTree as ET
 
-ROOT = Path(sys.argv[1]).resolve()
-OUT = Path(sys.argv[2]).resolve()
-OUT.mkdir(mode=0o700, exist_ok=False)
-catalog = {}
+
+def zap_rules(directory):
+    # Count declared scanner classes once, without loading or executing plugins.
+    rules = set()
+    found = False
+    for plugin in directory.glob('*.zap'):
+        with zipfile.ZipFile(plugin) as archive:
+            if 'ZapAddOn.xml' not in archive.namelist():
+                continue
+            if archive.getinfo('ZapAddOn.xml').file_size > 2 * 1024 * 1024:
+                raise ValueError('ZAP manifest too large')
+            manifest = archive.read('ZapAddOn.xml')
+            if b'<!DOCTYPE' in manifest.upper():
+                raise ValueError('Unexpected ZAP manifest declaration')
+            found = True
+            for item in ET.fromstring(manifest).iter('pscanrule'):
+                if item.text and item.text.strip():
+                    rules.add(item.text.strip())
+    return len(rules) if found else None
 
 
 def command(*args):
@@ -35,6 +52,9 @@ def package(name, tag, versions, counts, relay_base=False):
             subprocess.run(['docker','save','-o',str(stage/'image.tar'),image],check=True)
         if name == 'zap':
             shutil.copytree(ROOT/'zap/usr/share/zaproxy',stage/'zaproxy')
+            declared = zap_rules(stage/'zaproxy/plugin')
+            if declared is not None:
+                counts[name] = declared
         if name == 'suricata':
             shutil.copyfile(ROOT/'et/et.rules',stage/'et.rules')
         if name == 'live':
@@ -65,6 +85,10 @@ def package(name, tag, versions, counts, relay_base=False):
 
 
 if __name__ == '__main__':
+    ROOT = Path(sys.argv[1]).resolve()
+    OUT = Path(sys.argv[2]).resolve()
+    OUT.mkdir(mode=0o700, exist_ok=False)
+    catalog = {}
     # Version and rule counts for this operator's reviewed input set.
     metadata = json.loads(Path(sys.argv[3]).read_text())
     for key,tag in [('runtime','runtime'),('zap','jre'),('suricata','eve'),('live',None)]:

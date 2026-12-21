@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LayoutDashboard, List, Minimize, Maximize, ArrowUpRight, HeartPulse, Radio, Workflow, ArrowRight, ChartNoAxesColumn, ChevronDown, RefreshCw } from "lucide-react";
 import { healthPage, type BusinessHealth, thresholds, windowCount, windowMs, type HealthPage, type HealthState } from "@/lib/business-health";
+import {ServerErrors,type ErrorWindow} from "./ServerErrors";
 import { WorkbenchBoard } from "./WorkbenchBoard";
 import styles from "./WorkbenchBoard.module.css";
 import { WorkbenchTasks, RecentChanges, type Brief } from "./WorkbenchTasks";
@@ -29,12 +30,13 @@ const count = (n:number)=>n.toLocaleString("zh-CN");
 const minutes = windowMs/60000;
 
 type Actions = {onOpen:(id:string)=>void; onIncidents:(business:Pick<Row,"id"|"name">)=>void};
-function Details({row,onOpen,onIncidents,onEnabled}:Actions & {row:Row;onEnabled?:()=>void}) {
+function Details({row,onOpen,onIncidents,onEnabled,errors}:Actions & {errors?:()=>void;row:Row;onEnabled?:()=>void}) {
   const {current,previousRate,abnormalWindows,paths} = row;
   return <div className="space-y-3 border-t border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950/50">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h3 className="inline-flex items-center gap-2 font-semibold"><ChartNoAxesColumn size={16}/>近 {minutes} 分钟观测</h3>
       <div className="flex flex-wrap gap-4">
+        {errors&&<button className={link} onClick={errors}>5xx 明细<ArrowRight size={15}/></button>}
         <button className={link} onClick={()=>onIncidents({id:row.id,name:row.name})}>关联事件<ArrowRight size={15}/></button>
         <button className={link} onClick={()=>onOpen(row.id)}>业务详情<ArrowRight size={15}/></button>
       </div>
@@ -73,7 +75,7 @@ function Details({row,onOpen,onIncidents,onEnabled}:Actions & {row:Row;onEnabled
   </div>;
 }
 
-function HealthSummary({data, onOpen, brief}: {data: HealthPage; onOpen: Actions["onOpen"]; brief?:Brief}) {
+function HealthSummary({data, onOpen, brief,errors}: {errors?:()=>void;data: HealthPage; onOpen: Actions["onOpen"]; brief?:Brief}) {
   const {traffic, counts} = data;
   const urgent = counts["需处理"];
   const missing = counts["监控不完整"];
@@ -101,7 +103,7 @@ function HealthSummary({data, onOpen, brief}: {data: HealthPage; onOpen: Actions
     <dl className="flex flex-wrap gap-x-6 gap-y-2 sm:gap-x-10">
       {metrics.map(metric=><div key={metric.label}>
         <dt className={muted}>{metric.label}</dt>
-        <dd className="mt-1 text-lg font-semibold tracking-tight">{metric.value}</dd>
+        <dd className="mt-1 text-lg font-semibold tracking-tight">{errors&&metric.label==="5xx 占比"?<button className={link} onClick={errors}>{metric.value} <ArrowRight size={15}/></button>:metric.value}</dd>
       </div>)}
     </dl>
   </div>;
@@ -170,6 +172,7 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,onFac
 
   const hasSystems = !!data?.counts["全部业务"];
   const ready = loaded === request;
+  const [errors,inspect]=useState<ErrorWindow>();
   const [detail,setDetail]=useState(false);
   const root=useRef<HTMLElement>(null);
   const [present,setPresent]=useState(false);
@@ -200,6 +203,7 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,onFac
     catch {setPresent(true);}
   }
   return <section ref={root} className={[styles.surface,board?styles.fit:"",present?styles.present:""].join(" ")}>
+    {errors&&<ServerErrors scope={errors} close={()=>inspect(undefined)}/>}
     <div className={styles.toolbar}>
       <div>
         <h1>{showingDetails?"运行明细":"综合看板"}</h1>
@@ -225,10 +229,10 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,onFac
     {error && <p role="alert" className="text-rose-600 dark:text-rose-300">业务指标读取失败，{data?"当前显示上次结果。":"请刷新重试。"}</p>}
     {!data && !error && <div role="status" className={panel+" flex h-56 items-center justify-center motion-safe:animate-pulse "+muted}>正在读取业务指标…</div>}
     {failed && <p role="alert" className="text-amber-700 dark:text-amber-300">待办和近期变化读取失败，请刷新或前往 <button className={link} onClick={()=>onNavigateTab("incidents")}>事件中心</button> 核查。</p>}
-    {board && data ? <WorkbenchBoard demo={!!sample} data={data} brief={brief} go={onNavigateTab} open={onOpen} task={onTask} onFact={onFact}
+    {board && data ? <WorkbenchBoard onErrors={sample?undefined:inspect} demo={!!sample} data={data} brief={brief} go={onNavigateTab} open={onOpen} task={onTask} onFact={onFact}
       filter={state=>{setFilter(state);turn(1);search("");expand("");setDetail(true);}}/> : data && <>
     {!brief && !failed && !sample && <p className={muted} role="status">正在读取未结事件…</p>}
-    <div className={panel}><HealthSummary data={data} onOpen={onOpen} brief={brief}/></div>
+    <div className={panel}><HealthSummary errors={sample?undefined:()=>inspect({at:data.at,minutes,expected:data.traffic.failures,group:"assigned"})} data={data} onOpen={onOpen} brief={brief}/></div>
     {brief && !hasSystems && <WorkbenchTasks data={brief} open={onTask} go={onNavigateTab}/>}
     {brief && !hasSystems && <RecentChanges demo={!!sample} data={brief} go={onNavigateTab}/>}
     {!hasSystems && <section>
@@ -290,7 +294,7 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,onFac
                 <ChevronDown size={16} className={open?"rotate-180":""}/>
               </span>
             </button>
-            {open && <Details row={row} onOpen={onOpen} onIncidents={onIncidents}
+            {open && <Details errors={sample?undefined:()=>inspect({at:data.at,minutes,expected:c.failures,business:id,label:row.name,group:"assigned"})} row={row} onOpen={onOpen} onIncidents={onIncidents}
               onEnabled={sample?undefined:()=>{notify(row.name);snapshot.current=0;refresh(n=>n+1);}}/>}
           </article>;
         })}

@@ -2,6 +2,7 @@
 
 import { useEffect,useState,type ReactNode } from "react";
 import { apiFetch,formatDateTime,formatTraffic } from "@/lib/ui-types";
+import {ServerErrors,type ErrorWindow} from "./ServerErrors";
 import { Select } from "./ui/Select";
 
 const periods=[{value:"",label:"实时总览"},{value:"1",label:"近 1 小时"},{value:"24",label:"近 24 小时"},{value:"168",label:"近 7 天"}];
@@ -43,6 +44,7 @@ export function WorkbenchScope({scope,change,children}:{
 }
 
 function ScopedReport({scope}:{scope:Scope}){
+  const [errors,inspect]=useState<ErrorWindow>();
   const [data,setData]=useState<Report>();
   const [error,fail]=useState("");
   useEffect(()=>{
@@ -59,10 +61,14 @@ function ScopedReport({scope}:{scope:Scope}){
     ["涉及敏感数据的请求",t.sensitive],["待处置风险",t.risks],
   ] as const;
   return <>
+    {errors&&<ServerErrors scope={errors} close={()=>inspect(undefined)}/>}
     <dl className="grid grid-cols-2 overflow-hidden rounded-xl border border-slate-200 bg-white sm:grid-cols-3 xl:grid-cols-6 dark:border-slate-800 dark:bg-slate-900">
       {metrics.map(([label,value])=><div key={label} className="min-w-0 p-4">
         <dt className="text-xs text-slate-500 dark:text-slate-400">{label}</dt>
-        <dd className={"mt-1 break-words text-xl font-semibold tabular-nums "+(label==="待处置风险"&&t.risks?"text-rose-600 dark:text-rose-400":"")}>{value.toLocaleString()}</dd>
+        <dd className={"mt-1 break-words text-xl font-semibold tabular-nums "+(label==="待处置风险"&&t.risks?"text-rose-600 dark:text-rose-400":"")}>{String(label).startsWith("5xx")?
+            <button className="text-cyan-700 hover:underline dark:text-cyan-300" onClick={()=>inspect({at:+new Date(data.at),
+              minutes:Number(scope.hours)*60,business:scope.business||undefined,group:scope.business?"assigned":"api",expected:t.failures})}>
+              {value.toLocaleString()} <span className="text-xs">明细 ↗</span></button>:value.toLocaleString()}</dd>
       </div>)}
     </dl>
     <div className="grid items-start gap-4 xl:grid-cols-2">

@@ -1,3 +1,4 @@
+import { countedErrors,serverErrorPairs } from "@/lib/server-error-pairs";
 import { Prisma } from "@prisma/client";
 import { comparable,learningGate } from "@/lib/baseline-admission";
 import { apiPeers, routeMap } from "@/lib/api-routing";
@@ -20,13 +21,14 @@ export async function GET(req: Request) {
   if (![1, 7, 30].includes(days) || !Number.isInteger(page) || page < 1 || page > 100000) return jsonError("无效的时间范围或页码");
   const now = new Date();
   const since = new Date(+now - days * DAY);
+  const pairs=await serverErrorPairs(prisma,since,now);
   if (!endpointId) {
     const { take, skip } = parsePaginationParams(params, { defaultPageSize: 12, maxPageSize: 50 });
     const search = (params.get("q") || "").trim().slice(0, 128);
     const endpoints = await prisma.$queryRaw`
       WITH visits AS MATERIALIZED (
         SELECT "endpointId",count(*) AS requests,sum(jsonb_array_length(alerts)) AS anomalies
-        FROM "ApiVisit" WHERE "occurredAt" > ${since} AND "occurredAt" <= ${now}
+        FROM "ApiVisit" v WHERE "occurredAt" > ${since} ${countedErrors(pairs)} AND "occurredAt" <= ${now}
         GROUP BY "endpointId"
       )
       SELECT i."logicalId" AS id,i.method,i."normalizedPath",CASE WHEN i.scope=-1 THEN 0 ELSE i.scope END AS "observedPort",
@@ -47,7 +49,7 @@ export async function GET(req: Request) {
   const step = days === 1 ? DAY / 24 : days === 7 ? DAY / 4 : DAY;
   const [summary, buckets, ips, actors, events, facts, ref, span, breakdown, agents, mapping] = await Promise.all([
     prisma.$queryRaw<{ requests: number; actorCount: number; bytes: number; sensitive: number; distinct: number; incomplete: boolean; current: number }[]>`
-      WITH visits AS (SELECT * FROM "ApiVisit" WHERE "endpointId"=ANY(${ids}::text[]) AND "occurredAt" > ${since} AND "occurredAt" <= ${now})
+      WITH visits AS (SELECT * FROM "ApiVisit" v WHERE "endpointId"=ANY(${ids}::text[]) ${countedErrors(pairs)} AND "occurredAt" > ${since} AND "occurredAt" <= ${now})
       SELECT count(*)::int requests, count(DISTINCT actor)::int "actorCount", coalesce(sum(bytes),0)::float8 bytes,
         coalesce(sum(sensitive),0)::float8 sensitive, coalesce(bool_or(incomplete),false) incomplete,
         (SELECT count(DISTINCT h)::int FROM visits, unnest(hashes) h) AS "distinct",
@@ -71,7 +73,7 @@ export async function GET(req: Request) {
         coalesce(array_agg(DISTINCT v."backendPort" ORDER BY v."backendPort") FILTER(WHERE v."backendPort" IS NOT NULL),'{}') "backendPorts",
         count(*) FILTER(WHERE v."httpStatus">=500)::int errors,sum(jsonb_array_length(v.alerts))::int anomalies
       FROM "ApiVisit" v JOIN "ApiEndpoint" e ON v."endpointId"=e.id WHERE v."endpointId"=ANY(${ids}::text[])
-        AND v."occurredAt" > ${since} AND v."occurredAt" <= ${now} GROUP BY 1,2 ORDER BY 3 DESC`,
+        AND v."occurredAt" > ${since} AND v."occurredAt" <= ${now} ${countedErrors(pairs)} GROUP BY 1,2 ORDER BY 3 DESC`,
     prisma.agentNode.findMany({select:{id:true,name:true}}),routeMap(prisma,endpoint.assetId),
   ]);
   const counts = new Map(buckets.map(b => [b.idx, b]));

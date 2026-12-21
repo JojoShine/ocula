@@ -37,7 +37,7 @@ it("distinguishes bandwidth growth, link failures, stale samples and unobserved 
 
 it("does not infer a leak from a traffic increase, or a release fault from timing alone",()=>{
   const advice=recommendations({network:[{name:"edge",state:"流量上升"}],version:null,changes:1,
-    downstream:[],busy:[],security:false,traffic:true,sensitiveGrowth:false});
+    downstream:[],busy:[],riskCodes:[],traffic:true,sensitiveGrowth:false});
   expect(advice.join(" ")).not.toMatch(/泄露|优先核查版本/);
   expect(advice.join(" ")).toContain("版本样本");
 });
@@ -48,4 +48,14 @@ it("does not compare different clients or collectors as if they were the same ro
   expect(compareVersions([recent,old],"v2")).toBe(true);
   expect(compareVersions([recent,{...old,callerId:"b"}],"v2")).toBe(false);
   expect(compareVersions([recent,{...old,source:"agent:2"}],"v2")).toBe(false);
+});
+
+it("distinguishes an error page from stack frames and keeps other rule families separate",()=>{
+  const input={network:[],version:null,changes:0,downstream:[],busy:[],traffic:false,sensitiveGrowth:false};
+  const stack=recommendations({...input,riskCodes:["STACK_TRACE_LEAK","STACK_TRACE_LEAK"]});
+  expect(stack).toHaveLength(1);
+  expect(stack[0]).toMatch(/调用栈帧.*405/);
+  expect(stack[0]).not.toMatch(/敏感读取|网络观测/);
+  const mixed=recommendations({...input,riskCodes:["SECRET_KEY_RESPONSE_LEAK","BULK_SENSITIVE_EXPORT","EXT_FEED_CRS_1"]});
+  expect(mixed.join(" ")).toMatch(/凭据.*敏感读取.*第三方告警/);
 });

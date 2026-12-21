@@ -860,7 +860,16 @@ model AlertFeed {
   lastPushAt DateTime?
 }
 
+model ProbeMute {
+  key String @id
+  until DateTime
+}
+
 model ExternalAlert {
+  probeKey String?
+  probeVisitId String?
+  probeSignal Int?
+  matchContext String? // Sanitized detection metadata, never the matched value
   id String @id
   provider String
   ruleKey String

@@ -21,7 +21,7 @@ def eve():
             h = r.get('http', {})
             yield dict(event_type='alert', timestamp=r['timestamp'], dest_ip=r.get('dest_ip'),
                        dest_port=r.get('dest_port'), flow_id=r.get('flow_id'),
-                       alert={k:r['alert'][k] for k in ('signature_id','severity')},
+                       alert={k:r['alert'][k] for k in ('signature_id','severity','category') if k in r['alert']},
                        http=dict(hostname=h.get('hostname'),url=urlsplit(h.get('url','')).path,
                                  status=h.get('status'),http_method=h.get('http_method')))
 
@@ -46,7 +46,8 @@ def zap(har):
                     continue
                 yield {'site':[{'alerts':[dict(pluginid=code,riskcode=alert['riskcode'],
                     instances=[dict(uri=uri._replace(query='',fragment='',netloc=uri.hostname).geturl(),
-                                    method=item.get('method'))])]}]}
+                                    method=item.get('method'),
+                                    param=item.get('param') if item.get('param') in ('page','pageSize','type','sort','name','title','keyword','search','id','code','query','url') else None)])]}]}
 
 
 if __name__=='__main__':

@@ -20,7 +20,9 @@
     "versions": {
       "zap": "2.17.1"
     },
-    "counts": {},
+    "counts": {
+      "zap": 60
+    },
     "arch": "x86_64",
     "size": 342158348,
     "sha256": "3b3b9ed3a1ba865ed37bb66637a6e29b32d45464a980ce85529c55df6e45ec56"

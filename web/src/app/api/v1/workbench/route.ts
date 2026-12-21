@@ -1,3 +1,4 @@
+import { pendingGroups } from "@/lib/external-triage";
 import { apiTotals } from "@/lib/api-routing";
 import { requireAdminSession } from "@/lib/api-auth";
 import { unlinkedAlerts } from "@/lib/alert-scope";
@@ -23,16 +24,21 @@ export async function GET(req:Request) {
   const now=new Date();
   const range={gte:new Date(+now-86400000),lte:now};
   // Rank across all open cases before limiting. Ended signals cannot outrank live ones.
-  const [tasks,unlinked,newApis,hours,facts]=await Promise.all([
+  const [tasks,unlinked,newApis,hours,facts,external]=await Promise.all([
     prisma.$queryRaw<Task[]>`
       SELECT i.id, i."businessName", i.importance, i.stage, i.assignee, i."openedAt", i."endedAt",
              s.title, s.severity, s.uncertain, count(*) OVER ()::int AS total
       FROM "Incident" i
       JOIN LATERAL (
-        SELECT title, severity, uncertain,
-          CASE severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 ELSE 1 END AS weight
-        FROM "IncidentSignal" WHERE "incidentId" = i.id
-        ORDER BY ("endedAt" IS NULL) DESC, weight DESC, "lastSeenAt" DESC, id LIMIT 1
+        SELECT CASE f.status WHEN 'false_positive' THEN '已判误报 · ' WHEN 'observing' THEN '观察中 · ' ELSE '' END
+                 || coalesce(f.title,sig.title) AS title, coalesce(f.severity,sig.severity) AS severity, sig.uncertain,
+          CASE coalesce(f.severity,sig.severity) WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 ELSE 1 END AS weight
+        FROM "IncidentSignal" sig LEFT JOIN "RiskFact" f ON sig.kind='risk' AND f.id=sig."sourceId"
+          AND f."reopenCount"=coalesce(sig."reopenCount",0) AND f."supersededByFactId" IS NULL
+          AND (f."excludedAt" IS NULL OR f.status='false_positive')
+          AND EXISTS (SELECT 1 FROM "Asset" a WHERE a.id=f."assetId" AND NOT a."inventoryExcluded")
+        WHERE sig."incidentId" = i.id
+        ORDER BY (sig."endedAt" IS NULL) DESC, weight DESC, sig."lastSeenAt" DESC, sig.id LIMIT 1
       ) s ON true
       WHERE i.stage <> 'closed'
       ORDER BY (i."endedAt" IS NULL) DESC, s.weight DESC,
@@ -49,15 +55,16 @@ export async function GET(req:Request) {
       WHERE NOT a."inventoryExcluded" AND o."occurredAt" BETWEEN ${range.gte} AND ${now}
       GROUP BY 1`,
     prisma.riskFact.groupBy({by:["status","severity"],where:ACTIONABLE_FACT_WHERE,_count:true}),
+    pendingGroups(prisma),
   ]);
   const attackHours=Array.from({length:24},(_,slot)=>({at:+range.gte+slot*3600000,attempts:0,blocked:0,impacts:0}));
   for(const {slot,...counts} of hours) Object.assign(attackHours[slot],counts);
   const blocked=hours.reduce((n,h)=>n+h.blocked,0);
   const impacts=hours.reduce((n,h)=>n+h.impacts,0);
   const confirmed=facts.reduce((n,f)=>f.status==="confirmed"?n+f._count:n,0);
-  const risks=facts.reduce((n,f)=>n+f._count,0);
-  const urgent=facts.reduce((n,f)=>["critical","high"].includes(f.severity)?n+f._count:n,0);
-  return Response.json({confirmed,risks,urgent,tasks,total:tasks[0]?.total??0,unlinked,newApis,
+  const risks=external.length+facts.reduce((n,f)=>n+f._count,0);
+  const urgent=external.filter(g=>g.rank>=2).length+facts.reduce((n,f)=>["critical","high"].includes(f.severity)?n+f._count:n,0);
+  return Response.json({confirmed,risks,urgent,pendingExternal:external.length,tasks,total:tasks[0]?.total??0,unlinked,newApis,
     attacks:hours.reduce((n,h)=>n+h.attempts,blocked+impacts),attackHours,blocked,impacts,
   },{headers:{"Cache-Control":"no-store"}});
 }

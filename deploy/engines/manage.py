@@ -157,6 +157,8 @@ def inspect(c):
             if image and image==pkg.get('image'):
                 meta = pkg
         rules = meta.get('counts',{}).get(key)
+        if rules is None and pkg.get('sha256') and meta.get('sha256')==pkg['sha256']:
+            rules = pkg['counts'].get(key)
         if key in ('live','suricata') and installed:
             rulesfile = LIVE/'root/etc/suricata/et.rules' if edge else BATCH/'et/et.rules'
             if rulesfile.is_file():

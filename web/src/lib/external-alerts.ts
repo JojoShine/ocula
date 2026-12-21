@@ -1,5 +1,6 @@
 import {createHash} from "node:crypto";
-import type {Prisma} from "@prisma/client";
+import {isIP} from "node:net";
+import type {ExternalAlert,Prisma} from "@prisma/client";
 import {z} from "zod";
 import {parseAssetAuthority} from "./asset-host";
 import {normalizePath} from "./detector";
@@ -14,18 +15,18 @@ const code=scalar.pipe(z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,95}$/))
   .refine(s=>!s.includes("://")&&!/[a-zA-Z0-9]{40,}/.test(s));
 const opt=scalar.nullish();
 const uri=z.string().max(8192).nullish();
-const crowd=z.object({id:opt,uuid:opt,scenario:code,start_at:opt,created_at:opt,
+const crowd=z.object({id:opt,uuid:opt,scenario:code,batchPaths:z.unknown(),start_at:opt,created_at:opt,
   events:z.array(z.object({timestamp:opt,meta:z.array(z.object({key:z.string(),value:z.string()})).nullish()})).nullish()});
 const crs=z.object({transaction:z.object({unique_id:opt,time_stamp:opt,host_ip:opt,host_port:opt,
   request:z.object({method:opt,uri,headers:z.record(z.unknown()).optional()}).optional(),
   response:z.object({http_code:opt}).optional(),
-  messages:z.array(z.object({details:z.object({ruleId:opt,severity:opt}).optional()}))})});
+  messages:z.array(z.object({details:z.object({ruleId:opt,severity:opt,variable:z.unknown(),match:z.unknown()}).optional()}))})});
 const zap=z.object({"@generated":opt,site:z.array(z.object({"@host":opt,"@port":opt,
   alerts:z.array(z.object({pluginid:code,riskcode:opt,instances:z.array(z.object({uri,method:opt,param:opt})).optional()}))}))});
 const eve=z.object({event_type:z.literal("alert"),timestamp:z.string(),flow_id:opt,dest_ip:opt,dest_port:opt,
-  alert:z.object({signature_id:code,severity:opt}),
+  alert:z.object({signature_id:code,severity:opt,category:z.unknown()}),
   http:z.object({hostname:opt,url:uri,http_method:opt,status:opt}).optional()});
-const sigma=z.object({rule_id:code,event_id:opt,timestamp:z.string(),host:opt,level:opt,method:opt,path:uri,port:opt,status:opt});
+const sigma=z.object({rule_id:code,event_id:opt,batchHits:z.unknown(),timestamp:z.string(),host:opt,level:opt,method:opt,path:uri,port:opt,status:opt});
 const levels=["info","low","medium","high","critical"];
 
 function time(value?:string|null){
@@ -33,7 +34,32 @@ function time(value?:string|null){
   const t=Date.parse(value);
   return Number.isFinite(t)&&t>=0&&t<=Date.now()+300000?new Date(t):null;
 }
-type Input={rule:string;ref?:string|null;at?:string|null;level?:string|null;target?:string|null;
+// Accept only known labels. A matched value or an arbitrary log message must never reach the database.
+const fieldNames=new Set("page pageNo pageSize pageIndex size count total status type sort order name title text keyword search content description message comment category id code action value query path url file filename lang language city region address district area state mode unit platform sortBy sortField orderBy orderType direction sortOrder menuName productName categoryName label displayText operationName".split(" "));
+function position(value:unknown){
+  if(typeof value!=="string" || value.length>256)return;
+  const [kind,...parts]=value.split(":");
+  const location=new Map([["ARGS","请求参数"],["ARGS_NAMES","参数名"],["REQUEST_COOKIES","请求 Cookie"],
+    ["REQUEST_COOKIES_NAMES","Cookie 名"],["REQUEST_HEADERS","请求头"],["REQUEST_URI","请求路径"],
+    ["REQUEST_FILENAME","请求路径"],["REQUEST_BODY","请求体"],["RESPONSE_BODY","响应体"],["XML","XML 节点"]]).get(kind);
+  if(!location)return;
+  const field=parts.join(":").split(".").pop()??"";
+  return location+(/^ARGS(?:_NAMES)?$/.test(kind)&&fieldNames.has(field)?" · "+field:"");
+}
+function crsPosition(variable:unknown,match:unknown){
+  const direct=position(variable);
+  if(direct)return direct;
+  if(typeof match!=="string" || match.length>8192)return;
+  return position(/found within ([A-Z_]+(?::[a-zA-Z0-9_.-]+)?): /.exec(match)?.[1])??
+    position(/against variable [`'"]([A-Z_]+(?::[a-zA-Z0-9_.-]+)?)[`'"]/i.exec(match)?.[1]);
+}
+function count(value:unknown){
+  return typeof value==="number"&&Number.isInteger(value)&&value>0&&value<=5001?value:null;
+}
+const signatureClass=new Map([["Web Application Attack","疑似 Web 攻击"],["Attempted Information Leak","疑似信息探测"],
+  ["A Network Trojan was detected","疑似木马通信"],["Potentially Bad Traffic","可疑网络流量"],
+  ["Attempted Administrator Privilege Gain","疑似权限提升"],["Detection of a Network Scan","疑似网络扫描"]]);
+type Input={rule:string;context?:string;ref?:string|null;at?:string|null;level?:string|null;target?:string|null;
   host?:string|null;port?:string|null;method?:string|null;status?:string|null};
 function normalize(provider:Provider,item:Input){
   let target=item.target??"",authority=item.host,port=Number(item.port);
@@ -48,11 +74,45 @@ function normalize(provider:Provider,item:Input){
   const method=item.method?.toUpperCase()??"";
   const observedAt=time(item.at);
   const status=Number(item.status);
-  const row={provider,ruleKey:item.rule,level:levels.includes(item.level??"")?item.level!:"unknown",
+  const row={provider,ruleKey:item.rule,matchContext:item.context??null,level:levels.includes(item.level??"")?item.level!:"unknown",
     host,port:asset?.port||(Number.isInteger(port)&&port>0&&port<=65535?port:null),
     method:/^(GET|POST|PUT|HEAD|OPTIONS|PATCH|DELETE|CONNECT|TRACE)$/.test(method)?method:null,
     path:path&&path.length<=1024?path:null,httpStatus:Number.isInteger(status)&&status>=100&&status<=599?status:null,observedAt};
   return {...row,id:digest(JSON.stringify([provider,item.rule,item.ref,item.at,host,row.port,row.method,path,row.httpStatus]))};
+}
+
+// The local adapter uses the first visit ID as the CrowdSec reference. Rebuild the
+// alert ID to distinguish simultaneous requests without retaining a second IP copy.
+type CrowdInput=Pick<ExternalAlert,"id"|"provider"|"ruleKey"|"observedAt"|"host"|"path"|"method"|"port"|"httpStatus">;
+export async function crowdSources<T extends CrowdInput>(tx:Prisma.TransactionClient,rows:T[]){
+  const sources=new Map<string,{sourceIp:string;sourceBasis:string;visitId:string}>();
+  const local=rows.filter((r):r is T & {host:string;observedAt:Date}=>
+    r.provider==="crowdsec"&&!!r.host&&!!r.observedAt&&!r.path&&!r.method&&!r.port&&!r.httpStatus);
+  if(!local.length)return sources;
+  const visits=await tx.apiVisit.findMany({
+    where:{httpStatus:{not:null},ip:{not:null},sourceBasis:{in:["peer","proxy"]},
+      OR:local.map(r=>({occurredAt:r.observedAt,endpoint:{asset:{host:r.host,inventoryExcluded:false,status:{not:"ignored"}}}}))},
+    select:{id:true,ip:true,sourceBasis:true,occurredAt:true,endpoint:{select:{asset:{select:{host:true}}}}},
+  });
+
+  for(const v of visits){
+    if(!v.ip||!isIP(v.ip)||!parseAssetAuthority(v.ip))continue;
+    const host=v.endpoint.asset.host;
+    for(const row of local){
+      if(row.host!==host||row.observedAt.getTime()!==v.occurredAt.getTime())continue;
+      const {id}=normalize("crowdsec",{rule:row.ruleKey,ref:v.id,at:v.occurredAt.toISOString(),host});
+      if(row.id===id)sources.set(id,{sourceIp:v.ip,sourceBasis:v.sourceBasis,visitId:v.id});
+    }
+  }
+  return sources;
+}
+
+export async function withCrowdSources<T extends ExternalAlert>(tx:Prisma.TransactionClient,rows:T[]){
+  const sources=await crowdSources(tx,rows);
+  return rows.map(({probeVisitId:_,...r})=>{
+    const source=sources.get(r.id);
+    return r.provider==="crowdsec"?{...r,sourceIp:source?.sourceIp??null,sourceBasis:source?.sourceBasis??null}:r;
+  });
 }
 
 function parseOne(provider:Provider,value:unknown):Input[]{
@@ -60,7 +120,7 @@ function parseOne(provider:Provider,value:unknown):Input[]{
     case "crowdsec":{
       const a=crowd.parse(value),first=a.events?.[0];
       const meta=new Map(first?.meta?.map(m=>[m.key,m.value]));
-      return [{rule:a.scenario,ref:a.uuid||a.id,at:a.start_at||a.created_at||first?.timestamp,
+      return [{rule:a.scenario,context:count(a.batchPaths)?"同批同来源访问 "+a.batchPaths+" 个不同路径":undefined,ref:a.uuid||a.id,at:a.start_at||a.created_at||first?.timestamp,
         host:meta.get("target_fqdn")||meta.get("target_ip")||meta.get("http_host"),
         method:meta.get("http_verb"),target:meta.get("http_path"),status:meta.get("http_status")}];
     }
@@ -68,28 +128,28 @@ function parseOne(provider:Provider,value:unknown):Input[]{
       const t=crs.parse(value).transaction;
       const h=Object.entries(t.request?.headers??{}).find(([k])=>k.toLowerCase()==="host")?.[1];
       return t.messages.flatMap(({details:d})=>d?.ruleId&&/^9\d{5}$/.test(d.ruleId)?[{
-        rule:d.ruleId,ref:t.unique_id,at:t.time_stamp,host:typeof h==="string"?h:t.host_ip,
+        rule:d.ruleId,context:crsPosition(d.variable,d.match),ref:t.unique_id,at:t.time_stamp,host:typeof h==="string"?h:t.host_ip,
         target:t.request?.uri,method:t.request?.method,port:t.host_port,status:t.response?.http_code,
         level:["critical","critical","critical","high","medium","low","info","info"][Number(d.severity??-1)]}]:[]);
     }
     case "zap":{
       const report=zap.parse(value);
       return report.site.flatMap(site=>site.alerts.flatMap(a=>(a.instances?.length?a.instances:[{}]).map(i=>({
-        rule:a.pluginid,at:report["@generated"],level:levels[Number(a.riskcode??-1)],
+        rule:a.pluginid,context:i.param?position("ARGS:"+i.param):undefined,at:report["@generated"],level:levels[Number(a.riskcode??-1)],
         ref:i.param,host:site["@host"],port:site["@port"],target:i.uri,method:i.method,
       }))));
     }
     case "suricata":{
       if(value && typeof value==="object" && "event_type" in value && typeof value.event_type==="string" && value.event_type!=="alert")return [];
       const a=eve.parse(value);
-      return [{rule:a.alert.signature_id,ref:a.flow_id,at:a.timestamp,host:a.http?.hostname||a.dest_ip,
+      return [{rule:a.alert.signature_id,context:typeof a.alert.category==="string"?signatureClass.get(a.alert.category):undefined,ref:a.flow_id,at:a.timestamp,host:a.http?.hostname||a.dest_ip,
         method:a.http?.http_method,target:a.http?.url,status:a.http?.status,port:a.dest_port,
         level:["unknown","high","medium","low","info"][Number(a.alert.severity??-1)]}];
     }
     case "sigma":{
       const a=sigma.parse(value);
       if(!time(a.timestamp))throw new AlertError("请使用有效的 Sigma 事件时间");
-      return [{rule:a.rule_id,ref:a.event_id,at:a.timestamp,level:a.level?.toLowerCase(),host:a.host,
+      return [{rule:a.rule_id,context:count(a.batchHits)?"该批次命中 "+a.batchHits+" 次请求":undefined,ref:a.event_id,at:a.timestamp,level:a.level?.toLowerCase(),host:a.host,
         target:a.path,method:a.method,port:a.port,status:a.status}];
     }
   }

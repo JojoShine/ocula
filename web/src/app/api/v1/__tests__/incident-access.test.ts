@@ -2,13 +2,13 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { createSessionToken, SESSION_COOKIE_NAME } from "@/lib/auth";
 import { GET, POST } from "../incidents/route";
 import { GET as getMembers } from "../incidents/members/route";
-import { GET as getInbox } from "../incidents/inbox/route";
+import { GET as getInbox, POST as readInbox } from "../incidents/inbox/route";
 import { GET as me } from "../auth/me/route";
 
 const db=vi.hoisted(()=>({
   incidentMember:{findUnique:vi.fn()},
   incident:{findUnique:vi.fn(),findMany:vi.fn(),count:vi.fn()},
-  incidentActivity:{count:vi.fn()},
+  incidentActivity:{count:vi.fn(),updateMany:vi.fn()},
 }));
 vi.mock("@/lib/prisma",()=>({default:db}));
 
@@ -35,7 +35,22 @@ it("uses the current member revision, denies privileged routes and drops disable
   expect((await GET(request())).status).toBe(401);
   expect((await POST(request("",{id:"i",action:"claim",revision:0}))).status).toBe(401);
   expect((await getInbox(request())).status).toBe(401);
+  expect((await readInbox(request("/inbox",{all:true}))).status).toBe(401);
+  expect(db.incidentActivity.updateMany).not.toHaveBeenCalled();
   expect(db.incident.count).not.toHaveBeenCalled();
+});
+
+it("marks all pages of the current member's visible unread notifications without changing single reads",async()=>{
+  for (const body of [{},{all:false},{all:"true"},{id:"",all:true},{all:true,username:"other"}]) {
+    expect((await readInbox(request("/inbox",body))).status).toBe(400);
+  }
+  expect(db.incidentActivity.updateMany).not.toHaveBeenCalled();
+  const where={recipients:{has:"worker"},incident:{businessId:{in:["orders"]}},NOT:{readBy:{has:"worker"}}};
+  const data={readBy:{push:"worker"}};
+  expect((await readInbox(request("/inbox",{all:true}))).ok).toBe(true);
+  expect(db.incidentActivity.updateMany).toHaveBeenCalledWith({where,data});
+  expect((await readInbox(request("/inbox",{id:"note"}))).ok).toBe(true);
+  expect(db.incidentActivity.updateMany).toHaveBeenLastCalledWith({where:{...where,id:"note"},data});
 });
 
 it("intersects explicit filters with the member scope for lists, single incidents and notifications",async()=>{

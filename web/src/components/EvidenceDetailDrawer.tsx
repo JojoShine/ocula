@@ -30,6 +30,7 @@ import {
 
 export interface EvidenceDetailDrawerProps {
   factId: string;
+  endpointId: string;
   requestMethod: string;
   requestPath: string;
   evidences: FactEvidenceDTO[];
@@ -38,6 +39,8 @@ export interface EvidenceDetailDrawerProps {
   onClose: () => void;
   onEvidenceShredded?: (evidenceId: string) => void;
 }
+
+type SnapshotRequest = {id:string; mode:"snapshot"|"business"|"personal"};
 
 interface FeedbackNotice {
   tone: "info" | "success" | "error";
@@ -64,6 +67,7 @@ function formatMaybeJson(raw: unknown): string {
 
 export function EvidenceDetailDrawer({
   factId,
+  endpointId,
   requestMethod,
   requestPath,
   evidences,
@@ -72,8 +76,8 @@ export function EvidenceDetailDrawer({
   onClose,
   onEvidenceShredded,
 }: EvidenceDetailDrawerProps) {
-  const [revealed, setRevealed] = useState<{id:string;packet:RawHttpPacketDTO}|null>(null);
-  const [requestedId, setRequestedId] = useState<string | null>(null);
+  const [revealed, setRevealed] = useState<(SnapshotRequest & {packet:RawHttpPacketDTO;expiresAt:string|null})|null>(null);
+  const [requested, setRequested] = useState<SnapshotRequest|null>(null);
   const [revealing,setRevealing] = useState(false);
   const [shredding, setShredding] = useState(false);
   const [shreddedIds, setShreddedIds] = useState<Record<string, boolean>>({});
@@ -114,7 +118,7 @@ export function EvidenceDetailDrawer({
     reqSeqRef.current += 1;
     setFeedbackNotice(null);
     setShredding(false);
-    setRequestedId(null);
+    setRequested(null);
     setRevealed(null);
     setRevealing(false);
     return () => { reqSeqRef.current += 1; };
@@ -122,28 +126,41 @@ export function EvidenceDetailDrawer({
 
   useEffect(()=>{
     if (!revealed) return;
-    const remaining = evidence?.ephemeralExpiresAt ? Date.parse(evidence.ephemeralExpiresAt)-Date.now() : 60000;
+    const expiresAt = revealed.expiresAt ?? evidence?.ephemeralExpiresAt;
+    const remaining = expiresAt ? Date.parse(expiresAt)-Date.now() : 60000;
     const timer = window.setTimeout(()=>setRevealed(null),Math.min(60000,Math.max(0,remaining)));
     return ()=>window.clearTimeout(timer);
   },[revealed,evidence?.ephemeralExpiresAt]);
 
   useEffect(() => {
     if (!evidence) return;
+    const hide = () => {
+      if (!document.hidden) return;
+      // Cancel an in-flight read without discarding the result of a pending deletion.
+      if (requested) reqSeqRef.current += 1;
+      setRequested(null);
+      setRevealing(false);
+      setRevealed(null);
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [evidence, onClose]);
+    document.addEventListener("visibilitychange", hide);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("visibilitychange", hide);
+    };
+  }, [evidence, onClose, requested]);
 
   const isLocallyShredded = Boolean(evidence && shreddedIds[evidence.id]);
   const hasPacket = Boolean(evidence?.packetAvailable && !isLocallyShredded);
   const hasBusiness = Boolean(evidence?.businessAvailable && !isLocallyShredded);
 
-  const hasSnapshot = Boolean(!isLocallyShredded && (hasBusiness || evidence?.ephemeralAvailable));
+  const hasSnapshot = Boolean(!isLocallyShredded && (hasPacket || hasBusiness || evidence?.ephemeralAvailable));
 
   useEffect(() => {
-    if (!hasSnapshot || !selectedEvidenceId || requestedId !== selectedEvidenceId) {
+    if (!hasSnapshot || !selectedEvidenceId || requested?.id !== selectedEvidenceId) {
       if (!hasSnapshot) setRevealed(null);
       setRevealing(false);
       return;
@@ -153,34 +170,53 @@ export function EvidenceDetailDrawer({
     setRevealing(true);
     setFeedbackNotice(null);
     const isCurrent = () => !controller.signal.aborted && seq === reqSeqRef.current;
-    async function loadSnapshot() {
+    async function loadSnapshot(request:SnapshotRequest) {
       try {
+        if (request.mode !== "snapshot") {
+          // The endpoint API checks the current Agent and business scope for this exact evidence.
+          const result = await apiFetch<{packet:RawHttpPacketDTO;expiresAt:string|null}>(
+            `/api/v1/endpoints/${encodeURIComponent(endpointId)}/packets`,
+            { method:"POST", signal:controller.signal, cache:"no-store",
+              body:JSON.stringify({evidenceId:request.id,mode:request.mode}) }
+          );
+          if (isCurrent() && !document.hidden) setRevealed({...request,packet:result.packet,expiresAt:result.expiresAt});
+          return;
+        }
         const result = await apiFetch<RevealEvidenceResponse>(
           `/api/v1/facts/${factId}/evidences/${selectedEvidenceId}/reveal`,
           { method: "POST", signal: controller.signal, cache: "no-store" }
         );
-        if (!isCurrent()) return;
+        if (!isCurrent() || document.hidden) return;
         if (!result.available || result.evidenceId !== selectedEvidenceId || !result.raw) {
           throw new Error("快照已失效或不可用");
         }
-        setRevealed({ id: result.evidenceId, packet: result.raw });
+        setRevealed({...request,packet:result.raw,expiresAt:result.expiresAt});
       } catch (error) {
         if (isCurrent()) setFeedbackNotice({ tone: "error", message: error instanceof Error ? error.message : "读取失败" });
       } finally {
         if (isCurrent()) {
           setRevealing(false);
-          setRequestedId(null);
+          setRequested(null);
         }
       }
     }
-    void loadSnapshot();
+    void loadSnapshot(requested);
     return () => controller.abort();
-  }, [factId, selectedEvidenceId, hasSnapshot, requestedId]);
+  }, [factId, endpointId, selectedEvidenceId, hasSnapshot, requested]);
 
   if (!evidence || typeof document === "undefined") return null;
 
   const review = evidenceReview(evidence.summary);
   const shown = hasSnapshot && revealed?.id === evidence.id ? revealed.packet : null;
+  const filtered = !!shown && hasPacket && revealed?.mode !== "snapshot";
+  const snapshotLabel = hasPacket ? "查看脱敏报文" : hasBusiness ? "查看业务明文" : "查看报文明文";
+  const viewLabel = hasPacket
+    ? !shown ? "按权限查看" : filtered ? (revealed?.mode==="personal" ? "敏感业务字段" : "普通业务字段") : "脱敏报文"
+    : shown ? "明文展示中" : "明文可查";
+  const toggle = (mode:SnapshotRequest["mode"]) => {
+    setRevealed(null);
+    if (!shown || revealed?.mode !== mode) setRequested({id:evidence.id,mode});
+  };
   const storageMode = isLocallyShredded
     ? "none"
     : evidence.rawStorageMode ??
@@ -249,7 +285,7 @@ export function EvidenceDetailDrawer({
               </span>
               {hasSnapshot && (
                 <span className="rounded border border-cyan-300 bg-cyan-50 px-1.5 py-0.5 text-[11px] font-semibold text-cyan-800 dark:border-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300">
-                  {hasPacket ? "脱敏报文" : shown ? "明文展示中" : "明文可查"}
+                  {viewLabel}
                 </span>
               )}
             </div>
@@ -343,10 +379,17 @@ export function EvidenceDetailDrawer({
                 </span>
               </div>
 
-              <button type="button" disabled={revealing || shredding} onClick={() => shown ? setRevealed(null) : setRequestedId(evidence.id)}
+              <button type="button" disabled={revealing || shredding} onClick={() => toggle("snapshot")}
                 className="rounded-md bg-cyan-700 px-3 py-2 text-xs font-semibold text-white hover:bg-cyan-800 disabled:opacity-50">
-                {shown ? (hasPacket?"收起报文":"隐藏明文") : revealing ? "正在读取…" : hasPacket ? "查看脱敏报文" : hasBusiness ? "查看业务明文" : "查看报文明文"}
+                {shown && !filtered ? (hasPacket?"收起报文":"隐藏明文") : revealing && requested?.mode==="snapshot" ? "正在读取…" : snapshotLabel}
               </button>
+              {hasPacket && (["business","personal"] as const).map(mode=>(
+                <button key={mode} type="button" disabled={revealing || shredding} onClick={()=>toggle(mode)}
+                  aria-pressed={!!shown && revealed?.mode===mode}
+                  className="rounded-md border border-cyan-500 px-3 py-2 text-xs font-semibold hover:bg-cyan-500/10 disabled:opacity-50 aria-pressed:bg-cyan-700 aria-pressed:text-white">
+                  {shown && revealed?.mode===mode ? "隐藏明文" : revealing && requested?.mode===mode ? "正在读取…" : mode==="business" ? "查看业务明文" : "查看敏感业务字段"}
+                </button>
+              ))}
               <ConfirmButton compact key={evidence.id} disabled={shredding || revealing} title="销毁原始快照？"
                 target={requestMethod+" "+requestPath+" · "+formatDateTime(evidence.occurredAt)}
                 description="加密快照将永久删除，之后只能查看脱敏摘要，无法恢复完整报文。"
@@ -395,7 +438,7 @@ export function EvidenceDetailDrawer({
           )}
 
           {hasPacket && <p className="text-xs text-slate-600 dark:text-slate-300">
-            同一次 HTTP 交换的请求和响应。凭据在采集端过滤，参数和正文值由服务端脱敏。查看会记录审计。
+            仅查看本次请求与响应。核对手机号、身份证号或订单编号，请点「查看敏感业务字段」。只展示已留存且获准的字段，凭据始终遮蔽。查看留审计，60 秒后自动隐藏。
           </p>}
           {hasBusiness && <p className="text-xs text-slate-600 dark:text-slate-300">
             仅展示已记录的普通请求头和业务字段，凭证始终隐藏。每次读取均记录审计，原值将在 60 秒后隐藏。
@@ -409,7 +452,8 @@ export function EvidenceDetailDrawer({
             method={requestMethod}
             path={requestPath}
             request={body.maskedRequestJson}
-            maskedPacket={hasPacket}
+            maskedPacket={hasPacket && !filtered}
+            filteredPacket={filtered}
             rawPacket={hasBusiness ? null : shown}
             businessPacket={hasBusiness ? shown : null}
             httpStatus={evidence.httpStatus}

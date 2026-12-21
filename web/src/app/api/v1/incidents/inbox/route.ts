@@ -29,9 +29,13 @@ export async function POST(req:Request) {
   if (!user) return jsonError("请重新登录",401);
   const body=await incidentBody(req);
   if (!body.ok) return body.response;
-  const parsed=z.object({id:z.string().min(1).max(100)}).safeParse(body.data);
+  const parsed=z.union([
+    z.object({id:z.string().min(1).max(100)}),
+    z.object({all:z.literal(true)}).strict(),
+  ]).safeParse(body.data);
   if (!parsed.success) return jsonError("通知编号无效");
-  await prisma.incidentActivity.updateMany({where:{...scope(user),id:parsed.data.id,NOT:{readBy:{has:user.username}}},
+  const filter="id" in parsed.data?{id:parsed.data.id}:{};
+  await prisma.incidentActivity.updateMany({where:{...scope(user),...filter,NOT:{readBy:{has:user.username}}},
     data:{readBy:{push:user.username}}});
   return Response.json({ok:true});
 }

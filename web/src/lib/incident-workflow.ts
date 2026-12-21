@@ -5,8 +5,9 @@ import { abnormal, thresholds, windowMs } from "./business-health";
 export const roles = {owner:"业务负责人",security:"安全人员",ops:"运维人员",developer:"研发人员"};
 export const stages:Record<string,string> = {pending:"待响应",working:"处置中",watching:"恢复观察",closed:"已结案"};
 export const actions:Record<string,string> = {
+  externalDismiss:"忽略告警组内最后一条记录",externalClose:"第三方告警已忽略 · 自动结案",
   attached:"新增信号",inactive:"信号已结束",create:"新事件",assign:"分派",claim:"接手处置",note:"协作记录",watch:"开始观察",resume:"继续处置",
-  escalate:"超时升级",verified:"恢复验证通过",interrupted:"恢复验证中断",close:"复盘结案",
+  escalate:"超时升级",verified:"恢复验证通过",interrupted:"恢复验证中断",close:"复盘结案",manualClose:"手动结案",
 };
 const text=z.string().trim().min(1).max(1500);
 const base={id:z.string().min(1).max(100),revision:z.number().int().min(0).max(2147483646)};
@@ -16,6 +17,7 @@ export const command=z.discriminatedUnion("action",[
   z.object({...base,action:z.literal("resume"),body:text}),
   z.object({...base,action:z.literal("note"),body:text}),
   z.object({...base,action:z.literal("watch"),body:text}),
+  z.object({...base,action:z.literal("manualClose"),body:text}),
   z.object({...base,action:z.literal("close"),cause:text,resolution:text,followUp:text,
     falsePositive:z.boolean(),ruleFeedback:text.optional()}),
 ]).refine(c=>c.action!=="close" || !c.falsePositive || !!c.ruleFeedback);
@@ -25,6 +27,7 @@ export function permissions(user:{username:string;role:string},item:Pick<Inciden
   const admin=user.role==="admin";
   const mine=user.username===item.assignee;
   const allowed=["note"];
+  if (admin) allowed.push("manualClose");
   if (admin || user.role==="owner") allowed.push("assign");
   if (item.stage==="pending" && (mine || !item.assignee)) allowed.push("claim");
   if (admin || mine) {

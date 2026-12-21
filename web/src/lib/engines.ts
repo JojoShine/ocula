@@ -95,11 +95,11 @@ export const inspection=hubSchema.extend({arch:short,os:short,cores:metric,free:
   rows:z.array(engineRow).length(6)}).refine(report=>new Set(report.rows.map(r=>r.key)).size===6);
 export type Inspection=z.infer<typeof inspection>;
 export type EngineRow=z.infer<typeof engineRow>;
-export type CatalogView=Partial<Record<Bundle,{size:number;arch:string;sha256:string;local:boolean;online:boolean;multiPort?:boolean;versions:Partial<Record<Engine,string>>}>>;
+export type CatalogView=Partial<Record<Bundle,{size:number;arch:string;sha256:string;local:boolean;online:boolean;multiPort?:boolean;counts:Partial<Record<Engine,number>>;versions:Partial<Record<Engine,string>>}>>;
 export type EngineInventory={
   devices:{name:string;host:string;port:number;username:string;fingerprint:string}[];
   nodes:{host:string;port:number;fingerprint:string;checkedAt:string;row:EngineRow;lastPushAt:string|null}[];
-  catalog:CatalogView;alerts:Partial<Record<Engine,number>>;certificate:boolean;relayHost?:string;
+  catalog:CatalogView;hitRules:Partial<Record<Engine,number>>;alerts:Partial<Record<Engine,number>>;certificate:boolean;relayHost?:string;
 };
 export const phases:Record<string,string>={
   embedded:"从本站 Web 镜像读取安装包并校验",busy:"目标机正在变更引擎",

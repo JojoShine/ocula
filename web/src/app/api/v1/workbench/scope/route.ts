@@ -1,3 +1,4 @@
+import { countedErrors,serverErrorPairs } from "@/lib/server-error-pairs";
 import { requireAdminSession } from "@/lib/api-auth";
 import { assignEndpoint,businessRule } from "@/lib/business";
 import { businessEndpoints } from "@/lib/business-traffic";
@@ -23,13 +24,14 @@ export async function GET(req:Request){
   if(business&&!systems.some(s=>s.id===business))return Response.json({error:"业务系统不存在"},{status:404});
 
   const now=new Date(),since=new Date(+now-Number(hours)*3600000);
+  const pairs=await serverErrorPairs(prisma,since,now);
   const [endpoints,traffic,facts]=await Promise.all([
     businessEndpoints(prisma),
     prisma.$queryRaw<(Traffic&{endpointId:string})[]>`
       SELECT "endpointId", count(*)::int requests, count("httpStatus")::int known,
         count(*) FILTER (WHERE "httpStatus" BETWEEN 500 AND 599)::int failures,
         count(*) FILTER (WHERE sensitive>0)::int sensitive, sum(bytes)::float8 bytes
-      FROM "ApiVisit" WHERE "occurredAt">${since} AND "occurredAt"<=${now} GROUP BY 1`,
+      FROM "ApiVisit" v WHERE "occurredAt">${since} AND "occurredAt"<=${now} ${countedErrors(pairs)} GROUP BY 1`,
     prisma.riskFact.groupBy({by:["endpointId"],where:{...ACTIONABLE_FACT_WHERE,lastSeenAt:{gt:since,lte:now}},_count:true}),
   ]);
   const visits=new Map(traffic.map(v=>[v.endpointId,v]));

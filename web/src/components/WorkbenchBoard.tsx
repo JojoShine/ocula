@@ -1,5 +1,6 @@
 "use client";
 
+import type {ErrorWindow} from "./ServerErrors";
 import { useState } from "react";
 import dynamic from "next/dynamic";
 import { Activity, ArrowUpRight, Boxes, CheckCircle2, ChevronRight, CircleAlert, Fingerprint, ShieldAlert, Siren } from "lucide-react";
@@ -26,6 +27,7 @@ type Props = {
   go:(tab:NavTabId)=>void;
   open:(id:string)=>void;
   task:(id:string)=>void;
+  onErrors?:(scope:ErrorWindow)=>void;
   onFact?:(id:string)=>void;
 };
 
@@ -37,7 +39,7 @@ const series=[
 ] as const;
 type Series = typeof series[number][0];
 
-function ResponseCodes({data:{trend,traffic}}:Pick<Props,"data">) {
+function ResponseCodes({data:{trend,traffic},open}:Pick<Props,"data">&{open?:()=>void}) {
   const recent=trend.slice(-5);
   const success=recent.reduce((n,p)=>n+p.success,0);
   const redirect=recent.reduce((n,p)=>n+p.redirect,0);
@@ -56,7 +58,7 @@ function ResponseCodes({data:{trend,traffic}}:Pick<Props,"data">) {
       </div>
       <div className={styles.codes}>
         {groups.map(([name,n,color])=><div key={name}>
-          <i style={{background:color}}/>{name}<b>{compact(n)}</b>
+          <i style={{background:color}}/>{open&&name.startsWith("5xx")?<button onClick={open}>{name} ↗</button>:name}<b>{compact(n)}</b>
           <small>{n>0 && n/requests<.001?"<0.1":+(100*n/requests).toFixed(1)}%</small>
         </div>)}
       </div>
@@ -105,7 +107,7 @@ function AttackChart({brief,go,demo}:Pick<Props,"brief"|"go"|"demo">) {
 }
 
 
-function Trend({data:{at,trend},field}:Pick<Props,"data">&{field:Series}) {
+function Trend({data:{at,trend},field,onErrors}:Pick<Props,"data"|"onErrors">&{field:Series}) {
   const [cursor,point]=useState<number|null>(null);
   const max=Math.max(0,...trend.map(p=>p[field]));
   const display=field==="bytes"?formatTraffic:compact;
@@ -121,6 +123,9 @@ function Trend({data:{at,trend},field}:Pick<Props,"data">&{field:Series}) {
   const end=at-(trend.length-1-index)*60000;
   const label=clock(end-60000)+" – "+clock(end);
   const left=x(index)/10+"%";
+  const drill=onErrors&&(field==="failures"||field==="requests")?(i:number)=>onErrors({
+    at:at-(trend.length-1-i)*60000,minutes:1,expected:trend[i].failures,group:"assigned",
+  }):undefined;
   return <div className={styles.plot} style={{color}}>
     {[0,1,2,3,4].map(i=><div key={i} className={styles.gridLine} style={{top:i*25+"%"}}><span>{display((4-i)*scale/4)}</span></div>)}
     <svg viewBox="0 0 1000 240" preserveAspectRatio="none" aria-hidden="true">
@@ -138,8 +143,13 @@ function Trend({data:{at,trend},field}:Pick<Props,"data">&{field:Series}) {
     <div className={styles.times}>{[60,50,40,30,20,10,0].map(i=><span key={i}>{clock(at-i*60000)}</span>)}</div>
     <div className={styles.track} role="slider" tabIndex={0} aria-label={"按分钟查看"+name}
       aria-valuemin={1} aria-valuemax={trend.length} aria-valuenow={index+1}
+      onClick={drill?e=>{
+        const rect=e.currentTarget.getBoundingClientRect();
+        drill(Math.max(0,Math.min(trend.length-1,Math.floor((e.clientX-rect.left)*trend.length/rect.width))));
+      }:undefined}
       aria-valuetext={label+" "+name+" "+display(selected[field])}
       onKeyDown={e=>{
+        if(drill&&(e.key==="Enter"||e.key===" ")){e.preventDefault();drill(index);return;}
         const next={ArrowLeft:index-1,ArrowRight:index+1,Home:0,End:trend.length-1}[e.key];
         if (next!==undefined) {e.preventDefault();point(Math.max(0,Math.min(trend.length-1,next)));}
         if (e.key==="Escape") point(null);
@@ -154,6 +164,7 @@ function Trend({data:{at,trend},field}:Pick<Props,"data">&{field:Series}) {
       {cursor!==null && <div className={styles.tooltip} style={{left,transform:index>=trend.length/2?"translateX(calc(-100% - 10px))":"translateX(10px)"}}>
         {label}<b>{name}　{display(selected[field])}</b>
         {field==="requests" && <b>5xx　{format(selected.failures)}</b>}
+        {drill&&<b>点击查看该分钟 5xx 明细</b>}
       </div>}
     </div>
   </div>;
@@ -186,7 +197,7 @@ function Health({data:{counts},filter}:Pick<Props,"data"|"filter">) {
   </div>;
 }
 
-export function WorkbenchBoard({data,brief,go,filter,open,task,demo,onFact}:Props) {
+export function WorkbenchBoard({data,brief,go,filter,open,task,demo,onFact,onErrors}:Props) {
   const [detail,inspect]=useState<{at:number;expected:number}>();
   const {traffic,coverage,counts,trend,agents}=data;
   const [field,setField]=useState<Series>("requests");
@@ -197,17 +208,18 @@ export function WorkbenchBoard({data,brief,go,filter,open,task,demo,onFact}:Prop
   const previous=trend.slice(-10,-5).reduce((sum,p)=>sum+p.requests,0);
   const change=previous?(traffic.requests/previous-1)*100:null;
   const total=counts["全部业务"];
+  const showErrors=()=>onErrors?.({at:data.at,minutes:5,group:"assigned",expected:traffic.failures});
   const metrics=[
     {icon:Activity,label:"5 分钟请求量",value:compact(traffic.requests),color:"var(--accent)",action:()=>go("network"),
       note:change===null?"前 5 分钟无请求":"较前 5 分钟　"+(change>0?"+":"")+change.toFixed(1)+"%"},
-    {icon:CircleAlert,label:"5xx 错误率",value:traffic.rate===null?"—":traffic.rate.toFixed(2)+"%",color:"var(--warn)",action:()=>{byErrors(true);setField("failures");},
-      note:traffic.known?"近 5 分钟　"+format(traffic.failures)+" 次":"暂无有效状态码"},
+    {icon:CircleAlert,label:"5xx 错误率",value:traffic.rate===null?"—":traffic.rate.toFixed(2)+"%",color:"var(--warn)",action:onErrors?showErrors:()=>{byErrors(true);setField("failures");},
+      note:(traffic.known?"近 5 分钟　"+format(traffic.failures)+" 次":"暂无有效状态码")+(onErrors?" · 明细":"")},
     {icon:Fingerprint,label:"敏感数据响应",value:traffic.requests?compact(sensitive):"—",color:"var(--purple)",action:()=>inspect({at:data.at,expected:sensitive}),
       note:"近 5 分钟 · 查看明细"},
     {icon:Boxes,label:"已关联 API",value:compact(traffic.apis),color:"var(--blue)",action:()=>go("assets"),
       note:"24 小时新增 API　"+format(brief?.newApis)},
     {icon:ShieldAlert,label:"待处置风险",value:brief?.risks==null?"—":compact(brief.risks),color:"var(--bad)",action:()=>go("facts"),
-      note:"严重及高危　"+format(brief?.urgent)},
+      note:"严重及高危 "+format(brief?.urgent)+(brief?.pendingExternal?" · 待核对 "+format(brief.pendingExternal)+" 组":"")},
     {icon:Siren,label:"未结事件",value:format(brief?.total),color:"var(--warn)",action:()=>go("incidents"),
       note:"未关联告警　"+format(brief?.unlinked)},
   ];
@@ -233,9 +245,9 @@ export function WorkbenchBoard({data,brief,go,filter,open,task,demo,onFact}:Prop
           return <span key={key}><i style={{background:color}}/>{label} <b>{key==="bytes"?formatTraffic(value):compact(value)}</b></span>;
         })}
       </div>
-      <Trend data={data} field={field}/>
+      <Trend data={data} field={field} onErrors={onErrors}/>
     </section>
-    <ResponseCodes data={data}/>
+    <ResponseCodes data={data} open={onErrors?showErrors:undefined}/>
     <section className={styles.health}>
       <header><h2>业务健康</h2><button onClick={()=>filter("需处理")}>需处理 {counts["需处理"]}<ChevronRight/></button></header>
       <Health data={data} filter={filter}/>
@@ -248,7 +260,7 @@ export function WorkbenchBoard({data,brief,go,filter,open,task,demo,onFact}:Prop
         </div>
       </header>
       {!top.length ? <div className={styles.empty}>{failures && traffic.requests?"未观测到 5xx":"暂无业务请求"}</div> : <div className={styles.bars}>
-        {top.map(({id,name,value},i)=><button key={id} onClick={()=>open(id)} title={name+" · "+format(value)+" 次"}>
+        {top.map(({id,name,value},i)=><button key={id} onClick={()=>failures&&onErrors?onErrors({at:data.at,minutes:5,group:"assigned",business:id,label:name,expected:value}):open(id)} title={name+" · "+format(value)+" 次"}>
           <small>0{i+1}</small><span className="truncate">{name}</span>
           <span className={styles.bar}><i style={{width:100*value/top[0].value+"%"}}/></span><b>{compact(value)}</b>
         </button>)}

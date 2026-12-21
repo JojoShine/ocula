@@ -51,5 +51,6 @@ for scenario, started, ip in db.execute('select scenario,started_at,source_ip fr
     meta = [{'key':'target_fqdn','value':source['host']}]
     # Scenarios aggregate multiple URLs. Do not attribute an incident to one arbitrary endpoint.
     alerts.append(dict(scenario=scenario, start_at=source['at'],
-                       id=source['id'], events=[dict(meta=meta)]))
+                       id=source['id'], batchPaths=len({r['path'] for r in rows if r['ip'] == ip}),
+                       events=[dict(meta=meta)]))
 print(json.dumps(alerts))

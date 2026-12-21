@@ -28,6 +28,6 @@ for rule, query in zip(rules.rules, queries):
         if key == 'ffbcb82a-8319-44eb-a1fd-5111a5ac05f2' and len(group)<10:
             continue
         r = group[0]
-        alerts.append(dict(rule_id=key, timestamp=r['at'], event_id=r['id'], level='low',
+        alerts.append(dict(rule_id=key, batchHits=len(group), timestamp=r['at'], event_id=r['id'], level='low',
                            **{k:r[k] for k in ('host','port','path','method','status')}))
 print(json.dumps(alerts))

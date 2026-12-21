@@ -1,10 +1,12 @@
+import { countedErrors,serverErrorPairs } from "@/lib/server-error-pairs";
 import { networkMonitorKinds } from "@/lib/availability";
-import { Prisma, type Incident, type IncidentSignal } from "@prisma/client";
+import { Prisma, type Incident } from "@prisma/client";
 import { z } from "zod";
 import { assignEndpoint, businessRule } from "./business";
 import { windowMs } from "./business-health";
 import { businessEndpoints } from "./business-traffic";
-import { compareVersions, elevated, networkSummary, recommendations, type NetSample, type CallEdge } from "./diagnosis";
+import type { ReviewedSignal } from "./incidents";
+import { riskGuidance, compareVersions, elevated, networkSummary, recommendations, type NetSample, type CallEdge } from "./diagnosis";
 import prisma from "./prisma";
 
 export function callEdges(from:Date,to:Date,businessId?:string) {
@@ -17,6 +19,7 @@ export function callEdges(from:Date,to:Date,businessId?:string) {
 
 type Traffic = {requests:number;known:number;failures:number;sensitive:number;bytes:number};
 async function requestTrend(businessId:string,at:number) {
+  const pairs=await serverErrorPairs(prisma,new Date(at-2*windowMs),new Date(at));
   const [systems,inventory,visits]=await Promise.all([
     prisma.businessSystem.findMany({select:{id:true,rules:true}}),
     businessEndpoints(prisma),
@@ -25,7 +28,7 @@ async function requestTrend(businessId:string,at:number) {
         count(*)::int AS requests,count("httpStatus")::int AS known,
         count(*) FILTER (WHERE "httpStatus" BETWEEN 500 AND 599)::int AS failures,
         sum(sensitive)::float8 AS sensitive,sum(bytes)::float8 AS bytes
-      FROM "ApiVisit" WHERE "occurredAt" > ${new Date(at-2*windowMs)} AND "occurredAt" <= ${new Date(at)}
+      FROM "ApiVisit" v WHERE "occurredAt" > ${new Date(at-2*windowMs)} AND "occurredAt" <= ${new Date(at)} ${countedErrors(pairs)}
       GROUP BY 1,2`,
   ]);
   const groups=systems.map(s=>({id:s.id,rules:businessRule.array().parse(s.rules)}));
@@ -81,10 +84,15 @@ async function networkEvidence(businessId:string,at:number,monitorIds:string[]) 
   return {network:[...hostRows,...links],nodes:new Map(monitors.map(m=>[m.id,m.name]))};
 }
 
-export async function incidentDiagnosis(item:Incident & {signals:IncidentSignal[]},scope?:string[]) {
+export async function incidentDiagnosis(item:Incident & {signals:ReviewedSignal[]},scope?:string[]) {
   const {businessId,signals}=item;
+  const riskCodes=signals.flatMap(s=>s.kind==="external"?["EXT_FEED_"]:s.kind==="risk"?[s.review?.code??"unknown"]:[]);
   const peak=signals.filter(s=>s.kind==="traffic").sort((a,b)=>(b.failures??0)-(a.failures??0))[0];
   const end=peak?.observedAt??item.lastSeenAt;
+  if (businessId.startsWith("unassigned:")) return {
+    at:+end,since:+end-windowMs,current:null,before:null,network:[],paths:[],versions:[],changes:[],
+    tips:[...riskGuidance(riskCodes),"暂未确定业务归属，请从事件时间线核对告警或风险证据。确认接口归属后，可在业务系统中配置匹配规则。"],
+  };
   const start=new Date(+end-windowMs);
   const [trend,changes,allEdges]=await Promise.all([
     requestTrend(businessId,+end),
@@ -115,7 +123,7 @@ export async function incidentDiagnosis(item:Incident & {signals:IncidentSignal[
   const downstream=paths.filter(p=>p.outgoing && elevated(p));
   const {before,current}=trend;
   const tips=recommendations({
-    network,changes:changes.length,traffic:!!peak,security:signals.some(s=>s.kind==="risk"),
+    network,changes:changes.length,traffic:!!peak,riskCodes,
     busy:signals.filter(s=>s.kind==="host" && !s.fingerprint.endsWith(":stale")).map(s=>s.title),
     version:peak && latest && compareVersions(cohorts,latest.version)?latest.version:null,
     downstream:[...new Set(downstream.map(o=>o.receiver))],

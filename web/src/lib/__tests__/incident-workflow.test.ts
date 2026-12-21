@@ -23,6 +23,22 @@ it("separates dispatch, claim, observation and final review",()=>{
   expect(permissions(user,{...watch,stage:"closed"})).toEqual([]);
 });
 
+it("reserves manual closure for administrators and requires a reason",()=>{
+  const admin={username:"admin",role:"admin"};
+  for (const stage of ["pending","working","watching","closed"]) {
+    for (const endedAt of [null,new Date()]) {
+      const item={stage,assignee:"dev",endedAt,verifiedAt:null};
+      expect(permissions(admin,item).includes("manualClose")).toBe(stage!=="closed");
+      for (const role of ["owner","security","ops","developer"])
+        expect(permissions({role,username:"dev"},item)).not.toContain("manualClose");
+    }
+  }
+  const cmd={id:"i",revision:2,action:"manualClose"};
+  expect(command.safeParse({...cmd,body:"已交业务跟进"}).success).toBe(true);
+  for (const body of [undefined,"  ","a".repeat(1501)])
+    expect(command.safeParse({...cmd,body}).success).toBe(false);
+});
+
 it("requires a complete review and rule feedback on false positives",()=>{
   const data={id:"i",revision:1,action:"close",cause:"误判",resolution:"核实",followUp:"回归",falsePositive:true};
   expect(command.safeParse(data).success).toBe(false);

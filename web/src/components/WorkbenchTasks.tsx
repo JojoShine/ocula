@@ -9,7 +9,7 @@ type Task = {
 };
 export type Brief = {
   attackHours?:{at:number;attempts:number;blocked:number;impacts:number}[];
-  risks?:number; urgent?:number;
+  risks?:number; urgent?:number; pendingExternal?:number;
   confirmed?:number; tasks:Task[]; total:number; unlinked:number; newApis:number; attacks:number; blocked:number; impacts:number;
 };
 const levels:Record<string,string>={critical:"严重",high:"高危",medium:"中危",low:"低危"};
@@ -33,6 +33,7 @@ export function WorkbenchTasks({data,open,go}:{data:Brief;open:(id:string)=>void
     </div>
     {data.confirmed!==undefined && <div className="flex flex-wrap gap-x-6 gap-y-2 border-t border-slate-100 px-4 py-3 text-sm dark:border-slate-800 sm:px-5">
       <button className={link} onClick={()=>go("facts",true)}>已确认漏洞 · 待修复 {data.confirmed} 条<ChevronRight size={14}/></button>
+      {!!data.pendingExternal&&<button className={link} onClick={()=>go("external-alerts")}>第三方告警 · 待核对 {data.pendingExternal} 组<ChevronRight size={14}/></button>}
       <button className={link} onClick={()=>go("attack-events",true)}>已证实影响的攻击 · 近 24 小时 {data.impacts} 条<ChevronRight size={14}/></button>
     </div>}
     {data.tasks.map(task=>{

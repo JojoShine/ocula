@@ -1,11 +1,13 @@
+import {guidance} from "@/lib/external-guidance";
 import {randomBytes} from "node:crypto";
 import {Prisma} from "@prisma/client";
 import {z} from "zod";
 import {extractBearerToken} from "@/lib/auth";
 import {requireAdminSession,jsonError} from "@/lib/api-auth";
-import {providers,feedNames} from "@/lib/alert-providers";
-import {AlertError,digest,parseAlerts,keepKnownPaths} from "@/lib/external-alerts";
-import {PrismaIngestStore,pruneFactEvidences} from "@/lib/ingest";
+import {prepareProbes,setProbeMute} from "@/lib/probe-policy";
+import {providers,probeRule} from "@/lib/alert-providers";
+import {AlertError,digest,parseAlerts,keepKnownPaths,withCrowdSources,crowdSources} from "@/lib/external-alerts";
+import {dismissExternal,linkExternal,pendingGroups} from "@/lib/external-triage";
 import {buildPaginationMeta,parsePaginationParams} from "@/lib/pagination";
 import prisma from "@/lib/prisma";
 
@@ -14,12 +16,41 @@ const id=z.string().regex(/^[a-f0-9]{64}$/);
 const respond=(v:unknown)=>Response.json(v,{headers:{"Cache-Control":"private, no-store"}});
 const endpointSelect={id:true,method:true,normalizedPath:true,observedPort:true,asset:{select:{host:true}},business:{select:{name:true}}} as const;
 const managed={inventoryExcluded:false,status:{not:"ignored"}};
-const states=z.enum(["pending","linked","dismissed"]);
+const states=z.enum(["pending","linked","dismissed","observing","archived"]);
 
 export async function GET(req:Request){
   const auth=requireAdminSession(req);
   if(!auth.ok)return auth.response;
   const params=new URL(req.url).searchParams;
+  if(params.has("queue")){
+    const key=params.get("queue");
+    const status=params.get("view")==="observing"?"observing":"pending";
+    const severity=params.get("severity");
+    const feed=params.get("source");
+    if(feed&&!source.safeParse(feed).success)return jsonError("请检查告警来源");
+    const q=params.get("q")?.trim().toLowerCase();
+    const groups=(await pendingGroups(prisma,false,undefined,status)).filter(g=>(!key || g.key===key) && (!feed || g.provider===feed) && (!severity || g.severity===severity)
+      && (!q || [g.provider,g.host,g.path,g.method,g.ruleKey,guidance(g.provider,g.ruleKey).title].some(v=>v?.toLowerCase().includes(q))));
+    const {page,pageSize}=parsePaginationParams(params,{defaultPageSize:5,maxPageSize:20});
+    if(key){
+      const group=groups[0];
+      const pagination=buildPaginationMeta(group?.hits??0,page,pageSize);
+      if(!group)return respond({pagination,rows:[]});
+      const {provider,ruleKey,method,host,port,path,probeKey}=group;
+      const rows=await prisma.externalAlert.findMany({where:{provider,ruleKey,method,host,port,path,status,probeKey},
+        orderBy:[{receivedAt:"desc"},{id:"asc"}],skip:(pagination.page-1)*pageSize,take:pageSize});
+      return respond({pagination,rows:(await withCrowdSources(prisma,rows)).map(r=>({...r,mutedUntil:group.mutedUntil}))});
+    }
+    const pagination=buildPaginationMeta(groups.length,page,pageSize);
+    const start=(pagination.page-1)*pageSize;
+    const pageGroups=groups.slice(start,start+pageSize);
+    const ids=pageGroups.filter(g=>g.probeKey).map(g=>g.id);
+    const samples=await crowdSources(prisma,ids.length?await prisma.externalAlert.findMany({where:{id:{in:ids}}}):[]);
+    return respond({pagination,rows:pageGroups.map(g=>{
+      const row=samples.get(g.id);
+      return row?{...g,sourceIp:row.sourceIp,sourceBasis:row.sourceBasis}:g;
+    })});
+  }
   if(params.has("candidates")){
     const alert=await prisma.externalAlert.findUnique({where:{id:params.get("candidates")??""}});
     if(!alert)return jsonError("告警不存在",404);
@@ -50,7 +81,10 @@ export async function GET(req:Request){
   const pagination=buildPaginationMeta(counts[status.data]??0,page,pageSize);
   const rows=await prisma.externalAlert.findMany({where,take:pageSize,skip:(pagination.page-1)*pageSize,
     orderBy:[{receivedAt:"desc"},{id:"desc"}],include:{fact:{select:{status:true,endpoint:{select:endpointSelect}}}}});
-  return respond({rows,pagination,counts,pending:Object.fromEntries(pending.map(g=>[g.provider,g._count])),feed:{enabled:!!feed?.tokenHash,revision:feed?.revision??0,lastPushAt:feed?.lastPushAt}});
+  const keys=rows.flatMap(r=>r.probeKey?[r.probeKey]:[]);
+  const mutes=new Map(keys.length?(await prisma.probeMute.findMany({where:{key:{in:keys},until:{gt:new Date()}}})).map(m=>[m.key,m.until]):[]);
+  const items=(await withCrowdSources(prisma,rows)).map(r=>({...r,mutedUntil:r.probeKey?mutes.get(r.probeKey):undefined}));
+  return respond({rows:items,pagination,counts,pending:Object.fromEntries(pending.map(g=>[g.provider,g._count])),feed:{enabled:!!feed?.tokenHash,revision:feed?.revision??0,lastPushAt:feed?.lastPushAt}});
 }
 
 async function body(req:Request,limit:number){
@@ -106,7 +140,7 @@ export async function POST(req:Request){
         if(!current.count)throw new AlertError("凭据已撤销",401);
       }
       await keepKnownPaths(tx,rows);
-      const added=rows.length?(await tx.externalAlert.createMany({data:rows,skipDuplicates:true})).count:0;
+      const added=rows.length?(await tx.externalAlert.createMany({data:await prepareProbes(tx,rows),skipDuplicates:true})).count:0;
       const result={added,duplicates:rows.length-added,skipped};
       await tx.auditLog.create({data:{actor,action:"external.import",targetType:"alert_feed",targetId:key,detailJson:result}});
       return result;
@@ -118,6 +152,7 @@ const action=z.discriminatedUnion("action",[
   z.object({action:z.literal("rotate"),provider:source,revision:z.number().int().nonnegative()}).strict(),
   z.object({action:z.literal("revoke"),provider:source,revision:z.number().int().positive()}).strict(),
   z.object({action:z.literal("link"),id,endpointId:z.string().min(1).max(128)}).strict(),
+  z.object({action:z.literal("mute"),id,hours:z.union([z.literal(0),z.literal(1),z.literal(24),z.literal(168)])}).strict(),
   z.object({action:z.literal("dismiss"),id}).strict(),
   z.object({action:z.literal("restore"),id}).strict(),
 ]);
@@ -138,42 +173,26 @@ export async function PATCH(req:Request){
         await tx.auditLog.create({data:{...audit,targetType:"alert_feed",targetId:cmd.provider}});
         return {token};
       }
-      const status=cmd.action==="restore"?"dismissed":"pending";
-      const changed=await tx.externalAlert.updateMany({where:{id:cmd.id,status},data:{
-        status:cmd.action==="link"?"linked":cmd.action==="restore"?"pending":"dismissed"}});
-      if(!changed.count)throw new AlertError("告警状态已变化，请刷新重试",409);
-      const target={...audit,targetType:"external_alert",targetId:cmd.id};
-      if(cmd.action!=="link"){
-        await tx.auditLog.create({data:target});
-        return {ok:true};
+      if(cmd.action==="mute"){
+        const {key,until}=await setProbeMute(tx,cmd.id,cmd.hours);
+        await tx.auditLog.create({data:{...audit,targetType:"probe_group",targetId:key,
+          detailJson:{hours:cmd.hours,until:until?.toISOString()??null,alertId:cmd.id}}});
+        return {ok:true,until};
       }
-      const alert=await tx.externalAlert.findUniqueOrThrow({where:{id:cmd.id}});
-      const endpoint=await tx.apiEndpoint.findFirst({where:{id:cmd.endpointId,asset:managed},include:{asset:true}});
-      if(!endpoint)throw new AlertError("关联接口不存在或已被排除",409);
-      const provider=source.parse(alert.provider);
-      const code="EXT_FEED_"+provider.toUpperCase()+"_"+digest(alert.ruleKey).slice(0,24).toUpperCase();
-      const name=feedNames[provider]+" · "+alert.ruleKey;
-      const rule=await tx.riskRule.upsert({where:{code},update:{},create:{
-        code,name,description:"外部引擎记录的告警，需结合原系统证据和业务授权核实影响。",
-        remediation:"按来源和规则编号回查原始告警，确认影响范围与根因，修复后在原检测系统复核。",
-        category:"external_alert",mode:"observe",severity:"low",isBuiltin:false,
-      }});
-      if(!rule.enabled || rule.category!=="external_alert")throw new AlertError("该外部告警规则不可用",409);
-      const prior=await tx.riskFact.findUnique({where:{assetId_endpointId_ruleId:{
-        assetId:endpoint.assetId,endpointId:endpoint.id,ruleId:rule.id}}});
-      if(prior&&["fixed","accepted","false_positive"].includes(prior.status))throw new AlertError("已有处置结论，请先复核原风险",409);
-      const occurredAt=alert.observedAt??alert.receivedAt;
-      const {fact}=await new PrismaIngestStore(tx).upsertRiskFact({asset:endpoint.asset,endpoint,method:endpoint.method,
-        eventAuthType:"unknown",affectedRecords:1,occurredAt,rule:{...rule,mode:"observe"}});
-      if(!fact)throw new AlertError("该风险已排除",409);
-      await tx.riskFact.update({where:{id:fact.id},data:{source:"external",...(prior&&prior.firstSeenAt>occurredAt?{firstSeenAt:occurredAt}:{})}});
-      const reason=name+" · 来源等级 "+alert.level+" · "+(alert.observedAt?"事件时间":"接收时间")+" · 由管理员关联，请回查原系统核实影响。";
-      await tx.factEvidence.create({data:{factId:fact.id,occurredAt,authType:"unknown",httpStatus:alert.httpStatus??0,
-        matchedCount:1,maskedRequestJson:{externalAlert:alert.id,receivedTime:!alert.observedAt,riskReview:{confidence:"watch",reason}}}});
-      await pruneFactEvidences(tx,fact.id);
-      await tx.externalAlert.update({where:{id:cmd.id},data:{factId:fact.id}});
-      await tx.auditLog.create({data:{...target,detailJson:{factId:fact.id,endpointId:endpoint.id}}});
-      return {factId:fact.id};
+      if(cmd.action==="link"){
+        const alert=await tx.externalAlert.findUnique({where:{id:cmd.id,status:"pending"}});
+        if(!alert)throw new AlertError("告警状态已变化，请刷新重试",409);
+        return linkExternal(tx,alert,cmd.endpointId,auth.username);
+      }
+      const result=cmd.action==="dismiss"?await dismissExternal(tx,cmd.id,auth.username):undefined;
+      if(cmd.action==="restore"){
+        const row=await tx.externalAlert.findFirst({where:{id:cmd.id,status:"dismissed"}});
+        if(!row)throw new AlertError("告警状态已变化，请刷新重试",409);
+        const probe=row.provider==="crowdsec"&&row.ruleKey===probeRule;
+        await tx.externalAlert.update({where:{id:row.id,status:"dismissed"},data:{status:probe&&!row.probeSignal?"observing":"pending"}});
+      }
+      await tx.auditLog.create({data:{...audit,targetType:"external_alert",targetId:cmd.id,detailJson:result}});
+      return {ok:true,...result};
     },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable}));
   }catch(e){return e instanceof SyntaxError?jsonError("请提交有效 JSON"):failed(e);}
 }

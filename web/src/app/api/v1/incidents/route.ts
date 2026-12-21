@@ -1,3 +1,4 @@
+import { externalName } from "@/lib/external-guidance";
 import { recovery } from "@/lib/incident-recovery";
 import { trafficSnapshot } from "@/lib/incident-scheduler";
 import type { Incident, IncidentSignal, Prisma } from "@prisma/client";
@@ -8,7 +9,9 @@ import { record, team } from "@/lib/incident-notifications";
 import { getAdminCredentials } from "@/lib/auth";
 import { jsonError } from "@/lib/api-auth";
 import { incidentDiagnosis } from "@/lib/incident-diagnosis";
-import { summarize } from "@/lib/incidents";
+import { assignEndpoint,businessRule } from "@/lib/business";
+import { RISK_EVIDENCE_WHERE } from "@/lib/fact-eligibility";
+import { type ReviewedSignal,type RiskReview,summarize } from "@/lib/incidents";
 import { parsePaginationParams } from "@/lib/pagination";
 import prisma from "@/lib/prisma";
 
@@ -16,12 +19,54 @@ const id = z.string().min(1).max(100);
 const filters = z.object({
   id:id.optional(),businessId:id.optional(),
   status:z.enum(["active","ended","all","open","mine","closed","feedback"]).default("active"),
-  kind:z.enum(["all","host","service","traffic","risk","observation"]).default("all"),
+  kind:z.enum(["all","host","service","traffic","risk","external","observation"]).default("all"),
   q:z.string().trim().max(100).default(""),
 });
 const options = {headers:{"Cache-Control":"no-store"}};
-function summary({signals,...row}:Incident & {signals:IncidentSignal[]}) {
-  return {...row,...summarize(signals),count:signals.length,uncertain:signals.some(s=>s.uncertain && !s.endedAt)};
+// Resolve the current verdict at read time. Never overwrite the signal captured when the incident opened.
+async function reviewed(items:(Incident & {signals:IncidentSignal[]})[],scope:string[]|undefined,detail=false) {
+  const ids=[...new Set(items.flatMap(i=>i.signals.filter(s=>s.kind==="risk").map(s=>s.sourceId)))];
+  const facts=ids.length?await prisma.riskFact.findMany({where:{id:{in:ids},supersededByFactId:null,
+    asset:{inventoryExcluded:false},OR:[{excludedAt:null},{status:"false_positive"}]},
+    select:{id:true,title:true,status:true,severity:true,reopenCount:true,source:true,rule:{select:{code:true,name:true}},
+      asset:{select:{host:true}},endpoint:{select:{businessId:true,normalizedPath:true,observedPort:true}},
+      evidences:detail&&!scope?{where:RISK_EVIDENCE_WHERE,select:{id:true},take:1}:false}}):[];
+  const systems=scope&&facts.length?(await prisma.businessSystem.findMany({select:{id:true,rules:true}}))
+    .map(s=>({...s,rules:businessRule.array().parse(s.rules)})):[];
+  const byId=new Map(facts.filter(f=>{
+    if(!scope)return true;
+    const {id}=assignEndpoint({...f.endpoint,host:f.asset.host},systems);
+    return id&&scope.includes(id);
+  }).map(f=>[f.id,f]));
+  const audits=detail&&!scope&&ids.length?await prisma.auditLog.findMany({
+    where:{action:"fact.review.v1",targetType:"risk_fact",targetId:{in:ids}},
+    select:{targetId:true,createdAt:true,detailJson:true},orderBy:{createdAt:"desc"},distinct:["targetId"],
+  }):[];
+  const latest=new Map(audits.map(a=>[a.targetId,a]));
+  return items.map(item=>({...item,signals:item.signals.map((s):ReviewedSignal=>{
+    const f=s.kind==="risk" && byId.get(s.sourceId);
+    if(!f || f.reopenCount!==(s.reopenCount??0))return s;
+    const info=f.source==="external"&&externalName(f.rule.name);
+    const title=info&&f.title.startsWith(f.rule.name)?info.title+" · "+f.title:f.title;
+    const review:RiskReview={title,severity:f.severity,status:f.status,code:f.rule.code,
+      canOpen:detail&&!scope&&f.status!=="false_positive"&&!!f.evidences?.length};
+    const audit=latest.get(f.id);
+    if(audit&&audit.createdAt>=s.openedAt) {
+      const parsed=z.object({reason:z.string().max(1000),after:z.object({
+        title:z.literal(f.title),severity:z.literal(f.severity),status:z.literal(f.status),
+      })}).safeParse(audit.detailJson);
+      if(parsed.success){review.reason=parsed.data.reason;review.reviewedAt=audit.createdAt.toISOString();}
+    }
+    return {...s,review};
+  })}));
+}
+
+function summary({signals,...row}:Incident & {signals:ReviewedSignal[]}) {
+  const closureHint=!!row.endedAt && row.stage!=="closed" && signals.some(s=>
+    s.review?.status==="observing"||s.review?.status==="false_positive") &&
+    signals.every(s=>s.endedAt && s.review && ["observing","false_positive","fixed","accepted","mitigated"].includes(s.review.status));
+  const current=signals.map(s=>s.review?{...s,severity:s.review.severity}:s);
+  return {...row,...summarize(current),closureHint,count:signals.length,activeCount:signals.filter(s=>!s.endedAt).length,uncertain:signals.some(s=>s.uncertain && !s.endedAt)};
 }
 
 export async function GET(req:Request) {
@@ -47,7 +92,8 @@ export async function GET(req:Request) {
     const members=allowed.includes("assign") ? [{username:getAdminCredentials().username,role:"admin"},...await team(prisma,item.businessId)] : [];
     const wecom=user.role==="admin" && (process.env.OCULA_INCIDENT_CHANNEL??"wecom")==="wecom"
       ? {configured:!!process.env.OCULA_INCIDENT_WEBHOOK,link:!!incidentLink(process.env.OCULA_CONSOLE_URL,item.id)} : undefined;
-    return Response.json({...summary(item),wecom,signals:item.signals,related,allowed,members,diagnosis:await incidentDiagnosis(item,scope)},options);
+    const [current]=await reviewed([item],scope,true);
+    return Response.json({...summary(current),wecom,signals:current.signals,related,allowed,members,diagnosis:await incidentDiagnosis(current,scope)},options);
   }
   const where:Prisma.IncidentWhereInput = {
     businessId:{equals:businessId,in:scope},
@@ -65,7 +111,7 @@ export async function GET(req:Request) {
     where,orderBy:[{lastSeenAt:"desc"},{id:"asc"}],skip:(current-1)*pageSize,take:pageSize,
     include:{signals:true},
   });
-  return Response.json({rows:items.map(summary),page:current,total},options);
+  return Response.json({rows:(await reviewed(items,scope)).map(summary),page:current,total},options);
 }
 
 export async function POST(req:Request) {
@@ -110,6 +156,11 @@ export async function POST(req:Request) {
         update={stage:"watching",watchAt:now,dueAt:null,escalatedAt:null};
         message=cmd.body;
         break;
+      case "manualClose":
+        update={stage:"closed",closedAt:now,dueAt:null,escalatedAt:null,verifiedAt:null,
+          recovery:"手动结案，结案时未验证业务恢复"};
+        message=(item.endedAt?"结案时信号已结束":"结案时仍有未结束信号，继续监测")+"。结案原因 · "+cmd.body;
+        break;
       case "close": {
         const signals=await tx.incidentSignal.findMany({where:{incidentId:item.id}});
         const traffic=new Map<string,{known:number;failures:number}[]>();
@@ -128,7 +179,11 @@ export async function POST(req:Request) {
     }
     const result=await tx.incident.updateMany({where:{id:item.id,revision:cmd.revision},data:{...update,revision:{increment:1}}});
     if (!result.count) return conflict();
-    await record(tx,item,cmd.action,message,now,user.username,extra);
+    const activity=await record(tx,item,cmd.action,message,now,user.username,extra);
+    if (cmd.action==="manualClose") {
+      await tx.auditLog.create({data:{actor:user.username,action:"incidents.manualClose",targetType:"incident",targetId:item.id,
+        detailJson:{stage:item.stage,signalsEnded:!!item.endedAt,revision:item.revision,activityId:activity.id}}});
+    }
     return Response.json({ok:true});
   });
 }

@@ -15,7 +15,8 @@ export async function GET(req:Request){
   const [devices,installed,groups,data,cert,assets]=await Promise.all([
     prisma.sshDevice.findMany({orderBy:{name:"asc"},select:{name:true,host:true,port:true,username:true,fingerprint:true}}),
     prisma.engineInstallation.findMany({orderBy:{checkedAt:"desc"},select:{host:true,port:true,fingerprint:true,checkedAt:true,lastPushAt:true,snapshot:true}}),
-    prisma.externalAlert.groupBy({by:["provider"],_count:true}),catalog(),certificate(),
+    prisma.$queryRaw<{provider:string;hits:number;rules:number}[]>`
+      SELECT provider,count(*)::int AS hits,count(DISTINCT "ruleKey")::int AS rules FROM "ExternalAlert" GROUP BY provider`,catalog(),certificate(),
     prisma.asset.findMany({where:{status:"registered",inventoryExcluded:false},select:{host:true,serviceName:true},orderBy:{host:"asc"}})
   ]);
   for(const asset of assets)if(isIP(asset.host)&&!devices.some(d=>d.host===asset.host)&&!installed.some(d=>d.host===asset.host)){
@@ -23,7 +24,8 @@ export async function GET(req:Request){
   }
   const nodes=installed.map(({checkedAt,lastPushAt,snapshot,...row})=>({...row,row:engineRow.parse(snapshot),
     checkedAt:checkedAt.toISOString(),lastPushAt:lastPushAt?.toISOString()??null}));
-  const result:EngineInventory={devices,nodes,alerts:Object.fromEntries(groups.map(g=>[g.provider,g._count])),
+  const result:EngineInventory={devices,nodes,alerts:Object.fromEntries(groups.map(g=>[g.provider,g.hits])),
+    hitRules:Object.fromEntries(groups.map(g=>[g.provider,g.rules])),
     catalog:await catalogView(data),certificate:!!cert,relayHost:origin?.match(/^https:\/\/([\w.-]+)$/)?.[1]};
   return Response.json(result,{headers:{"Cache-Control":"private, no-store"}});
 }

@@ -60,6 +60,9 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("separates ordinary visits, maske
     expect((await GET(new Request(url+detailUrl,{headers:{cookie}}),context(other.id))).status).toBe(404);
     const riskUrl=url+"facts/"+row.factId+"?evidenceId="+encodeURIComponent(evidenceId);
     const {GET:factDetail}=await import("../facts/[id]/route");
+    const {fact}=await (await factDetail(new Request(url+"facts/"+row.factId+"?masked=1",{headers:{cookie}}),context(row.factId))).json();
+    expect(fact).toMatchObject({endpointId:row.fact.endpointId,evidences:[{id:evidenceId,packetAvailable:true,rawPacket:null}]});
+    expect(JSON.stringify(fact)).not.toMatch(/订单管理|13800138000|ciphertext/);
     const one=await factDetail(new Request(riskUrl,{headers:{cookie}}),context(row.factId));
     expect(one.headers.get("cache-control")).toContain("no-store");
     expect(await one.json()).toMatchObject({evidence:{id:evidenceId,maskedRequestJson:expect.any(Object)}});
@@ -91,8 +94,15 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("separates ordinary visits, maske
     expect(data.packet.queryString).toContain("approved");
     expect(data.packet.requestBody).toContain("created");
     expect(JSON.stringify(data)).not.toMatch(/13800138000|filtered|ciphertext/);
-    const personal=await POST(post({...reveal,mode:"personal"}),context());
-    expect((await personal.json()).packet.responseBody).toContain("13800138000");
+    const selected={evidenceId:fact.evidences[0].id,mode:"personal"};
+    const personal=await POST(post(selected),context(fact.endpointId));
+    expect(personal.headers.get("cache-control")).toContain("no-store");
+    const shown=await personal.json();
+    expect(shown.packet.responseBody).toContain("13800138000");
+    expect(JSON.stringify(shown)).not.toMatch(/filtered|ciphertext/);
+    const reads=await prisma.auditLog.findMany({where:{targetId:evidenceId,action:"endpoint.packet.personal"}});
+    expect(reads).toHaveLength(1);
+    expect(JSON.stringify(reads)).not.toMatch(/订单管理|13800138000/);
     const normal={...hit,findings:[],sampleReady:true,passwordCheck:"short"};
     const send=async()=> (await ingest(post({mode:"unified",events:[{...normal,occurredAt:new Date().toISOString()}]},token))).json();
     expect((await send()).business).toBeUndefined();
@@ -135,6 +145,7 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("separates ordinary visits, maske
     expect(audit).toHaveLength(1);
     expect(JSON.stringify(audit)).not.toMatch(/订单管理|approved/);
     await prisma.businessSystem.update({where:{id:system.id},data:{rules:[]}});
+    expect((await POST(post(selected),context(fact.endpointId))).status).toBe(403);
     expect((await POST(post(reveal),context())).status).toBe(403);
     expect((await POST(post(access),context())).status).toBe(403);
     const paused=await inventory();

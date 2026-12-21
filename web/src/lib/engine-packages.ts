@@ -25,7 +25,10 @@ async function optional(file:string){
 }
 export async function catalog():Promise<Catalog>{
   const data=await optional(path.join(store,"catalog.json"));
-  return catalogSchema.parse(data?JSON.parse(data):builtin);
+  const result=catalogSchema.parse(data?JSON.parse(data):builtin);
+  // Older manifests omitted the passive scanner count for this exact ZAP archive.
+  if(result.zap?.sha256===builtin.zap.sha256)result.zap.counts.zap=builtin.zap.counts.zap;
+  return result;
 }
 export const certificate=()=>optional(path.join(store,"web.crt"));
 export async function packageFile(key:Bundle,meta:Package){
@@ -60,7 +63,7 @@ export async function catalogView(data:Catalog){
     const item=data[k];if(!item)continue;
     const {size,arch,sha256,versions}=item;
     const local=!!await packageFile(k,item);
-    view[k]={size,arch,sha256,versions,local,multiPort:item.multiPort,online:!!item.url||!!packageUrl(k)&&local};
+    view[k]={size,arch,sha256,versions,counts:item.counts,local,multiPort:item.multiPort,online:!!item.url||!!packageUrl(k)&&local};
   }
   return view;
 }

@@ -14,6 +14,7 @@ export type NavTabId =
   | "assets"
   | "field-review"
   | "facts"
+  | "external-alerts"
   | "behavior"
   | "baselines"
   | "observations"

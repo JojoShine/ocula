@@ -26,3 +26,19 @@ it("rejects malformed, mixed and excessive batches without evaluating source dat
     expect(()=>parseAlerts("crowdsec",input)).toThrow();
   expect(()=>parseAlerts("sigma",JSON.stringify({rule_id:"example",timestamp:"invalid"}))).toThrow();
 });
+
+it("retains only a safe location and bounded evidence counts from untrusted feeds",()=>{
+  const message=(variable:string)=>({details:{ruleId:"941310",severity:"2",variable,data:"never-save"}});
+  const crs={transaction:{messages:[message("ARGS:json.data.title"),message("ARGS:secretField"),message("REQUEST_COOKIES:session"),
+    {details:{ruleId:"941310",match:"against variable 'ARGS:page' (Value: 'never-save')"}}]}};
+  const alerts=parseAlerts("crs",JSON.stringify(crs)).rows;
+  expect(alerts.map(a=>a.matchContext)).toEqual(["请求参数 · title","请求参数","请求 Cookie","请求参数 · page"]);
+  expect(JSON.stringify(alerts)).not.toMatch(/secretField|session|never-save/);
+  const crowd={scenario:"crowdsecurity/http-probing",batchPaths:12,source:{ip:"192.0.2.2"}};
+  const row=parseAlerts("crowdsec",JSON.stringify(crowd)).rows[0];
+  expect(row.matchContext).toContain("12 个不同路径");
+  expect(row.host).toBeNull();
+  const other=parseAlerts("crowdsec",JSON.stringify({...crowd,batchPaths:"secret"})).rows[0];
+  expect(other.matchContext).toBeNull();
+  expect(other.id).toBe(row.id);
+});

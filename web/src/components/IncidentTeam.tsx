@@ -90,34 +90,52 @@ export function IncidentMembers() {
 }
 
 type Inbox={total:number;unread:number;rows:{id:string;incidentId:string;actor:string;at:string;action:string;read:boolean;incident:{businessName:string}}[]};
-export function IncidentInbox({onOpen}:{onOpen:(id:string)=>void}) {
+export function IncidentInbox({onOpen,onUnread}:{onOpen:(id:string)=>void;onUnread:(count:number)=>void}) {
   const [data,setData]=useState<Inbox>();
+  const [busy,setBusy]=useState(false);
   const [page,turn]=useState(1);
   const [size,resize]=useState(10);
   const [error,warn]=useState("");
   const url="/api/v1/incidents/inbox";
   useEffect(()=>{
+    if(busy) return;
     const c=new AbortController();
     const load=()=>apiFetch<Inbox>(url+"?page="+page+"&pageSize="+size,{signal:c.signal})
-      .then(value=>{if(!c.signal.aborted){setData(value);warn("");}}).catch(e=>{if(!c.signal.aborted) warn(e.message);});
+      .then(value=>{if(!c.signal.aborted){setData(value);onUnread(value.unread);warn("");}}).catch(e=>{if(!c.signal.aborted) warn(e.message);});
     void load();
     const timer=setInterval(load,30000);
     return ()=>{c.abort();clearInterval(timer);};
-  },[page,size]);
+  },[page,size,busy,onUnread]);
+  const [readError,setReadError]=useState("");
+  async function readAll(){
+    setBusy(true);
+    setReadError("");
+    try {
+      await apiFetch(url,{method:"POST",body:JSON.stringify({all:true})});
+      setData(prev=>prev && {...prev,unread:0,rows:prev.rows.map(row=>({...row,read:true}))});
+      onUnread(0);
+    } catch(e) {setReadError(e instanceof Error?e.message:"无法更新通知");}
+    finally {setBusy(false);}
+  }
   return <section className={panel+" divide-y divide-slate-200 text-sm dark:divide-slate-800"}>
     {error && <p className="p-4 text-rose-500" role="alert">{error}</p>}
+    {readError && <p className="p-4 text-rose-500" role="alert">{readError}</p>}
     {data && <>
       <div className="relative isolate flex flex-wrap items-center gap-x-5 gap-y-3 overflow-hidden bg-[radial-gradient(ellipse_at_top_right,rgba(14,165,233,0.09),transparent_65%)] px-5 py-6 sm:px-7">
         <div className="flex-1">
           <h2 className="flex items-center gap-2 text-xs font-medium text-cyan-700 dark:text-cyan-400">
             <Inbox size={16}/>事件通知
           </h2>
-          <p className="mt-2 text-2xl font-semibold tracking-tight">
+          <p aria-live="polite" className="mt-2 text-2xl font-semibold tracking-tight">
             {data.total ? data.unread ? `${data.unread} 条未读通知` : "通知已全部读完" : "暂无通知"}
           </p>
           <p className={muted+" mt-2"}>{data.total ? `共 ${data.total} 条 · 已读 ${data.total-data.unread} 条` : "事件分派、协作进展和恢复提醒会显示在这里。"}</p>
         </div>
-        <div aria-hidden="true" className="relative mr-10 hidden size-16 shrink-0 items-center justify-center rounded-full border border-cyan-500/40 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 sm:flex">
+        {data.unread>0 && <button type="button" disabled={busy} onClick={readAll}
+          className={primary+" relative z-10 flex items-center gap-2"} title="标记所有分页中的未读通知，仅对当前账号生效">
+          <MailOpen size={16}/>{busy?"标记中…":"全部标为已读"}
+        </button>}
+        <div aria-hidden="true" className="pointer-events-none relative mr-10 hidden size-16 shrink-0 items-center justify-center rounded-full border border-cyan-500/40 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 sm:flex">
           {[112,166,228,300].map(size=><span key={size} style={{width:size,height:size}}
             className="absolute rounded-full border border-cyan-500/20"/>)}
           {data.unread ? <Mail size={26}/> : <MailOpen size={26}/>}

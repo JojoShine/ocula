@@ -1,3 +1,4 @@
+import { ruleTopic,type Topic } from "./passive-topics";
 import { z } from "zod";
 import { thresholds, windowMs } from "./business-health";
 
@@ -71,11 +72,29 @@ export function networkSummary(samples:NetSample[],at:number) {
   return {state,rx,tx,beforeRx,beforeTx,losses,samples:recent.length};
 }
 
+const guidance:Record<Topic,string>={
+  diagnostic:"核对错误响应是否包含内部路径、数据库信息或框架调试细节。对外返回通用错误信息，详细异常只写入受控日志。",
+  disclosure:"核对敏感读取主体、授权范围和实际返回字段，结合去重结果判断影响范围。命中量不能确定泄露规模。",
+  access:"核对请求身份、资源归属及服务端授权结果。仅凭响应成功无法确认越权。",
+  secret:"核对凭据类型、传输链路和暴露范围，区分正常签发与意外泄露。确认泄露后吊销并轮换受影响凭据。",
+  injection:"对照请求、拦截结果和响应证据，核实可疑输入是否实际执行，区分攻击尝试与已造成的影响。",
+  file:"核对文件访问权限、目标路径和实际返回内容，确认是否读取到授权目录之外的文件。",
+  behavior:"按访问主体核对请求频次、历史基线与业务计划，排除正常批处理和重试。",
+};
+export function riskGuidance(codes:string[]) {
+  return [...new Set(codes.map(code=>{
+    if(code==="STACK_TRACE_LEAK")return "核对响应是否包含调用栈帧、源码路径或行号。仅出现 Spring 默认错误页标题或 HTTP 405，不能确认堆栈泄露。";
+    if(code.startsWith("EXT_FEED_"))return "按来源、规则编号和时间回查第三方告警，核对目标、拦截结果及实际影响。";
+    const topic=ruleTopic(code);
+    return topic?guidance[topic]:"对照命中规则和原始证据核实影响，确认最新研判与本次事件对应。";
+  }))];
+}
+
 export function recommendations(input:{
   network:{name:string;state:LinkState}[];version:string|null;changes:number;
-  downstream:string[];busy:string[];security:boolean;traffic:boolean;sensitiveGrowth:boolean;
+  downstream:string[];busy:string[];riskCodes:string[];traffic:boolean;sensitiveGrowth:boolean;
 }) {
-  const tips:string[]=[];
+  const tips=riskGuidance(input.riskCodes);
   const links=(state:LinkState)=>input.network.filter(r=>r.state===state).map(r=>r.name).join("、");
   if (links("检查异常")) tips.push("先核对 "+links("检查异常")+" 的连通性和采集状态，区分链路故障与检查失败。");
   if (input.downstream.length) tips.push("下游 "+input.downstream.join("、")+" 同期调用错误率偏高，核查其服务日志和依赖。");
@@ -83,9 +102,9 @@ export function recommendations(input:{
   if (input.version) tips.push("优先核查版本 "+input.version+"，发布后该版本的 5xx 占比高于同期其他版本。请对照发布差异和错误日志。");
   else if (input.changes) tips.push("存在邻近变更，版本样本不足或未显示明显差异。请核对变更范围与异常接口。");
   if (links("流量上升")) tips.push(links("流量上升")+" 的网卡流量升高。对比响应字节数和其他共用业务，核实流量来源。");
-  if (input.security || input.sensitiveGrowth) tips.push("核对敏感读取主体、授权范围及风险事实中的证据，命中量不能确定泄露规模。");
+  if (input.sensitiveGrowth && !tips.includes(guidance.disclosure)) tips.push("同期高敏响应命中量上升。"+guidance.disclosure);
   if (input.traffic && !tips.length) tips.push("先核查 5xx 集中的接口及服务日志，现有证据不足以定位原因。");
-  if (!input.network.length || links("未知")) tips.push("网络观测不完整，补充主机或接口采样后再判断链路状态。");
+  if ((!input.riskCodes.length || input.traffic || input.busy.length) && (!input.network.length || links("未知"))) tips.push("网络观测不完整，补充主机或接口采样后再判断链路状态。");
   if (!tips.length) tips.push("查看时间线中的原始检查和告警，当前证据不足以定位原因。");
   return tips;
 }

@@ -16,7 +16,15 @@ const btn="inline-flex items-center justify-center gap-2 rounded-lg border borde
 const primary="inline-flex items-center justify-center gap-2 rounded-lg bg-cyan-700 px-4 py-2 text-sm font-medium text-white hover:bg-cyan-800 disabled:opacity-50";
 const field="grid min-w-0 gap-1.5 text-xs";
 const manual={host:"",port:22,username:"root",fingerprint:""};
-const describe:Record<Engine,string>={crowdsec:"来源探测和认证失败",sigma:"访问行为与网关异常",crs:"过滤报文与 HAR",zap:"被动响应分析",suricata:"离线 PCAP",live:"业务机指定端口的流量副本"};
+const describe:Record<Engine,string>={
+  crowdsec:"按来源聚合访问日志，检测路径探测和连续认证失败。可能涉及多个接口。",
+  sigma:"检查访问记录中的 TRACE / CONNECT 成功响应，以及同一接口单批至少 10 次 502、503、504。",
+  crs:"检查过滤后的 HTTP 报文或 HAR，识别注入、跨站脚本、路径穿越等请求特征。只检测，不拦截。",
+  zap:"被动检查导入的 HTTP 请求和响应，关注安全响应头、Cookie 属性和信息泄露。不会回放请求。",
+  suricata:"用 ET Open 签名检查导入的 PCAP。只分析样本内可见的协议与攻击特征。",
+  live:"用 ET Open 签名检查授权网卡和端口的流量副本，仅回传符合范围的告警摘要。",
+};
+const amount=(n?:number|null)=>n==null?"未上报":n.toLocaleString("zh-CN");
 const errorText=(e:unknown)=>e instanceof Error?e.message:"操作未完成";
 const options=(obj:Record<string,string>)=>Object.entries(obj).map(([value,label])=>({value,label}));
 
@@ -180,8 +188,9 @@ export function EnginesPanel({onAlerts,onAgents}:{onAlerts:()=>void;onAgents?:()
         <span className={(row?.running?"text-emerald-600 dark:text-emerald-400":"text-slate-500")+" ml-auto text-xs"}>
           {!row?"未检查":!row.installed?"未安装":(row.running?"运行中":"已停止")+(node?" · 已纳管":" · 待纳管")}</span>
       </div>
-      <p className={muted}>{describe[k]} · 可用版本 {pkg?.versions[k]??"当前清单不支持"}</p>
-      <p className={muted}>运行版本 {row?.version??"—"}　规则 {row?.rules??"—"}　来源累计告警 {data?.alerts[k==="live"?"suricata":k]??0}</p>
+      <p className={muted}>{describe[k]}</p>
+      <p className={muted}>可用版本 {pkg?.versions[k]??"—"} · 包内{ k==="zap"?"被动扫描器":k==="crowdsec"?"场景":"规则"} {amount(pkg?.counts[k])}</p>
+      <p className={muted}>运行版本 {row?.version??"—"} · 最近检查数量 {row?.installed?amount(row.rules):"—"}</p>
       {row?.installed&&<>
         {k==="live"?<p className={muted}>{row.routes?portCount(row.routes)+" 个端口 · "+new Set(row.routes.map(r=>r.Iface)).size+" 张网卡":"请连接并检查采集范围"}</p>:<p className={muted}>最近检测 {row.at?formatDateTime(new Date(row.at*1000).toISOString()):"等待样本"} · 本批检查 {row.checked??"—"} / 命中 {row.alerts??"—"}</p>}
         <p className={muted}>{k==="live"?"传感器":"共享任务"}内存 {row.memory===null?"—":formatTraffic(row.memory)} · CPU 累计 {row.cpu===null?"—":(row.cpu/1e9).toFixed(1)+" 秒"}</p>
@@ -198,6 +207,22 @@ export function EnginesPanel({onAlerts,onAgents}:{onAlerts:()=>void;onAgents?:()
         </div>
       </div>
       <p className={muted}>批处理引擎安装在控制台宿主机。实时 Suricata 单独安装在获授权的流量节点。检查环境和纳管不会重启服务。CRS 和 ZAP 的在线输入请在对应节点的「采集设置 → 报文上报」中授权。</p>
+      <details className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+        <summary className="cursor-pointer font-medium">各引擎检测范围、规则数与命中情况</summary>
+        <div className="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          {engines.map(k=>{
+            const pkg=data?.catalog[bundle(k)], nodes=data?.nodes.filter(n=>n.row.key===k&&n.row.installed)??[];
+            const provider=k==="live"?"suricata":k;
+            return <section key={k} className="space-y-1 rounded-lg bg-slate-400/5 p-3">
+              <h4 className="font-semibold">{engineNames[k]} · {pkg?.versions[k]??"—"}</h4>
+              <p className={muted}>{describe[k]}</p>
+              <p>包内{k==="zap"?"被动扫描器":k==="crowdsec"?"场景":"规则"} {amount(pkg?.counts[k])} · 最近检查运行中 {nodes.filter(n=>n.row.running).length}/{nodes.length} 台</p>
+              <p className={muted}>{provider==="suricata"?"两种模式合计":"本站累计"}命中 {amount(data?data.hitRules[provider]??0:null)} 个规则编号，{amount(data?data.alerts[provider]??0:null)} 条告警</p>
+            </section>;
+          })}
+        </div>
+        <p className={muted+" mt-2"}>包内数来自版本清单，ZAP 统计插件声明的被动扫描器。节点以最近一次检查为准，实际覆盖取决于启用状态和输入样本。累计命中含导入及已忽略记录，Suricata 两种模式共用来源，请勿相加。</p>
+      </details>
       <fieldset disabled={busy} className="space-y-4">
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <div className={field}>目标主机<Select ariaLabel="目标主机" value={devices.some(same)?String(devices.findIndex(same)):""}

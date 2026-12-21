@@ -30,7 +30,17 @@ def inspect(har):
                 not code.startswith(('93','94','95'))):
             return
         severity = re.search(rb'\[severity "([0-7])"\]',text)
-        hits[code] = dict(details=dict(ruleId=code,severity=severity[1].decode() if severity else '4'))
+        # Keep the variable location only. Do not forward the log message or any value.
+        variable = re.search(rb'found within ([A-Z_]+)(?::([a-zA-Z0-9_.-]{1,128}))?: ', text)
+        if not variable:
+            variable = re.search(rb"against variable `([A-Z_]+)(?::([a-zA-Z0-9_.-]{1,128}))?'", text)
+        details = dict(ruleId=code, severity=severity[1].decode() if severity else '4')
+        if variable:
+            kind = variable[1].decode()
+            field = (variable[2] or b'').decode().split('.')[-1]
+            safe = 'page pageNo pageSize pageIndex size count total status type sort order name title text keyword search content description message comment category id code action value query path url file filename lang language city region address district area state mode unit platform sortBy sortField orderBy orderType direction sortOrder menuName productName categoryName label displayText operationName'.split()
+            details['variable'] = kind + (':' + field if kind in ('ARGS', 'ARGS_NAMES') and field in safe else '')
+        hits[code] = dict(details=details)
 
     engine = bind('init',ptr)()
     rules = bind('create_rules_set',ptr)()

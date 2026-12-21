@@ -210,7 +210,8 @@ export function evidenceReview(value: unknown): RiskReview | undefined {
   return {confidence:r.confidence, reason:r.reason, relatedRules, ...(key.success && {keyEvidence:key.data})};
 }
 
-export function factReview(fact:{status:string;severity?:string;rule:{code:string};endpoint?:{normalizedPath:string}}, latest?:{
+export const LOGIN_REVIEW_TITLE="登录会话令牌签发待观察";
+export function factReview(fact:{status:string;title?:string;severity?:string;rule:{code:string};endpoint?:{normalizedPath:string}}, latest?:{
   occurredAt?:Date|string; maskedRequestJson:unknown; matchedDataTypes:string[];matchedPaths:string[]; matchedCount:number;
 }): RiskReview {
   if (fact.status === "confirmed") return {confidence:"high",reason:"风险已由管理员确认。"};
@@ -229,6 +230,9 @@ export function factReview(fact:{status:string;severity?:string;rule:{code:strin
     return grade.review;
   }
   const review = evidenceReview(latest?.maskedRequestJson);
+  if (fact.status==="observing" && fact.rule.code==="SECRET_KEY_RESPONSE_LEAK" &&
+      fact.title?.startsWith(LOGIN_REVIEW_TITLE+" (") && latest?.matchedDataTypes.length===1 && latest.matchedDataTypes[0]==="jwt")
+    return {confidence:"watch",reason:"历史命中符合单组会话令牌签发特征。接口字段清单不能证明每次授权都有效。",relatedRules:review?.relatedRules};
   if (fact.status==="observing" && latest?.matchedDataTypes.length && latest.matchedDataTypes.every(accessId))
     return review?.confidence==="watch" ? review : {...idOnlyReview};
   if (fact.rule.code===HEADER_RULE) return headerReview(latest?.maskedRequestJson,latest?.occurredAt);
@@ -290,17 +294,26 @@ export function bindingIssuance(event:IngestEvent, fields:IngestFinding[]) {
     !response.some(k=>/token$/i.test(k) && !expected.includes(k));
 }
 
-export function observedCredentialContext(event:Pick<IngestEvent,"method"|"statusCode"|"responseKeys"|"maskedResponseSnippet"|"requestKeys"|"responseValuesIncomplete">,
-  path:string,fields:IngestFinding[],findings:IngestFinding[]):RiskReview|null {
+export function codeLoginPath(path:string) {
+  return /\/(?:(?:silent|passwordless|wx|wechat|weixin)[-_]?login|(?:wx|wechat|weixin)\/login|login\/(?:silent|passwordless|wx|wechat|weixin)|(?:auth|oauth2?)\/(?:silent|passwordless|wx|wechat|weixin))\/?$/i.test(path);
+}
+
+export function observedCredentialContext(event:Pick<IngestEvent,"method"|"statusCode"|"responseKeys"|"maskedResponseSnippet"|"requestKeys"|"responseValuesIncomplete"|"securitySignals"|"ephemeralRaw">,
+  path:string,fields:Pick<IngestFinding,"jsonPath"|"dataType"|"matchedCount">[],findings:IngestFinding[]):RiskReview|null {
   if (!fields.length || event.responseValuesIncomplete) return null;
   const exchange = /\/(?:session\/(?:create|renew|refresh)|oauth2\/token|auth\/(?:exchange|refresh-session))\/?$/i.test(path);
+  const login = codeLoginPath(path);
   // A provider name alone is not evidence of successful code exchange.
-  if(exchange || /\/(?:auth|oauth2?|oidc)\/(?:(?:wechat|weixin|wx|google|github|apple|sso|oidc)(?:\/callback)?|callback)\/?$/i.test(path)){
+  if(login || exchange || /\/(?:auth|oauth2?|oidc)\/(?:(?:wechat|weixin|wx|google|github|apple|sso|oidc)(?:\/callback)?|callback)\/?$/i.test(path)){
+    if(login && (event.ephemeralRaw?.truncated || event.securitySignals.length ||
+      event.responseKeys.some(k=>/^(password|passwd|pwd|privatekey|clientsecret|accesskeysecret|secretkey)$/.test(leaf(k)))))return null;
     if(event.method!=="POST" || ![200,201].includes(event.statusCode) ||
       /(?:unbind|export|list)/i.test(path) || !event.requestKeys.some(k=>/^\$\.(?:code|authorization_?code|id_?token)$/i.test(k) ||
+        (login && /^\$\.(?:wx_?(?:login_?)?code|js_?code|login_?code|otp|sms_?code|verification_?code)$/i.test(k)) ||
         (exchange && /^\$\.refresh_?token$/i.test(k))) ||
       fields.some(f=>f.dataType!=="jwt" || f.matchedCount!==1) || fields.length>2)return null;
-    const access=fields.find(f=>/^\$(?:\.data)?\.access_?token$/i.test(f.jsonPath));
+    const access=fields.find(f=>/^\$(?:\.data)?\.access_?token$/i.test(f.jsonPath) ||
+      (login && /^\$(?:\.data)?\.session\.access_?token$/i.test(f.jsonPath)));
     if(!access)return null;
     const prefix=access.jsonPath.slice(0,access.jsonPath.lastIndexOf(".")+1);
     const keys=event.responseKeys;
@@ -324,6 +337,8 @@ export function observedCredentialContext(event:Pick<IngestEvent,"method"|"statu
 export function credentialContext(method:string,path:string,status:number,types:string[],paths:string[],
   snippet:string|null|undefined,hasPasswordInput:boolean,responseKeys:readonly string[]=[],matchedCount=paths.length): RiskReview | null {
   if (status < 200 || status >= 300 || !paths.length || types.length!==1) return null;
+  // Code logins require the request and response metadata checked above.
+  if (types[0]==="jwt" && codeLoginPath(path)) return null;
   if (types[0]==="jwt") {
     // A repeated token field or a collection is not a single session response.
     if (matchedCount!==paths.length || paths.length>2) return null;

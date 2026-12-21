@@ -4,7 +4,8 @@ import { samePageScope } from "@/lib/pagination";
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, ChevronRight, History, RefreshCw } from "lucide-react";
 import type { IncidentDetail, IncidentPage, IncidentRow } from "@/lib/incidents";
-import { apiFetch, formatDateTime } from "@/lib/ui-types";
+import { apiFetch, FACT_STATUS_LABEL, formatDateTime, SEVERITY_LABEL } from "@/lib/ui-types";
+import { PendingExternal } from "./ExternalAlertsPanel";
 import { IncidentDiagnosis } from "./IncidentDiagnosis";
 import { changeKinds } from "@/lib/diagnosis";
 import { actions, roleLabel, stages } from "@/lib/incident-workflow";
@@ -16,10 +17,14 @@ const panel = "rounded-xl border border-slate-200 bg-white dark:border-slate-800
 const muted = "text-xs leading-5 text-slate-500 dark:text-slate-400";
 const button = "inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 hover:border-cyan-500 dark:border-slate-700";
 const link = "inline-flex items-center gap-1 text-cyan-700 hover:underline dark:text-cyan-300";
-const kinds:Record<string,string> = {observation:"流量研判",traffic:"5xx 异常",risk:"API 风险",host:"主机告警",service:"服务监控"};
+const kinds:Record<string,string> = {observation:"流量研判",traffic:"5xx 异常",risk:"接口风险",external:"第三方告警",host:"主机告警",service:"服务监控"};
 const levels:Record<string,string> = {critical:"严重",high:"高",medium:"中",low:"低"};
 const statuses = {open:"未结案",mine:"我负责的",active:"信号活跃",ended:"信号已结束",closed:"已结案",feedback:"误报反馈",all:"全部"};
 type Props = {initialScope?:{id:string;name:string};initialId?:string;onFact?:(id:string)=>void};
+
+function stageLabel(item:IncidentRow) {
+  return item.stage==="closed" && !item.verifiedAt ? "已结案 · 未验证恢复" : stages[item.stage];
+}
 
 function State({item}:{item:IncidentRow}) {
   const color = item.endedAt?"bg-slate-500/10":item.uncertain?"bg-amber-500/10 text-amber-700 dark:text-amber-300":
@@ -29,7 +34,7 @@ function State({item}:{item:IncidentRow}) {
   </span>;
 }
 
-function Timeline({item,onFact}:{item:IncidentDetail;onFact:Props["onFact"]}) {
+function Timeline({item,onFact,refresh}:{item:IncidentDetail;onFact:Props["onFact"];refresh:()=>void}) {
   const entries = [...item.diagnosis.changes.map(change=>({change,at:change.at})),...item.signals.flatMap(signal=>[
     {signal,at:signal.openedAt,end:false},
     ...(signal.endedAt?[{signal,at:signal.endedAt,end:true}]:[]),
@@ -51,9 +56,18 @@ function Timeline({item,onFact}:{item:IncidentDetail;onFact:Props["onFact"]}) {
         return <li key={s.id+String(end)} className="relative space-y-1.5 pb-6 pl-5 last:pb-0">
         <span className={"absolute -left-1.5 top-1 h-3 w-3 rounded-full border-2 border-white dark:border-slate-900 "+(end?"bg-slate-400":"bg-cyan-500")}/>
         <div className={muted}>{formatDateTime(at)} · {kinds[s.kind]} · {end?"退出活跃列表":"发现异常"}</div>
-        <h4 className="break-all font-semibold">{s.title}</h4>
+        <h4 className="break-all font-semibold">{s.review?.title??s.title}</h4>
         {!end && <>
-          <p className="break-words leading-6">{s.detail}</p>
+          {s.review && <p className="text-xs text-cyan-700 dark:text-cyan-300">
+            最新研判 · {FACT_STATUS_LABEL[s.review.status]??s.review.status} · {SEVERITY_LABEL[s.review.severity]??s.review.severity}
+            {s.review.reviewedAt && " · "+formatDateTime(s.review.reviewedAt)}
+          </p>}
+          {s.review?.reason && <p className="break-words leading-6">{s.review.reason}</p>}
+          {s.review && (s.review.title!==s.title || s.review.severity!==s.severity) ?
+            <details className={muted+" break-all"}>
+              <summary className={link+" cursor-pointer"}>原始告警 · {SEVERITY_LABEL[s.severity]??s.severity}</summary>
+              <p>{s.title}</p><p>{s.detail}</p>
+            </details> : <p className="break-words leading-6">{s.detail}</p>}
           <p className={muted}>{s.kind==="traffic"?"失败次数峰值窗口截至":"证据更新于"} {formatDateTime(s.observedAt)}
             {s.lastSeenAt!==s.observedAt && " · 最近命中 "+formatDateTime(s.lastSeenAt)}
             {s.uncertain && " · 当前样本不足，无法确认恢复"}
@@ -64,7 +78,8 @@ function Timeline({item,onFact}:{item:IncidentDetail;onFact:Props["onFact"]}) {
               {s.endpoints.map(path=><code key={path} className="block break-all text-xs">{path}</code>)}
             </div>
           </details>}
-          {onFact && s.kind==="risk" && !s.endedAt && <button className={link} onClick={()=>onFact(s.sourceId)}>查看风险事实<ArrowRight size={14}/></button>}
+          {onFact && s.kind==="external" && !s.endedAt && <PendingExternal group={s.sourceId} refresh={refresh}/>}
+          {onFact && s.kind==="risk" && (s.review?.canOpen??!s.endedAt) && <button className={link} onClick={()=>onFact(s.sourceId)}>查看风险事实<ArrowRight size={14}/></button>}
         </>}
       </li>;})}
     </ol>
@@ -77,6 +92,8 @@ function Workflow({item,refresh}:{item:IncidentDetail;refresh:()=>void}) {
   const [error,warn]=useState("");
   const [assignee,choose]=useState("");
   const [falsePositive,mark]=useState(false);
+  const [closing,setClosing]=useState<number|null>(null);
+  const [reason,setReason]=useState("");
   const can=(action:string)=>item.allowed.includes(action);
   const primary="rounded-lg bg-cyan-700 px-3 py-2 text-white hover:bg-cyan-600 disabled:opacity-50";
   async function submit(action:string,data:Record<string,unknown>={},form?:HTMLFormElement) {
@@ -84,19 +101,38 @@ function Workflow({item,refresh}:{item:IncidentDetail;refresh:()=>void}) {
     warn("");save(true);
     try {
       await apiFetch("/api/v1/incidents",{method:"POST",body:JSON.stringify({id:item.id,revision:item.revision,action,...data})});
-      form?.reset();choose("");refresh();
+      form?.reset();choose("");setClosing(null);setReason("");refresh();
     } catch(e) {warn(e instanceof Error?e.message:"操作失败");}
     finally {save(false);}
   }
   return <section className={panel+" space-y-4 p-4 sm:p-5"}>
     <div className="flex flex-wrap items-center gap-3">
       <h3 className="font-semibold">协同处置</h3>
-      <strong className="text-cyan-700 dark:text-cyan-300">{stages[item.stage]}</strong>
-      <span className="break-all">{item.assignee||"待分派"}</span>
+      <strong className="text-cyan-700 dark:text-cyan-300">{stageLabel(item)}</strong>
+      <span className="break-all">{item.assignee||(item.closedAt?"":"待分派")}</span>
       {item.escalatedAt?<span className="text-amber-600 dark:text-amber-300">已超时升级</span>:
         item.dueAt && <span className={muted}>提醒时间 {formatDateTime(item.dueAt)}</span>}
       {item.closedAt && <span className={muted}>{formatDateTime(item.closedAt)} {item.falsePositive && " · 误报"}</span>}
+      {can("manualClose") && closing===null && <button className={button+" ml-auto"} disabled={busy}
+        onClick={()=>{warn("");setClosing(item.revision);}}>手动结案</button>}
     </div>
+    {item.closureHint && closing===null && <p className="rounded-lg bg-cyan-500/10 p-3 text-sm text-cyan-800 dark:text-cyan-200">
+      所有信号均已结束，关联风险中有转为观察或判为误报的记录。请核对时间线中的最新研判，{can("manualClose")?"确认无需继续跟进后可手动结案。":"如无需继续跟进，可联系管理员手动结案。"}
+    </p>}
+    {can("manualClose") && closing!==null && <form className="space-y-3 rounded-lg bg-slate-400/10 p-3" onSubmit={e=>{
+      e.preventDefault();
+      if (closing===item.revision && reason.trim()) void submit("manualClose",{body:reason.trim()});
+    }}>
+      <p className="font-medium">{item.endedAt?"信号已结束":"仍有未结束信号，结案后继续监测"} · 仅结束本次事件，不标记为已恢复</p>
+      <p className={muted}>保留原告警和风险记录。持续中的同一信号不会重复建单，信号结束后再触发或风险重新打开时会重新进入未结列表。</p>
+      <Textarea aria-label="结案原因" placeholder="填写结案原因，将记录操作人和时间。请勿填写敏感信息。" value={reason}
+        onChange={e=>setReason(e.target.value)} rows={2} maxLength={1500} required disabled={busy}/>
+      {closing!==item.revision && <p role="status">事件已更新，请取消并核对最新状态后再结案。</p>}
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" className={primary} disabled={busy || !reason.trim() || closing!==item.revision}>确认手动结案</button>
+        <button type="button" className={button} disabled={busy} onClick={()=>{setClosing(null);setReason("");warn("");}}>取消</button>
+      </div>
+    </form>}
     {(can("claim") || can("assign")) && <div className="flex flex-wrap items-center gap-2">
       {can("claim") && <button className={primary} disabled={busy} onClick={()=>submit("claim")}>接手处置</button>}
       {can("assign") && <>
@@ -106,7 +142,8 @@ function Workflow({item,refresh}:{item:IncidentDetail;refresh:()=>void}) {
       </>}
     </div>}
     {item.stage==="working" && !item.endedAt && <p className={muted}>仍有活跃信号。全部信号结束后，处理人可填写修复说明并开始观察。</p>}
-    {item.watchAt && <div className="space-y-1 rounded-lg bg-slate-400/10 p-3">
+    {item.stage==="closed" && !item.verifiedAt && <p className={muted}>{item.recovery}{!item.endedAt && "。原信号仍在监测中。"}</p>}
+    {item.watchAt && (item.stage!=="closed" || item.verifiedAt) && <div className="space-y-1 rounded-lg bg-slate-400/10 p-3">
       <p>{item.recovery||"等待验证"}{item.verifiedAt && " · 验证于 "+formatDateTime(item.verifiedAt)}</p>
       <p className={muted}>自 {formatDateTime(item.watchAt)} 起，按事件来源核验最近 10 分钟的错误率、主机与服务采样和风险处置结果。结案时再次检查。</p>
     </div>}
@@ -171,7 +208,7 @@ function Detail({item,onFact,open,refresh}:{refresh:()=>void;item:IncidentDetail
     </section>
     <Workflow key={item.id} item={item} refresh={refresh}/>
     <IncidentDiagnosis data={item.diagnosis}/>
-    <Timeline item={item} onFact={onFact}/>
+    <Timeline item={item} onFact={onFact} refresh={refresh}/>
   </>;
 }
 
@@ -233,12 +270,13 @@ export function IncidentsTab({initialScope,initialId,onFact}:Props) {
           <div className="grid min-w-0 flex-1 items-center gap-3 xl:grid-cols-3">
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-2"><strong className="break-all">{item.businessName}</strong>
-                <State item={item}/><span className="break-all text-xs text-cyan-700 dark:text-cyan-300">{stages[item.stage]} · {item.assignee||"待分派"}</span>{item.previousId && <span className="text-xs text-amber-600 dark:text-amber-300">复发</span>}</div>
+                <State item={item}/><span className="break-all text-xs text-cyan-700 dark:text-cyan-300">{stageLabel(item)}{item.assignee?" · "+item.assignee:!item.closedAt && " · 待分派"}</span>{item.previousId && <span className="text-xs text-amber-600 dark:text-amber-300">复发</span>}</div>
+              {item.closureHint && <p className="text-xs text-cyan-700 dark:text-cyan-300">可核对研判后结案</p>}
               {item.ruleFeedback && <p className="break-words text-xs">规则建议 · {item.ruleFeedback}</p>}
               <p className={muted+" break-all"}>{item.importance} · {item.owner||"未指定负责人"} · 最高级别 {levels[item.severity]}</p>
             </div>
             <div><p>{item.kinds.map(k=>kinds[k]).join(" · ")}</p>
-              <p className={muted+" mt-1"}>{item.count} 条信号 · {item.resources} 项资源 · {item.endpoints} 个接口
+              <p className={muted+" mt-1"}>{item.activeCount<item.count&&"活跃 "+item.activeCount+" / 共 "}{item.count} 条信号 · {item.resources} 项资源 · {item.endpoints} 个接口
                 {item.failures!==null && " · 5xx 峰值 "+item.failures+" 次"}</p></div>
             <div className={muted+" xl:text-right"}><p>开始 {formatDateTime(item.openedAt)}</p>
               <p>{item.endedAt?"结束":"最近命中"} {formatDateTime(item.endedAt??item.lastSeenAt)}</p></div>

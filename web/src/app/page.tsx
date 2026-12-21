@@ -28,6 +28,7 @@ const IncidentMembers = dynamic(() => import("@/components/IncidentTeam").then(m
 const IncidentsTab = dynamic(() => import("@/components/IncidentsTab").then(m => m.IncidentsTab), { loading: TabLoading });
 const AssetsTab = dynamic(() => import("@/components/AssetsTab").then(m => m.AssetsTab), { loading: TabLoading });
 const CollectorsTab = dynamic(() => import("@/components/CollectorsTab").then(m => m.CollectorsTab), { loading: TabLoading });
+const ThirdPartyAlertsTab = dynamic(() => import("@/components/ExternalAlertsPanel").then(m => m.ThirdPartyAlertsTab), { loading: TabLoading });
 const FactsTab = dynamic(() => import("@/components/FactsTab").then(m => m.FactsTab), { loading: TabLoading });
 const DevicesTab = dynamic(() => import("@/components/DevicesTab").then(m => m.DevicesTab), { loading: TabLoading });
 const MonitorsTab = dynamic(() => import("@/components/MonitorsTab").then(m => m.MonitorsTab), { loading: TabLoading });
@@ -117,13 +118,14 @@ export default function HomePage() {
   },[authenticated]);
 
   const viewingInbox = activeTab === "inbox";
+  const updateUnread=useCallback((unread:number)=>setBadges(prev=>({...prev,inbox:unread})),[]);
   useEffect(()=>{
-    if (!authenticated) return;
+    if (!authenticated || viewingInbox) return;
     const c=new AbortController();
     const load=async ()=>{
       try {
         const {unread}=await apiFetch<{unread:number}>("/api/v1/incidents/inbox?summary=1",{signal:c.signal});
-        if (!c.signal.aborted) setBadges(prev=>({...prev,inbox:unread}));
+        if (!c.signal.aborted) updateUnread(unread);
       } catch (e) {
         if (!c.signal.aborted && e instanceof Error && "status" in e && e.status===401) setAuthenticated(false);
       }
@@ -131,7 +133,7 @@ export default function HomePage() {
     void load();
     const timer=setInterval(load,30000);
     return ()=>{c.abort();clearInterval(timer);};
-  },[authenticated,viewingInbox]);
+  },[authenticated,viewingInbox,updateUnread]);
 
   const handleLoginSuccess = useCallback((loggedInUser: string,memberRole?:string) => {
     setRole(memberRole);
@@ -322,9 +324,9 @@ export default function HomePage() {
         </WorkbenchScope>
       </div>}
       {activeTab==="members" && !role && <IncidentMembers/>}
-      {activeTab==="inbox" && <IncidentInbox onOpen={id=>{setIncidentId(id);setActiveTab("incidents");}}/>}
+      {activeTab==="inbox" && <IncidentInbox onUnread={updateUnread} onOpen={id=>{setIncidentId(id);setActiveTab("incidents");}}/>}
       {activeTab === "incidents" && <IncidentsTab key={incidentScope?.id || incidentId} initialId={incidentId}
-        initialScope={incidentScope} onFact={role?undefined:handleSelectFact}/>}
+        initialScope={incidentScope} onFact={role?undefined:id=>handleSelectFact(id,{focusFromGraph:true})}/>}
       {(activeTab === "businesses" || activeTab === "topology") &&
         <BusinessTab key={refreshKey+"-"+businessId} initialScope={businessId} topology={activeTab==="topology"} switchView={setActiveTab}
           onIncidents={scope=>{
@@ -362,6 +364,7 @@ export default function HomePage() {
           onInspectInGraph={(assetId) => handleInspectInGraph({ assetId })}
         />
       </>}
+      {activeTab === "external-alerts" && !role && <ThirdPartyAlertsTab onFact={handleSelectFact}/>}
       {activeTab === "facts" && (
         <FactsTab
           key={`facts-${factNavigation.factId ?? "first"}-${factNavigation.ruleCode ?? ""}-${factNavigation.focusFromGraph ? "graph" : "default"}-${refreshKey}`}

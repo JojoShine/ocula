@@ -19,6 +19,9 @@ describe("collection navigation", () => {
     expect(tabs).not.toMatch(/日志源|外部规则源|漏洞知识库|知识目录|检测引擎管理|第三方告警/);
     const engines=renderToStaticMarkup(React.createElement(CollectorsTab,{engines:true}));
     expect(engines).toContain("第三方告警");
+    expect(engines).toContain("各引擎检测范围、规则数与命中情况");
+    for (const name of Object.values(feedNames)) expect(engines).toContain(name);
+    expect(engines).toContain("ZAP 统计插件声明的被动扫描器");
     expect(engines).not.toContain("HAR 离线导入");
     const agents=renderToStaticMarkup(React.createElement(CollectorsTab, {management:true}));
     expect(agents).toContain("日志源");

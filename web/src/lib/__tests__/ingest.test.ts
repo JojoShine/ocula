@@ -598,6 +598,36 @@ describe("ingest.ts", () => {
     statusCode:201, requestKeys:["$.code"],responseKeys:["$.accessToken","$.expiresIn","$.refreshToken"],
     findings:[{...access,jsonPath:"$.accessToken"}]});
 
+  const silentPath="/wx/api/v1/auth/silent-login";
+  const refresh={...access,jsonPath:"$.data.refreshToken"};
+  const silent=makeEvent({method:"POST",authType:"none",rawPath:silentPath,normalizedPath:silentPath,
+    requestKeys:["$.code"],responseKeys:[access.jsonPath,refresh.jsonPath,"$.data.expiresIn"],findings:[access,refresh]});
+  it.each([[silentPath,"$.code"],["/auth/passwordless-login","$.otp"],["/wx/login","$.wxLoginCode"],
+    ["/api/wechatLogin","$.js_code"],["/auth/login/silent","$.code"],["/auth/wechat","$.wxLoginCode"]])(
+    "keeps a single code-login session in inventory on %s",async(path,input)=>{
+      await ingestEvents([{...silent,normalizedPath:path,rawPath:path,requestKeys:[input]}],{db,windowStore});
+      expect(store.riskFacts).toHaveLength(0);
+      expect(store.sensitiveFields.map(f=>f.jsonPath).sort()).toEqual([access.jsonPath,refresh.jsonPath]);
+    });
+  it.each([
+    {requestKeys:[]},{method:"GET" as const},{statusCode:403},{responseValuesIncomplete:true},
+    {normalizedPath:"/orders/detail",rawPath:"/orders/detail"},
+    {responseKeys:[access.jsonPath,refresh.jsonPath]},{responseKeys:[...silent.responseKeys,"$.other.token"]},
+    {responseKeys:[...silent.responseKeys,"$.items[*].name"]},
+    {findings:[{...access,matchedCount:2},refresh]},{findings:[access,{...refresh,jsonPath:"$.other.refreshToken"}]},
+    {findings:[access,refresh,{...access,jsonPath:"$.privateKey",dataType:"private_key"}]},
+    {findings:[access,refresh,{...access,jsonPath:"$.password",dataType:"password"}]},
+  ])("keeps unexpected login output actionable %#",async overrides=>{
+    await ingestEvents([{...silent,...overrides}],{db,windowStore});
+    const rule=store.riskRules.find(r=>r.code==="SECRET_KEY_RESPONSE_LEAK");
+    expect(store.riskFacts.find(f=>f.ruleId===rule?.id)).toMatchObject({status:"open"});
+  });
+  it("keeps unrelated personal data findings alongside a silent login",async()=>{
+    await ingestEvents([{...silent,findings:[access,refresh,{...phones,matchedCount:1}]}],{db,windowStore});
+    expect(store.factEvidences.length).toBeGreaterThan(0);
+    for(const evidence of store.factEvidences)expect(evidence.matchedDataTypes).toEqual(["cn_phone"]);
+  });
+
   it.each(["/auth/wechat","/task-sprite/api/auth/wechat","/api/oauth/github/callback","/oauth2/callback","/oidc/callback"])(
     "recognizes one code exchange on %s and retains API inventory",async path=>{
       await ingestEvents([{...wechat,normalizedPath:path,rawPath:path}],{db,windowStore});

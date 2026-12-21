@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { ArrowDownLeft, ArrowUpRight, Radio, RefreshCw, ArrowUpDown, ArrowUp, ArrowDown } from "lucide-react";
+import {ServerErrors,type ErrorWindow} from "./ServerErrors";
 import { MarkButton,Labels } from "./TrafficMarks";
 import { SessionSetupHint } from "./SessionSetupHint";
 import { Pagination, usePageHeight } from "./ui/Pagination";
@@ -22,7 +23,7 @@ const muted = "text-xs text-slate-500 dark:text-slate-400";
 const panel = "rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900";
 const stamp = (t:number) => new Date(t).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"});
 
-function Timeline({ data }: { data: Report }) {
+function Timeline({ data,inspect }: { data: Report;inspect?:(p:Point)=>void }) {
   const [index,setIndex]=useState<number|null>(null);
   const rows=data.points;
   const selected=index===null ? rows.length-1 : Math.min(index,rows.length-1);
@@ -42,7 +43,7 @@ function Timeline({ data }: { data: Report }) {
       </div>
       <div className="relative flex h-36 border-y border-slate-200 dark:border-slate-700">
         <div className="pointer-events-none absolute inset-x-0 top-1/2 border-t border-dashed border-slate-200 dark:border-slate-700" />
-        {rows.map((p,i)=><button key={i} title={label(p)} aria-label={label(p)} onClick={()=>setIndex(i)} onFocus={()=>setIndex(i)} onMouseEnter={()=>setIndex(i)}
+        {rows.map((p,i)=><button key={i} title={label(p)} aria-label={label(p)} onClick={()=>{setIndex(i);if(p.server)inspect?.(p);}} onFocus={()=>setIndex(i)} onMouseEnter={()=>setIndex(i)}
           className={`relative flex min-w-0 flex-1 items-end justify-center ${p.rxBps===null?"bg-slate-400/10":""} ${selected===i?"bg-cyan-400/15 ring-1 ring-inset ring-cyan-500":""}`}>
           <span className="w-[40%] bg-cyan-500" style={{height:(p.rxBps||0)*100/height+"%"}} />
           <span className="w-[40%] bg-amber-400" style={{height:(p.txBps||0)*100/height+"%"}} />
@@ -50,7 +51,7 @@ function Timeline({ data }: { data: Report }) {
       </div>
       <div className={muted+" mt-3 flex flex-col justify-between text-right"}><span>{maxRequests} 次</span><span>0</span></div>
       <div className="mt-3 flex h-16 items-end border-y border-slate-200 dark:border-slate-700">
-        {rows.map((p,i)=><button key={i} tabIndex={-1} aria-label={label(p)} onMouseEnter={()=>setIndex(i)} onClick={()=>setIndex(i)}
+        {rows.map((p,i)=><button key={i} tabIndex={-1} aria-label={label(p)} onMouseEnter={()=>setIndex(i)} onClick={()=>{setIndex(i);if(p.server)inspect?.(p);}}
           className={`flex h-full min-w-0 flex-1 items-end justify-center ${selected===i?"bg-violet-500/20":""}`}>
           <span className="w-4/5 bg-violet-500/80" style={{height:p.requests*100/maxRequests+"%"}} />
         </button>)}
@@ -62,6 +63,7 @@ function Timeline({ data }: { data: Report }) {
 }
 
 export function NetworkTab({sample,username="",onConfigure}: {onConfigure?:(id?:string)=>void;username?:string;sample?: (hours:number)=>Report}) {
+  const [errors,inspect]=useState<ErrorWindow>();
   const [agent,setAgent]=useState("");
   const [hours,setHours]=useState(1);
   const [update,refresh]=useState(0);
@@ -88,7 +90,13 @@ export function NetworkTab({sample,username="",onConfigure}: {onConfigure?:(id?:
   const online=!!data?.heartbeat && data.end-Date.parse(data.heartbeat)<120000;
   const sum=(key:"known"|"requests"|"client"|"server"|"bytes")=>data?.points.reduce((n,p)=>n+p[key],0)??0;
   const known=sum("known");
+  function showErrors(point?:Point){
+    if(!data?.agentId||sample)return;
+    inspect({at:point?point.time+data.step:data.end,minutes:point?data.step/60000:data.step*data.points.length/60000,
+      expected:point?point.server:sum("server"),agent:data.agentId,label:data.name});
+  }
   return <div className="space-y-4 text-sm">
+    {errors&&<ServerErrors scope={errors} close={()=>inspect(undefined)}/>}
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <Radio className="h-4 w-4 text-cyan-600 dark:text-cyan-300"/>
@@ -116,15 +124,15 @@ export function NetworkTab({sample,username="",onConfigure}: {onConfigure?:(id?:
           ["最新出站",format(data.latest?.txBps??null,true),"累计发送 "+format(data.seconds?data.tx:null)],
           ["API 请求",sum("requests").toLocaleString(),"已记录状态码 "+known.toLocaleString()+" 次"],
           ["5xx 占比",known?(100*sum("server")/known).toFixed(2)+"%":"—",known?`4xx ${sum("client")} 次 · 5xx ${sum("server")} 次`:"尚无状态码样本"]
-        ] as const).map(([key,n,note],i)=><section key={key} className={panel+" space-y-2 p-4 sm:p-5"}>
-          <h3 className={muted+" flex items-center gap-2"}>{i===0?<ArrowDownLeft className="h-4 w-4 text-cyan-500"/>:i===1?<ArrowUpRight className="h-4 w-4 text-amber-500"/>:null}{key}</h3>
+        ] as const).map(([key,n,note],i)=><section key={key} className={panel+" relative space-y-2 p-4 sm:p-5"}>
+          <h3 className={muted+" flex items-center gap-2"}>{i===0?<ArrowDownLeft className="h-4 w-4 text-cyan-500"/>:i===1?<ArrowUpRight className="h-4 w-4 text-amber-500"/>:null}{key}{i===3&&data.agentId&&!sample&&<button onClick={()=>showErrors()} className="ml-auto text-cyan-700 after:absolute after:inset-0 dark:text-cyan-300">查看明细 ↗</button>}</h3>
           <strong className="block text-2xl tabular-nums">{n}</strong><p className={muted}>{note}</p>
         </section>)}
       </div>
       {data.flows && data.agentId && !sample && <Sessions nodeName={data.name} username={username} key={data.agentId+":"+hours} agentId={data.agentId} hours={hours} end={data.end}
         online={online} onConfigure={onConfigure} refresh={()=>refresh(v=>v+1)}
         api={sum("requests")?sum("bytes"):null} nic={data.seconds?data.tx:null} flows={data.flows}/>}
-      <Timeline key={hours} data={data}/>
+      <Timeline key={hours} data={data} inspect={sample?undefined:showErrors}/>
       <div className="grid gap-4 xl:grid-cols-[3fr_2fr]">
         <section className={panel+" flex min-w-0 flex-col gap-5 p-4 sm:p-5"}>
           <h3 className="font-semibold">API 响应量前五域名</h3>

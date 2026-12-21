@@ -1,3 +1,4 @@
+import { countedErrors,serverErrorPairs } from "@/lib/server-error-pairs";
 import { readFile } from "node:fs/promises";
 import { NextResponse } from "next/server";
 import { jsonError, requireAdminSession } from "@/lib/api-auth";
@@ -78,6 +79,7 @@ export async function GET(req: Request) {
   const start = end - hours*3600000;
   const count = hours === 1 ? 60 : hours === 24 ? 96 : 84;
   const step = (end-start)/count;
+  const pairs=await serverErrorPairs(prisma,new Date(start),new Date(end),agentId);
   const [net, traffic, top, flows] = await Promise.all([
     agent.mode==="unified" ? agentNetwork(agentId,start,end,count).then(n=>({...n,device:host?.interface||null}))
       : localNetwork(start,end,count),
@@ -87,7 +89,7 @@ export async function GET(req: Request) {
         count(*) FILTER (WHERE "httpStatus" BETWEEN 400 AND 499)::int AS client,
         count(*) FILTER (WHERE "httpStatus" BETWEEN 500 AND 599)::int AS server
       FROM "ApiVisit" v JOIN "ApiEndpoint" e ON e.id=v."endpointId"
-      JOIN "Asset" a ON a.id=e."assetId" WHERE e."resourceKind"='api' AND NOT a."inventoryExcluded" AND v."agentId"=${agentId} AND "occurredAt" >= ${new Date(start)} AND "occurredAt" < ${new Date(end)}
+      JOIN "Asset" a ON a.id=e."assetId" WHERE e."resourceKind"='api' AND NOT a."inventoryExcluded" AND v."agentId"=${agentId} AND "occurredAt" >= ${new Date(start)} AND "occurredAt" < ${new Date(end)} ${countedErrors(pairs)}
       GROUP BY 1`,
     prisma.$queryRaw<{host:string;requests:number;bytes:number}[]>`
       SELECT a.host, count(*)::int AS requests, sum(v.bytes)::float8 AS bytes

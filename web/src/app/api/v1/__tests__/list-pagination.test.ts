@@ -3,7 +3,7 @@ import { GET as getAttacks } from "../attack-events/route";
 import { GET as getBehavior } from "../behavior/route";
 
 const query = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/prisma", () => ({ default: { $queryRaw: query } }));
+vi.mock("@/lib/prisma", () => ({ default: { $queryRaw: query, agentNode:{findMany:async()=>[]} } }));
 vi.mock("@/lib/api-auth", () => ({ requireAdminSession: () => ({ ok: true }) }));
 
 it("keeps the group count separate from attack event rows and marks the last page", async () => {

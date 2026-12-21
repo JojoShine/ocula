@@ -1,11 +1,11 @@
 import { PrismaClient, type Prisma } from "@prisma/client";
-import { accessId, QUERY_RULE, queryAssessment, AUTH_REVIEW, PII_REVIEW, passiveReview, ambiguousNumber, classifyHistorical, credentialContext, passwordMetadata, RESPONSE_RULES, SHADOW_FLOW } from "../src/lib/risk-review";
+import { accessId, QUERY_RULE, queryAssessment, AUTH_REVIEW, PII_REVIEW, passiveReview, ambiguousNumber, classifyHistorical, credentialContext, passwordMetadata, RESPONSE_RULES, SHADOW_FLOW, codeLoginPath, observedCredentialContext, LOGIN_REVIEW_TITLE } from "../src/lib/risk-review";
 import { computePriorityScore } from "../src/lib/ingest";
 import { parseLocalOverride } from "../src/lib/governance";
 
 const evidence = {
   id:true, attackImpact:true, agentId:true, occurredAt:true, httpStatus:true, authType:true, maskedResponseSnippet:true, maskedRequestJson:true,
-  matchedCount:true, matchedDataTypes:true, matchedPaths:true,
+  matchedCount:true, matchedDataTypes:true, matchedPaths:true, visitId:true,
 } satisfies Prisma.FactEvidenceSelect;
 type Sample = Prisma.FactEvidenceGetPayload<{select:typeof evidence}>;
 
@@ -31,8 +31,40 @@ async function metadataBulk(tx:Prisma.TransactionClient, samples:Sample[]) {
   return samples.length>0;
 }
 
-export async function reviewRisks(db:PrismaClient, apply=false, queryScope:boolean | "all" | "cloud-ids"=false) {
+function stringKeys(value:Prisma.JsonValue):value is string[] {
+  return Array.isArray(value) && value.every(k=>typeof k==="string");
+}
+
+async function loginHistory(tx:Prisma.TransactionClient,endpointId:string,path:string,samples:Sample[]) {
+  // Endpoint keys are cumulative. Require a single request field and corroborate every retained exchange.
+  const {requestKeysJson:requestKeys,responseKeysJson:responseKeys}=await tx.apiEndpoint.findUniqueOrThrow({
+    where:{id:endpointId},select:{requestKeysJson:true,responseKeysJson:true}});
+  if (!stringKeys(requestKeys) || requestKeys.length!==1 || !stringKeys(responseKeys)) return null;
+  const visits:{id:string;occurredAt:Date;httpStatus:number}[]=[];
+  for(const e of samples){
+    const meta=e.maskedRequestJson;
+    if(!e.visitId || e.attackImpact || e.matchedDataTypes.length!==1 || e.matchedDataTypes[0]!=="jwt" ||
+       e.matchedCount!==e.matchedPaths.length || !meta || typeof meta!=="object" || Array.isArray(meta) ||
+       meta.securitySignals || !Array.isArray(meta.fieldRefs) || meta.fieldRefs.length!==e.matchedCount) return null;
+    const preview=meta.bodyPreview;
+    if(!preview || typeof preview!=="object" || Array.isArray(preview) || preview.kind!=="json" ||
+       preview.shape!==JSON.stringify({"字段 1":"[已遮蔽]"}))return null;
+    const refs=meta.fieldRefs;
+    if(!e.matchedPaths.every(p=>refs.some(r=>r && typeof r==="object" && !Array.isArray(r) &&
+      r.direction==="response_body" && r.dataType==="jwt" && r.jsonPath===p)))return null;
+    if(!observedCredentialContext({method:"POST",statusCode:e.httpStatus,requestKeys,responseKeys,securitySignals:[],
+      maskedResponseSnippet:e.maskedResponseSnippet??""},
+      path,e.matchedPaths.map(jsonPath=>({jsonPath,dataType:"jwt",matchedCount:1})),[]))return null;
+    visits.push({id:e.visitId,occurredAt:e.occurredAt,httpStatus:e.httpStatus});
+  }
+  if(await tx.apiVisit.count({where:{endpointId,incomplete:false,OR:visits,sensitiveTypes:{has:"jwt"},
+    NOT:{sensitiveTypes:{hasSome:["private_key","password","secret_key","aliyun_ak","aws_ak"]}}}})!==samples.length)return null;
+  return {confidence:"watch" as const,reason:"逐次仅命中单组 JWT，接口字段清单含授权码与有效期。未验证每次授权。"};
+}
+
+export async function reviewRisks(db:PrismaClient, apply=false, queryScope:boolean | "all" | "cloud-ids" | "login-jwt"=false) {
   const cloudOnly=queryScope==="cloud-ids";
+  const loginOnly=queryScope==="login-jwt";
   const result:Record<string,number> = {};
   let cursor = "";
   for (;;) {
@@ -40,7 +72,8 @@ export async function reviewRisks(db:PrismaClient, apply=false, queryScope:boole
       where:{id:{gt:cursor},excludedAt:null,status:"open",source:"passive_traffic",
         resolutionNote:null,assignee:null,reopenCount:0,asset:{inventoryExcluded:false},
         ...(cloudOnly && {evidences:{some:{matchedDataTypes:{hasSome:["aliyun_ak","aws_ak"]}}}}),
-        rule:{isBuiltin:true,inTheWild:false,code:{in:queryScope && !cloudOnly ? [QUERY_RULE] : RESPONSE_RULES}}},
+        ...(loginOnly && {endpoint:{method:"POST"},evidences:{some:{matchedDataTypes:{has:"jwt"}}}}),
+        rule:{isBuiltin:true,inTheWild:false,code:{in:loginOnly ? ["SECRET_KEY_RESPONSE_LEAK"] : queryScope && !cloudOnly ? [QUERY_RULE] : RESPONSE_RULES}}},
       orderBy:{id:"asc"},take:50,select:{id:true},
     });
     if (!page.length) break;
@@ -56,6 +89,8 @@ export async function reviewRisks(db:PrismaClient, apply=false, queryScope:boole
             f.source!=="passive_traffic" || f.asset.inventoryExcluded || f.rule.inTheWild ||
             parseLocalOverride(f.rule.localOverrideJson) || !f.evidences.length) return;
         const code=f.rule.code;
+        if(loginOnly && (code!=="SECRET_KEY_RESPONSE_LEAK" || !f.rule.isBuiltin || f.endpoint.method!=="POST" ||
+            !codeLoginPath(f.endpoint.normalizedPath)))return;
         if (cloudOnly && (f.occurrenceCount!==f.evidences.length || f.evidences.some(e=>
           e.attackImpact || !e.matchedDataTypes.length || !e.matchedDataTypes.every(accessId) ||
           !e.matchedPaths.length || e.matchedPaths.includes("$raw")))) return;
@@ -87,7 +122,8 @@ export async function reviewRisks(db:PrismaClient, apply=false, queryScope:boole
           return code+"."+grade.severity+"."+status;
         }
         if (code!==SHADOW_FLOW && f.occurrenceCount!==f.evidences.length) return;
-        let review=classifyHistorical(code,f.evidences);
+        let review=loginOnly ? await loginHistory(tx,f.endpointId,f.endpoint.normalizedPath,f.evidences) : classifyHistorical(code,f.evidences);
+        if(loginOnly && !review)return;
         if (!review && (code===AUTH_REVIEW || code===PII_REVIEW) && f.evidences.every(e=>
           e.httpStatus>=200 && e.httpStatus<300 && (code===PII_REVIEW || e.authType==="none") &&
           e.matchedDataTypes.length>0 && e.matchedDataTypes.every(t=>
@@ -121,10 +157,11 @@ export async function reviewRisks(db:PrismaClient, apply=false, queryScope:boole
           const severity=code==="UNAUTH_SENSITIVE_PLAINTEXT" || f.evidences.some(e=>e.matchedDataTypes.includes("china_id_card")) ? "medium":"low";
           const priorityScore=computePriorityScore({severity, exposure:f.asset.exposure,environment:f.asset.environment,
             isShadow:f.endpoint.isShadow,occurrenceCount:f.occurrenceCount});
-          const title=(cloudOnly ? "云访问密钥 ID 待核实" : code===AUTH_REVIEW ? "敏感字段返回，鉴权待核实" : code===PII_REVIEW ? "多类个人信息返回，用途待核实" : code===SHADOW_FLOW ? "待核实的影子接口数据流" : "历史字段命中待复核")+
+          const title=(loginOnly ? LOGIN_REVIEW_TITLE : cloudOnly ? "云访问密钥 ID 待核实" : code===AUTH_REVIEW ? "敏感字段返回，鉴权待核实" : code===PII_REVIEW ? "多类个人信息返回，用途待核实" : code===SHADOW_FLOW ? "待核实的影子接口数据流" : "历史字段命中待复核")+
             ` (${f.endpoint.method} ${f.endpoint.normalizedPath})`;
           const after={severity,priorityScore,status:"observing",title};
           const changed=await tx.riskFact.updateMany({where:{id,status:"open",excludedAt:null,
+            ...(loginOnly && {reopenCount:0,rule:{updatedAt:f.rule.updatedAt}}),
             severity:f.severity,source:f.source,occurrenceCount:f.occurrenceCount,lastSeenAt:f.lastSeenAt,assignee:null,resolutionNote:null},data:after});
           if (!changed.count) return;
           await tx.auditLog.create({data:{actor:"system",action:"fact.review.v1",targetType:"risk_fact",targetId:id,
@@ -141,7 +178,7 @@ export async function reviewRisks(db:PrismaClient, apply=false, queryScope:boole
 if (process.argv[1]?.endsWith("/review-risks.ts")) {
   const db=new PrismaClient();
   const apply=process.argv[2]==="--apply";
-  reviewRisks(db,apply,process.argv.includes("--cloud-ids") ? "cloud-ids" : process.argv.includes("--query") ? "all" : process.argv.includes("--query-phones")).then(counts=>console.log(JSON.stringify({apply,counts})))
+  reviewRisks(db,apply,process.argv.includes("--login-jwt") ? "login-jwt" : process.argv.includes("--cloud-ids") ? "cloud-ids" : process.argv.includes("--query") ? "all" : process.argv.includes("--query-phones")).then(counts=>console.log(JSON.stringify({apply,counts})))
     .catch(e=>{console.error("Risk review failed",e.name,e.code);process.exitCode=1;})
     .finally(()=>db.$disconnect());
 }
