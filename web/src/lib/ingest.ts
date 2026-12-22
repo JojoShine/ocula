@@ -2,7 +2,7 @@ import { BULK_MIN, isBulkRule, responsePhones } from "./bulk-evidence";
 import { resolveProxyRoute } from "./proxy-routes";
 import { visitSource } from "./attack-trace";
 import { changeField, detectorVersion, fieldConcern, signalRank } from "./field-review";
-import { bindingIssuance, singleProfileRead, accessId, KEY_LABEL, keyReview, QUERY_RULE, queryAssessment, AUTH_REVIEW, PII_REVIEW, authClue, businessIdentifier, passiveReview, ambiguousNumber, observedCredentialContext, distinctResponseCount, passwordMetadata, isMetadataField, RESPONSE_RULES, responsePageReview, reviewHit, SHADOW_FLOW, type RiskReview } from "./risk-review";
+import { requestAssessment, REQUEST_RULES, REQUEST_ATTACKS, WEAK_RULE, bindingIssuance, singleProfileRead, accessId, KEY_LABEL, keyReview, QUERY_RULE, queryAssessment, AUTH_REVIEW, PII_REVIEW, authClue, businessIdentifier, passiveReview, ambiguousNumber, observedCredentialContext, distinctResponseCount, passwordMetadata, isMetadataField, RESPONSE_RULES, responsePageReview, reviewHit, SHADOW_FLOW, type RiskReview } from "./risk-review";
 import { runtimeRules, matchThresholds } from "./runtime-rules";
 import type { BehaviorRuleCode } from "./behavior-rules";
 import { classify, responseKind } from "./endpoint-kind";
@@ -1705,12 +1705,20 @@ export async function ingestEvents(
         hit.severityOverride = "low";
         hit.titleOverride = `${page.title} (${method} ${normalizedPath})`;
       }
+      const attempt = rule.isBuiltin && REQUEST_RULES.includes(hit.code) && hit.matchedSignals?.length
+        ? requestAssessment(hit.code,event.statusCode,event.maskedResponseSnippet) : undefined;
+      const watchAttempt = attempt?.review.confidence==="watch" && !override;
+      if (attempt && !page) {
+        review=attempt.review;
+        hit.titleOverride=attempt.title+` (${method} ${normalizedPath})`;
+        if (watchAttempt) hit.severityOverride="low";
+      }
       const pendingOnly=hintsOnly && hit.matchedFindings.length>0 && !hit.matchedSignals?.length;
       if(pendingOnly){
         review={confidence:"watch",reason:"字段识别依据不足，请先在资产详情复核。"};
         hit.severityOverride="low";
       }
-      const observeOnly = !!page || pendingOnly || (automatic && (query?.review.confidence==="watch" || shadow || ambiguous || hit.review?.confidence==="watch")) || !!linked;
+      const observeOnly = watchAttempt || !!page || pendingOnly || (automatic && (query?.review.confidence==="watch" || shadow || ambiguous || hit.review?.confidence==="watch")) || !!linked;
       const persist = async (db: PrismaClientLike, scoped: boolean) => {
         const traversalImpact = scoped ? await recordTraversalObservation(db, event, {
           assetId: asset.id, agentId, service: `${asset.id}:${observedPort}`, method, path: normalizedPath,
@@ -1821,7 +1829,7 @@ export async function ingestEvents(
         if (requestBusiness) options.businessRequests?.push({index,id:createdEvidence.id,...(requestPacket&&{packet:true})});
         if (traversalImpact) {
           await db.attackObservation.update({where:{id:traversalImpact.id},data:{evidenceId:createdEvidence.id}});
-        } else if (["CMD_INJECTION_OR_SSRF","SQLI_ATTACK_DETECTED","XSS_ATTACK_DETECTED"].includes(hit.code)
+        } else if ((REQUEST_ATTACKS.includes(hit.code) || (hit.code===WEAK_RULE && attempt?.review.confidence==="watch"))
                    && hit.matchedSignals?.length && db.attackObservation) {
           await recordRequestObservation(db,event,{
             assetId:asset.id,agentId,service:`${asset.id}:${observedPort}`,method,path:normalizedPath,

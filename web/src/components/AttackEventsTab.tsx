@@ -51,7 +51,7 @@ type Summary=Pick<AttackGroup,"requests"|"paths"|"blocked"|"impacts"|"attempts"|
 };
 const ruleNames:Record<string,string>={
   PATH_TRAVERSAL_OR_LFI:"路径穿越与文件读取",CMD_INJECTION_OR_SSRF:"命令注入 / SSRF",
-  SQLI_ATTACK_DETECTED:"SQL 注入",XSS_ATTACK_DETECTED:"跨站脚本",
+  WEAK_PASSWORD_LOGIN:"弱口令尝试", SQLI_ATTACK_DETECTED:"SQL 注入",XSS_ATTACK_DETECTED:"跨站脚本",
 };
 const sourceName=(key:string)=>!key || key==="unknown"?"来源未知":key.includes(".")||key.includes(":")?key:"标识 "+key.slice(0,8);
 const targetName=(row:{host:string;observedPort:number})=>row.host+(row.observedPort?":"+row.observedPort:"");

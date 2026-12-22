@@ -99,8 +99,52 @@ export const VERIFIED_IMPACT = {
   credential:"有效凭证被未授权方获取", unauthorized:"未授权访问敏感数据",
   bulk:"批量数据泄露", cross_account:"越权获取他人数据",
 };
-export const PRACTICE_RULES = [QUERY_RULE, HEADER_RULE, SHADOW_FLOW];
-export const ATTACK_RULES = ["PATH_TRAVERSAL_OR_LFI","CMD_INJECTION_OR_SSRF","SQLI_ATTACK_DETECTED","XSS_ATTACK_DETECTED"];
+export const PRACTICE_RULES = [HEADER_RULE, SHADOW_FLOW, "ACTIVE_DANGEROUS_HTTP_METHOD", "ACTIVE_TLS_CERT_RISK"];
+export const DATA_RULES = [QUERY_RULE, "BULK_SENSITIVE_EXPORT", "EXCESSIVE_PII_EXPOSURE",
+  "BEHAVIOR_PAGED", "BEHAVIOR_DISTINCT", "BEHAVIOR_ANON"];
+export const WEAK_RULE = "WEAK_PASSWORD_LOGIN";
+export const REQUEST_ATTACKS = ["CMD_INJECTION_OR_SSRF","SQLI_ATTACK_DETECTED","XSS_ATTACK_DETECTED"];
+export const ATTACK_RULES = [...REQUEST_ATTACKS, "LOGIN_BRUTE_FORCE_BURST", "AUTOMATED_REDTEAM_BURST"];
+export const REQUEST_RULES = [...REQUEST_ATTACKS, WEAK_RULE];
+const attemptTitles:Record<string,string> = {
+  SQLI_ATTACK_DETECTED:"疑似 SQL 注入尝试", XSS_ATTACK_DETECTED:"疑似跨站脚本尝试",
+  CMD_INJECTION_OR_SSRF:"疑似命令注入或 SSRF 尝试",
+};
+
+function isObject(value:unknown):value is Record<string,unknown> {
+  return !!value && typeof value==="object" && !Array.isArray(value);
+}
+
+function passwordOutcome(status:number, snippet?:string|null) {
+  if (status>=400) return "rejected";
+  if (status<200 || status>=300 || !snippet) return "unknown";
+  let body:unknown;
+  try { body=JSON.parse(snippet); } catch { return "unknown"; }
+  if (!isObject(body)) return "unknown";
+  const msg = [body.msg,body.message].filter(v=>typeof v==="string").join(" ");
+  if (body.success===false || body.ok===false ||
+      /未知参数|失败|错误|无效|拒绝|不正确|不存在|过期|未通过|未登录|invalid|denied|fail|incorrect|unauthorized/i.test(msg)) return "rejected";
+  if (body.error || ("code" in body && ![0,200,"0","200","OK","SUCCESS"].some(code=>code===body.code))) return "unknown";
+  // HTTP status, business code and token-shaped keys alone cannot establish authentication.
+  const success = body.success===true || body.ok===true;
+  if (/^(登录成功|注册成功|密码修改成功|修改密码成功|login successful|registration successful)$/i.test(msg.trim())) return "possible";
+  if (!success) return "unknown";
+  const session = [body,body.data].some(obj=>isObject(obj) &&
+    [obj.token,obj.accessToken,obj.access_token].some(value=>typeof value==="string" && value.trim().length>0));
+  return session ? "possible" : "unknown";
+}
+
+export function requestAssessment(code:string,status:number,snippet?:string|null): {title:string;review:RiskReview} {
+  if (code!==WEAK_RULE) return {title:attemptTitles[code] ?? "疑似攻击尝试",review:{confidence:"watch",
+    reason:"请求命中攻击特征，HTTP 状态码无法证明执行成功。请结合服务端日志、响应泄露或其他独立证据核实影响。"}};
+  const result=passwordOutcome(status,snippet);
+  if (result==="possible") return {title:"弱口令提交后出现业务成功信号，待复核",review:{confidence:"suspected",
+    reason:"响应出现业务成功信号。请核对认证审计、账号归属及二次验证结果，尚不能确认弱口令可用。"}};
+  if (result==="rejected") return {title:"弱口令尝试，响应提示失败",review:{confidence:"watch",
+    reason:"请求命中弱口令特征，但响应提示失败。即使 HTTP 200 也不能据此认定账号使用弱口令。"}};
+  return {title:"弱口令尝试，结果未知",review:{confidence:"watch",
+    reason:"仅观察到提交弱口令，缺少明确的业务成功证据。请核对认证审计，不据此认定账号使用弱口令。"}};
+}
 
 // Use the strongest field in the exchange. A request alone cannot establish who received it.
 export function queryAssessment(types:string[]) {
@@ -212,7 +256,7 @@ export function evidenceReview(value: unknown): RiskReview | undefined {
 
 export const LOGIN_REVIEW_TITLE="登录会话令牌签发待观察";
 export function factReview(fact:{status:string;title?:string;severity?:string;rule:{code:string};endpoint?:{normalizedPath:string}}, latest?:{
-  occurredAt?:Date|string; maskedRequestJson:unknown; matchedDataTypes:string[];matchedPaths:string[]; matchedCount:number;
+  occurredAt?:Date|string; httpStatus?:number; maskedRequestJson:unknown; matchedDataTypes:string[];matchedPaths:string[]; matchedCount:number;
 }): RiskReview {
   if (fact.status === "confirmed") return {confidence:"high",reason:"风险已由管理员确认。"};
   if (fact.rule.code === "CLEARTEXT_PASSWORD_TRANSPORT" && latest?.matchedDataTypes.includes("password")) {
@@ -230,6 +274,12 @@ export function factReview(fact:{status:string;title?:string;severity?:string;ru
     return grade.review;
   }
   const review = evidenceReview(latest?.maskedRequestJson);
+  if (REQUEST_RULES.includes(fact.rule.code)) {
+    if (fact.rule.code===WEAK_RULE && fact.status!=="observing" && review?.confidence!=="suspected")
+      return {confidence:"suspected",reason:"请核对历史认证审计与业务响应。单次密码提交或 HTTP 200 无法证明登录成功。"};
+    if (review) return review;
+    return requestAssessment(fact.rule.code,latest?.httpStatus ?? 0).review;
+  }
   if (fact.status==="observing" && fact.rule.code==="SECRET_KEY_RESPONSE_LEAK" &&
       fact.title?.startsWith(LOGIN_REVIEW_TITLE+" (") && latest?.matchedDataTypes.length===1 && latest.matchedDataTypes[0]==="jwt")
     return {confidence:"watch",reason:"历史命中符合单组会话令牌签发特征。接口字段清单不能证明每次授权都有效。",relatedRules:review?.relatedRules};

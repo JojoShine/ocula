@@ -53,6 +53,8 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("groups only equivalent JWT facts
     expect((await list(grouped+"&severity=low")).total).toBe(0);
     expect((await list("kind=practice&status=observing")).total).toBe(2);
     expect((await list("kind=practice&severity=low")).total).toBe(6);
+    expect((await list("kind=data&severity=low")).total).toBe(6);
+    expect((await list("kind=hardening")).total).toBe(0);
     expect((await list("kind=confirmed")).facts).toMatchObject([{id:ids[6],severity:"high"}]);
     expect((await list("kind=potential")).total).toBe(0);
     expect((await list("kind=attack")).total).toBe(0);

@@ -547,6 +547,28 @@ describe("Ocula V1.1 Web Security Rules & Signals", () => {
     expect(codes).toContain("XSS_REFLECTED_CONFIRMED");
   });
 
+  it("keeps failed or ambiguous weak password attempts separate from potential business success", async () => {
+    const event = makeBaseEvent({
+      securitySignals: [{signalType:"weak_password",direction:"request_body",location:"$.password",sampleSnippet:WEAK_PASSWORD_MASK}],
+      maskedResponseSnippet: JSON.stringify({code:0,msg:"未知参数",data:null}),
+    });
+    await ingestEvents([event], {db,windowStore});
+    expect(store.riskFacts).toMatchObject([{status:"observing",title:expect.stringContaining("提示失败")}]);
+    expect(store.attackObservations).toMatchObject([{ruleCode:"WEAK_PASSWORD_LOGIN",outcome:"attempt"}]);
+    for (const maskedResponseSnippet of ['{"code":0}', '{"success":true}', '{"ok":false,"msg":"登录成功"}', '{"data":']) {
+      await ingestEvents([{...event,maskedResponseSnippet}], {db,windowStore});
+      expect(store.riskFacts).toMatchObject([{status:"observing"}]);
+    }
+    const success = {...event,maskedResponseSnippet:'{"success":true,"msg":"登录成功"}'};
+    await ingestEvents([{...success,statusCode:403}], {db,windowStore});
+    expect(store.riskFacts).toMatchObject([{status:"observing"}]);
+    await ingestEvents([success,event], {db,windowStore});
+    expect(store.riskFacts).toMatchObject([{status:"open",severity:"high",title:expect.stringContaining("待复核")}]);
+    store.riskFacts[0].status="confirmed";
+    await ingestEvents([event], {db,windowStore});
+    expect(store.riskFacts).toMatchObject([{status:"confirmed",severity:"high"}]);
+  });
+
   it("6 & 7. SQLI_ATTACK_DETECTED & SQL_ERROR_RESPONSE_LEAK: detects SQLi payload and DB error leak", async () => {
     const signals = detectWebSecuritySignals({
       method: "GET",
@@ -576,6 +598,8 @@ describe("Ocula V1.1 Web Security Rules & Signals", () => {
     const codes = getTriggeredRuleCodes(store);
     expect(codes).toContain("SQLI_ATTACK_DETECTED");
     expect(codes).toContain("SQL_ERROR_RESPONSE_LEAK");
+    expect(store.riskFacts[codes.indexOf("SQLI_ATTACK_DETECTED")].status).toBe("observing");
+    expect(store.riskFacts[codes.indexOf("SQL_ERROR_RESPONSE_LEAK")].status).toBe("open");
   });
 
   it("8. PATH_TRAVERSAL_OR_LFI: keeps a traversal attempt out of risk facts", async () => {
@@ -636,7 +660,7 @@ describe("Ocula V1.1 Web Security Rules & Signals", () => {
     expect(getTriggeredRuleCodes(store)).toContain("CMD_INJECTION_OR_SSRF");
   });
 
-  it("keeps a redirected SQL request as an attempt and promotes later non-redirect evidence", async () => {
+  it("keeps SQL request signals as attempts across redirects and HTTP 200 without evidence of impact", async () => {
     const event = makeBaseEvent({
       statusCode: 301,
       maskedResponseSnippet: "<html>\r\n<head><title>301 Moved Permanently</title></head>\r\n<body><center><h1>301 Moved Permanently</h1></center><hr><center>nginx/1.26.0</center></body></html>",
@@ -645,8 +669,9 @@ describe("Ocula V1.1 Web Security Rules & Signals", () => {
     await ingestEvents([event], {db, windowStore});
     expect(store.riskFacts).toMatchObject([{status:"observing",severity:"low"}]);
     expect(store.attackObservations).toMatchObject([{outcome:"attempt",httpStatus:301}]);
-    await ingestEvents([{...event, statusCode:200}], {db, windowStore});
-    expect(store.riskFacts).toMatchObject([{status:"open",severity:"high"}]);
+    await ingestEvents([{...event, statusCode:200,maskedResponseSnippet:'{"ok":true}'}], {db, windowStore});
+    expect(store.riskFacts).toMatchObject([{status:"observing",severity:"low",occurrenceCount:2}]);
+    expect(store.attackObservations).toContainEqual(expect.objectContaining({outcome:"attempt",httpStatus:200}));
   });
 
   it("distinguishes a front-end HTML fallback from configuration data at a nested .env path", async () => {

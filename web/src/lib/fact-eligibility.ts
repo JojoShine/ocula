@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { ACTIVE_FACT_STATUSES } from "./governance";
-import { QUERY_RULE, PRACTICE_RULES, ATTACK_RULES, codeLoginPath, codeBindingPath } from "./risk-review";
+import { QUERY_RULE, HEADER_RULE, SHADOW_FLOW, PRACTICE_RULES, DATA_RULES, ATTACK_RULES, WEAK_RULE, codeLoginPath, codeBindingPath } from "./risk-review";
 import { TRAVERSAL_RULE } from "./attack-outcome";
 
 export { ACTIVE_FACT_STATUSES };
@@ -57,9 +57,13 @@ export function buildFactListWhere(
   const conditions: Prisma.RiskFactWhereInput[] = [ELIGIBLE_FACT_WHERE];
 
   if (params.kind==="confirmed") conditions.push({status:"confirmed"});
-  if (params.kind==="practice") conditions.push({status:{not:"confirmed"},rule:{code:{in:PRACTICE_RULES}}});
-  if (params.kind==="attack") conditions.push({status:{not:"confirmed"},rule:{code:{in:ATTACK_RULES}}});
-  if (params.kind==="potential") conditions.push({status:{not:"confirmed"},rule:{code:{notIn:[...PRACTICE_RULES,...ATTACK_RULES]}}});
+  // Existing bookmarks use practice for both URL findings and configuration checks.
+  if (params.kind==="practice") conditions.push({status:{not:"confirmed"},rule:{code:{in:[QUERY_RULE,HEADER_RULE,SHADOW_FLOW]}}});
+  if (params.kind==="hardening") conditions.push({status:{not:"confirmed"},rule:{code:{in:PRACTICE_RULES}}});
+  if (params.kind==="data") conditions.push({status:{not:"confirmed"},rule:{code:{in:DATA_RULES}}});
+  const attempts = {OR:[{rule:{code:{in:ATTACK_RULES}}},{status:"observing",rule:{code:WEAK_RULE}}]};
+  if (params.kind==="attack") conditions.push({status:{not:"confirmed"},...attempts});
+  if (params.kind==="potential") conditions.push({status:{not:"confirmed"},NOT:attempts,rule:{code:{notIn:[...PRACTICE_RULES,...DATA_RULES]}}});
 
   const status = params.status?.trim();
   const severity = params.severity?.trim();

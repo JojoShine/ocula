@@ -26,7 +26,7 @@ import type { KnowledgeBinding } from "@/lib/knowledge";
 import { FactVerification } from "./FactVerification";
 import type { Verification, VerificationInput } from "@/lib/fact-verification";
 import type { FactPort } from "@/lib/fact-groups";
-import { ATTACK_RULES, PRACTICE_RULES, KEY_LABEL, HEADER_RULE, QUERY_RULE, AUTH_REVIEW, AUTH_GUIDANCE, evidenceAuthHint, historicalNumberLabel, CONFIDENCE, evidenceReview, type RiskReview } from "@/lib/risk-review";
+import { DATA_RULES, WEAK_RULE, ATTACK_RULES, PRACTICE_RULES, KEY_LABEL, HEADER_RULE, QUERY_RULE, AUTH_REVIEW, AUTH_GUIDANCE, evidenceAuthHint, historicalNumberLabel, CONFIDENCE, evidenceReview, type RiskReview } from "@/lib/risk-review";
 import { BulkEvidence } from "./BulkEvidence";
 import { BehaviorDetail } from "@/components/BehaviorTab";
 import { EvidenceDetailDrawer } from "@/components/EvidenceDetailDrawer";
@@ -101,13 +101,15 @@ const RESPONSE_LABELS: Record<string,string> = {
 };
 
 const kinds = [
-  {value:"",label:"全部分类"},{value:"practice",label:"安全规范"},{value:"potential",label:"潜在风险"},
-  {value:"confirmed",label:"已确认漏洞"},{value:"attack",label:"攻击事件"},
+  {value:"",label:"全部分类"},{value:"potential",label:"疑似漏洞"},{value:"data",label:"数据合规风险"},{value:"hardening",label:"安全加固项"},
+  {value:"confirmed",label:"已确认漏洞"},{value:"attack",label:"攻击尝试"},
 ];
 function kindLabel(fact:FactItem) {
   if (fact.status==="confirmed") return "已确认漏洞";
-  if (PRACTICE_RULES.includes(fact.rule.code)) return "安全规范";
-  return ATTACK_RULES.includes(fact.rule.code) ? "攻击事件" : "潜在风险";
+  if (PRACTICE_RULES.includes(fact.rule.code)) return "安全加固项";
+  if (DATA_RULES.includes(fact.rule.code)) return "数据合规风险";
+  if (ATTACK_RULES.includes(fact.rule.code) || (fact.rule.code===WEAK_RULE && fact.status==="observing")) return "攻击尝试";
+  return "疑似漏洞";
 }
 
 const STATUS_OPTIONS: SelectOption<string>[] = [
@@ -894,7 +896,9 @@ export function FactsTab({
                   <ShieldCheck className="h-4 w-4" />
                   风险知识库修复建议
                 </div>
-                <p className="text-slate-800 dark:text-slate-200">{detail.rule.code===AUTH_REVIEW && detail.status==="observing" ? AUTH_GUIDANCE :
+                <p className="text-slate-800 dark:text-slate-200">{detail.rule.code===WEAK_RULE && detail.status==="observing"
+                  ? "仅保留提交记录。请按时间核对认证日志中的业务结果，注意区分参数错误、验证码失败和实际登录成功。"
+                  : detail.rule.code===AUTH_REVIEW && detail.status==="observing" ? AUTH_GUIDANCE :
                   detail.rule.code==="SECRET_KEY_RESPONSE_LEAK" && detail.status!=="confirmed" && detail.evidences[0]?.matchedDataTypes.includes("private_key")
                     ? "请由应用负责人在受控环境核对构建产物和密钥用途。确认包含有效私钥后立即撤销并轮换，移除前端材料并清理缓存。"
                     : guide?guide.check+guide.action:detail.rule.remediation}</p>

@@ -326,7 +326,7 @@ export default function HomePage() {
       {activeTab==="members" && !role && <IncidentMembers/>}
       {activeTab==="inbox" && <IncidentInbox onUnread={updateUnread} onOpen={id=>{setIncidentId(id);setActiveTab("incidents");}}/>}
       {activeTab === "incidents" && <IncidentsTab key={incidentScope?.id || incidentId} initialId={incidentId}
-        initialScope={incidentScope} onFact={role?undefined:id=>handleSelectFact(id,{focusFromGraph:true})}/>}
+        initialScope={incidentScope} onAttempts={role?undefined:()=>handleSidebarTabChange("attack-events")} onFact={role?undefined:id=>handleSelectFact(id,{focusFromGraph:true})}/>}
       {(activeTab === "businesses" || activeTab === "topology") &&
         <BusinessTab key={refreshKey+"-"+businessId} initialScope={businessId} topology={activeTab==="topology"} switchView={setActiveTab}
           onIncidents={scope=>{

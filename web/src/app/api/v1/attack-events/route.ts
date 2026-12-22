@@ -26,7 +26,7 @@ interface Group {
 
 const groupSchema = z.object({
   assetId: z.string().min(1).max(100),
-  ruleCode: z.enum(["PATH_TRAVERSAL_OR_LFI", "CMD_INJECTION_OR_SSRF","SQLI_ATTACK_DETECTED","XSS_ATTACK_DETECTED"]),
+  ruleCode: z.enum(["PATH_TRAVERSAL_OR_LFI", "CMD_INJECTION_OR_SSRF","SQLI_ATTACK_DETECTED","XSS_ATTACK_DETECTED","WEAK_PASSWORD_LOGIN"]),
   observedPort: z.coerce.number().int().min(0).max(65535),
   sourceKey: z.string().max(128),
   sourceIp: z.string().max(64).optional(),

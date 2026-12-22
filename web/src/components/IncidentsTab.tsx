@@ -20,7 +20,7 @@ const link = "inline-flex items-center gap-1 text-cyan-700 hover:underline dark:
 const kinds:Record<string,string> = {observation:"流量研判",traffic:"5xx 异常",risk:"接口风险",external:"第三方告警",host:"主机告警",service:"服务监控"};
 const levels:Record<string,string> = {critical:"严重",high:"高",medium:"中",low:"低"};
 const statuses = {open:"未结案",mine:"我负责的",active:"信号活跃",ended:"信号已结束",closed:"已结案",feedback:"误报反馈",all:"全部"};
-type Props = {initialScope?:{id:string;name:string};initialId?:string;onFact?:(id:string)=>void};
+type Props = {onAttempts?:()=>void;initialScope?:{id:string;name:string};initialId?:string;onFact?:(id:string)=>void};
 
 function stageLabel(item:IncidentRow) {
   return item.stage==="closed" && !item.verifiedAt ? "已结案 · 未验证恢复" : stages[item.stage];
@@ -212,7 +212,7 @@ function Detail({item,onFact,open,refresh}:{refresh:()=>void;item:IncidentDetail
   </>;
 }
 
-export function IncidentsTab({initialScope,initialId,onFact}:Props) {
+export function IncidentsTab({initialScope,initialId,onFact,onAttempts}:Props) {
   const [scope,setScope] = useState(initialScope);
   const [status,setStatus] = useState("open");
   const [kind,setKind] = useState("all");
@@ -259,7 +259,8 @@ export function IncidentsTab({initialScope,initialId,onFact}:Props) {
       </>}
       <button className={button+" ml-auto"} onClick={()=>refresh(n=>n+1)}><RefreshCw size={15}/>刷新</button>
     </div>
-    {!id && <p className={muted}>每分钟按业务聚合{onFact && " · 未关联事件的异常可在告警明细中查看"}</p>}
+    {!id && <p className={muted}>每分钟按业务聚合{onFact && " · 未关联事件的异常可在告警明细中查看"}
+      {onAttempts && <button type="button" className={link} onClick={onAttempts}>查看攻击尝试<ArrowRight size={14}/></button>}</p>}
     {error && <p role="alert" className="text-rose-600 dark:text-rose-300">{error}{result && "，当前显示上次结果。"}</p>}
     {!result && !error && <p>读取事件中…</p>}
     {result && ("signals" in result ? <Detail refresh={()=>refresh(n=>n+1)} item={result} onFact={onFact} open={open}/> :
