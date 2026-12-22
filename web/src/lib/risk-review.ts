@@ -278,11 +278,36 @@ export function singleProfileRead(event:IngestEvent, fields:IngestFinding[]) {
      (f.dataType==="email" && leaf(f.jsonPath)==="email")));
 }
 
-export function bindingIssuance(event:IngestEvent, fields:IngestFinding[]) {
+type CredentialField=Pick<IngestFinding,"jsonPath"|"dataType"|"matchedCount">;
+
+export function codeBindingPath(path:string) {
+  // Only binding actions qualify. A token in a lookup, export or unbind response still needs review.
+  const parts=path.replace(/\/$/,"").toLowerCase().split("/");
+  const action=parts.pop()?.replace(/[-_]/g,"");
+  return !!action && !parts.some(p=>/^(?:export|bulk|batch|list|unbind)$/.test(p)) &&
+    (/^(?:verifyandbind|bindphone|bindmobile|bindwx|bindwechat|phonebind|mobilebind|wxbind|wechatbind)$/.test(action) ||
+     (/^(?:bind|binding)$/.test(parts.at(-1)??"") && /^(?:confirm|verify|bind|verifycode|verifyphone)$/.test(action)));
+}
+
+export function bindingIssuance(event:Pick<IngestEvent,"rawPath"|"normalizedPath"|"method"|"statusCode"|"responseValuesIncomplete"|
+  "ephemeralRaw"|"securitySignals"|"requestKeys"|"responseKeys">, fields:CredentialField[]) {
   const {rawPath,normalizedPath,requestKeys:request,responseKeys:response}=event;
   if (event.method!=="POST" || event.statusCode!==200 || rawPath!==normalizedPath ||
     event.responseValuesIncomplete || event.ephemeralRaw?.truncated || event.securitySignals.length ||
-    !request.includes("$.wxLoginCode") || response.length>=500 || response.some(k=>k.includes("["))) return false;
+    response.length>=500 || response.some(k=>k.includes("["))) return false;
+  if(codeBindingPath(rawPath)){
+    const wechat=request.some(k=>/^\$\.wx_?login_?code$/i.test(k));
+    const mobile=request.some(k=>/^\$\.(?:phone|mobile|phone_?number)$/i.test(k));
+    const sms=request.some(k=>/^\$\.(?:sms_?code|otp|verification_?code|verify_?code)$/i.test(k));
+    const phoneGrant=wechat && request.some(k=>/^\$\.phone_?code$/i.test(k));
+    if(!phoneGrant && !(mobile && (sms || (wechat && request.includes("$.code")))))return false;
+    if(request.length>=500 || request.some(k=>k.includes("[")) || !response.includes("$.data.user.id") ||
+       response.some(k=>/^(?:password|passwd|pwd|privatekey|clientsecret|accesskeysecret|secretkey)$/.test(leaf(k))))return false;
+    const tokens=response.filter(k=>/token$/i.test(k));
+    return tokens.length===1 && tokens[0]==="$.data.token" && fields.length===1 && fields[0].dataType==="jwt" &&
+      fields[0].jsonPath===tokens[0] && fields[0].matchedCount===1;
+  }
+  if(!request.includes("$.wxLoginCode"))return false;
   const pair=/\/binding\/query-user\/?$/.test(rawPath) && request.includes("$.phoneCode") &&
     response.includes("$.data.session.expiresIn") && response.includes("$.data.session.user.id");
   const single=/\/binding\/verify-password-and-bind\/?$/.test(rawPath) &&
@@ -298,9 +323,14 @@ export function codeLoginPath(path:string) {
   return /\/(?:(?:silent|passwordless|wx|wechat|weixin)[-_]?login|(?:wx|wechat|weixin)\/login|login\/(?:silent|passwordless|wx|wechat|weixin)|(?:auth|oauth2?)\/(?:silent|passwordless|wx|wechat|weixin))\/?$/i.test(path);
 }
 
-export function observedCredentialContext(event:Pick<IngestEvent,"method"|"statusCode"|"responseKeys"|"maskedResponseSnippet"|"requestKeys"|"responseValuesIncomplete"|"securitySignals"|"ephemeralRaw">,
-  path:string,fields:Pick<IngestFinding,"jsonPath"|"dataType"|"matchedCount">[],findings:IngestFinding[]):RiskReview|null {
+export function observedCredentialContext(event:Pick<IngestEvent,"rawPath"|"method"|"statusCode"|"responseKeys"|"maskedResponseSnippet"|"requestKeys"|"responseValuesIncomplete"|"securitySignals"|"ephemeralRaw">,
+  path:string,fields:CredentialField[],findings:IngestFinding[]):RiskReview|null {
   if (!fields.length || event.responseValuesIncomplete) return null;
+  if(codeBindingPath(path) && fields.some(f=>f.dataType==="jwt")){
+    return bindingIssuance({...event,normalizedPath:path},fields)
+      ? {confidence:"watch",reason:"绑定请求含验证码或微信授权字段，响应仅命中一个用户会话 JWT。仍需独立核对授权。"}
+      : null;
+  }
   const exchange = /\/(?:session\/(?:create|renew|refresh)|oauth2\/token|auth\/(?:exchange|refresh-session))\/?$/i.test(path);
   const login = codeLoginPath(path);
   // A provider name alone is not evidence of successful code exchange.
@@ -338,7 +368,7 @@ export function credentialContext(method:string,path:string,status:number,types:
   snippet:string|null|undefined,hasPasswordInput:boolean,responseKeys:readonly string[]=[],matchedCount=paths.length): RiskReview | null {
   if (status < 200 || status >= 300 || !paths.length || types.length!==1) return null;
   // Code logins require the request and response metadata checked above.
-  if (types[0]==="jwt" && codeLoginPath(path)) return null;
+  if (types[0]==="jwt" && (codeLoginPath(path) || codeBindingPath(path))) return null;
   if (types[0]==="jwt") {
     // A repeated token field or a collection is not a single session response.
     if (matchedCount!==paths.length || paths.length>2) return null;

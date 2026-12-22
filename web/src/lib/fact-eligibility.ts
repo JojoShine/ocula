@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { ACTIVE_FACT_STATUSES } from "./governance";
-import { QUERY_RULE, PRACTICE_RULES, ATTACK_RULES, codeLoginPath } from "./risk-review";
+import { QUERY_RULE, PRACTICE_RULES, ATTACK_RULES, codeLoginPath, codeBindingPath } from "./risk-review";
 import { TRAVERSAL_RULE } from "./attack-outcome";
 
 export { ACTIVE_FACT_STATUSES };
@@ -148,7 +148,7 @@ export function isBenignAuthJwtOnlyResponse(
   responseDataTypes: string[]
 ): boolean {
   const cleanPath = pathTemplate.trim().split("?")[0]?.split("#")[0] ?? "";
-  if (!cleanPath || !(AUTH_ISSUANCE_PATH_RE.test(cleanPath) || codeLoginPath(cleanPath))) {
+  if (!cleanPath || !(AUTH_ISSUANCE_PATH_RE.test(cleanPath) || codeLoginPath(cleanPath) || codeBindingPath(cleanPath))) {
     return false;
   }
   const normalized = responseDataTypes
@@ -164,7 +164,8 @@ export function isBenignAuthJwtResponseSecretHit(
   pathTemplate: string,
   responseSecretDataTypes: string[]
 ): boolean {
-  return isBenignAuthJwtOnlyResponse(pathTemplate, responseSecretDataTypes);
+  // Binding decisions also check local rule overrides during ingestion.
+  return !codeBindingPath(pathTemplate) && isBenignAuthJwtOnlyResponse(pathTemplate, responseSecretDataTypes);
 }
 
 export function isBenignAuthCredentialShadowFlow(

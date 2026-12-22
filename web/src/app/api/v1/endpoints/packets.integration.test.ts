@@ -1,6 +1,7 @@
 import {randomUUID} from "node:crypto";
 import {it,expect,vi} from "vitest";
 import {GET,POST} from "./[id]/packets/route";
+import {visibleResponseMatches} from "@/lib/request-packet";
 import {POST as ingest} from "../ingest/batch/route";
 import {POST as create} from "../agents/route";
 import {createSessionToken,getAdminCredentials,SESSION_COOKIE_NAME} from "@/lib/auth";
@@ -33,7 +34,10 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("separates ordinary visits, maske
     const evidenceId=business[0].id;
     const packet={requestHeaders:{"content-type":"application/x-www-form-urlencoded"},responseHeaders:{},
       requestBody:"sortBy=created&password=%5Bfiltered%5D",queryString:"status=approved&token=%5Bfiltered%5D",
-      responseBody:'{"data":{"menuName":"订单管理","phone":"13800138000","session":"[filtered]"}}',truncated:false};
+      responseBody:JSON.stringify({data:{menuName:"订单管理",phone:"13800138000",session:"[filtered]"},
+        rows:Array.from({length:20},(_,i)=>({mobile:String(13800000000+i),
+          params:i===0?"13900000001":i===1?"备注 13900000002":"[filtered]"})),
+        other:{params:"13900000003"},"rows[0].params":"13900000004"}),truncated:false};
     const receipt=await ingest(post({businessEvidence:[{id:evidenceId,packet}]},token));
     expect(await receipt.json()).toEqual({stored:1});
     const row=await prisma.factEvidence.findUniqueOrThrow({where:{id:evidenceId},include:{fact:true}});
@@ -94,15 +98,38 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("separates ordinary visits, maske
     expect(data.packet.queryString).toContain("approved");
     expect(data.packet.requestBody).toContain("created");
     expect(JSON.stringify(data)).not.toMatch(/13800138000|filtered|ciphertext/);
+    const paths=["$.rows[*].mobile","$.rows[*].params"];
+    expect(visibleResponseMatches(data.packet.responseBody,paths)).toEqual([]);
     const selected={evidenceId:fact.evidences[0].id,mode:"personal"};
     const personal=await POST(post(selected),context(fact.endpointId));
     expect(personal.headers.get("cache-control")).toContain("no-store");
     const shown=await personal.json();
     expect(shown.packet.responseBody).toContain("13800138000");
+    expect(visibleResponseMatches(shown.packet.responseBody,paths)).toHaveLength(20);
+    expect(JSON.stringify(shown)).not.toContain("1390000000");
     expect(JSON.stringify(shown)).not.toMatch(/filtered|ciphertext/);
     const reads=await prisma.auditLog.findMany({where:{targetId:evidenceId,action:"endpoint.packet.personal"}});
     expect(reads).toHaveLength(1);
     expect(JSON.stringify(reads)).not.toMatch(/订单管理|13800138000/);
+    const originalMeta=row.maskedRequestJson;
+    if (!originalMeta || typeof originalMeta!=="object" || Array.isArray(originalMeta)) throw new Error("Missing evidence metadata");
+    const phoneRef={direction:"response_body",dataType:"cn_phone",jsonPath:"$.rows[*].params"};
+    await prisma.factEvidence.update({where:{id:evidenceId},data:{maskedRequestJson:{...originalMeta,
+      fieldRefs:[phoneRef,{...phoneRef,direction:"request_body",jsonPath:"$.other.params"}]}}});
+    const flagged=await (await POST(post(selected),context())).json();
+    expect(visibleResponseMatches(flagged.packet.responseBody,paths)).toContainEqual({path:"$.rows[0].params",value:"13900000001"});
+    expect(JSON.stringify(flagged)).not.toMatch(/1390000000[234]/);
+    for(const mode of ["business","masked"]){
+      const masked=await POST(post({evidenceId,mode}),context());
+      expect(masked.status).toBe(200);
+      expect(await masked.text()).not.toContain("1390000000");
+    }
+    await prisma.factEvidence.update({where:{id:evidenceId},data:{maskedRequestJson:{
+      businessSnapshot:true,packetSnapshot:true,phoneStats:{hits:1,paths:[phoneRef.jsonPath]},
+    }}});
+    const behavior=await (await POST(post(selected),context())).json();
+    expect(behavior.packet.responseBody).toBe(flagged.packet.responseBody);
+    await prisma.factEvidence.update({where:{id:evidenceId},data:{maskedRequestJson:originalMeta}});
     const normal={...hit,findings:[],sampleReady:true,passwordCheck:"short"};
     const send=async()=> (await ingest(post({mode:"unified",events:[{...normal,occurredAt:new Date().toISOString()}]},token))).json();
     expect((await send()).business).toBeUndefined();
@@ -136,14 +163,15 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("separates ordinary visits, maske
     expect((await POST(post(access),context(other.id))).status).toBe(404);
     const detail=await (await POST(post(access),context())).json();
     expect(detail.packet.responseBody).toContain("13800138000");
+    expect(detail.packet.responseBody).not.toContain("1390000000");
     expect(JSON.stringify(detail)).not.toContain("filtered");
     await prisma.agentNode.update({where:{id:agent.id},data:{samplePackets:false}});
     expect((await POST(post(access),context())).status).toBe(404);
     expect((await (await get("?view=visits&linked=1")).json()).filtered).toBe(1);
     await prisma.agentNode.update({where:{id:agent.id},data:{samplePackets:true}});
     const audit=await prisma.auditLog.findMany({where:{targetId:evidenceId,action:"endpoint.packet.business"}});
-    expect(audit).toHaveLength(1);
-    expect(JSON.stringify(audit)).not.toMatch(/订单管理|approved/);
+    expect(audit).toHaveLength(2);
+    expect(JSON.stringify(audit)).not.toMatch(/订单管理|approved|1390000000/);
     await prisma.businessSystem.update({where:{id:system.id},data:{rules:[]}});
     expect((await POST(post(selected),context(fact.endpointId))).status).toBe(403);
     expect((await POST(post(reveal),context())).status).toBe(403);

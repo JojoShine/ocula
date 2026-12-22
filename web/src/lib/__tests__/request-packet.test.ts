@@ -5,10 +5,23 @@ import { RequestPacketView } from "../../components/RequestPacketView";
 import {
   formatRawHttpRequest,
   formatRawHttpResponse,
+  visibleResponseMatches,
   sanitizeRequestBodyPreview,
 } from "../request-packet";
 
 describe("request packet preview", () => {
+  it("locates only visible scalar hits across a full page of projected rows", () => {
+    const rows = Array.from({length:20}, (_,i)=>({
+      mobile:String(13800000000+i), params:"[已遮蔽]", status:1, token:"[filtered]",
+    }));
+    const paths=["$.rows[*].mobile","$.rows[*].params","$.rows[*].token"];
+    const result=visibleResponseMatches(JSON.stringify({rows}),paths);
+    expect(result).toHaveLength(20);
+    expect(result[19]).toEqual({path:"$.rows[19].mobile",value:rows[19].mobile});
+    expect(visibleResponseMatches(JSON.stringify({rows:[{mobile:"[已遮蔽]",params:{id:1}}]}),paths)).toEqual([]);
+    expect(visibleResponseMatches("truncated",paths)).toEqual([]);
+    expect(visibleResponseMatches(undefined,paths)).toEqual([]);
+  });
   it("shows password and authorization field names without credential values when only a masked preview is available", () => {
     const bodyPreview = sanitizeRequestBodyPreview({
       kind: "json",

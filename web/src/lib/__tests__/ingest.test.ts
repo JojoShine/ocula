@@ -517,6 +517,43 @@ describe("ingest.ts", () => {
   });
 
   const access={...phones,level:"L4",dataType:"jwt",jsonPath:"$.data.accessToken",matchedCount:1} as const;
+  const bindPath="/wx/api/v1/binding/verify-and-bind";
+  const boundToken={...access,jsonPath:"$.data.token"};
+  const binding=makeEvent({method:"POST",authType:"none",normalizedPath:bindPath,rawPath:bindPath,
+    requestKeys:["$.phone","$.code","$.wxLoginCode"],responseKeys:["$.data.token","$.data.user.id"],findings:[boundToken]});
+  it.each([
+    [bindPath,binding.requestKeys],["/api/binding/confirm",["$.mobile","$.smsCode"]],
+    ["/api/wechat/bindPhone",["$.wxLoginCode","$.phoneCode"]],
+  ] as const)("keeps one verified binding session in inventory on %s",async(path,keys)=>{
+    await ingestEvents([{...binding,rawPath:path,normalizedPath:path,requestKeys:[...keys]}],{db,windowStore});
+    expect(store.riskFacts).toHaveLength(0);
+    expect(store.sensitiveFields).toContainEqual(expect.objectContaining({jsonPath:boundToken.jsonPath,dataType:"jwt"}));
+  });
+  it("reviews personal data separately from binding tokens, then escalates new secrets",async()=>{
+    await ingestEvents([{...binding,findings:[boundToken,{...phones,matchedCount:1},
+      {...access,jsonPath:"$.data.user.identity",dataType:"china_id_card"}]}],{db,windowStore});
+    expect(store.factEvidences.length).toBeGreaterThan(0);
+    for(const e of store.factEvidences){
+      expect(e.matchedDataTypes).toEqual(expect.arrayContaining(["cn_phone","china_id_card"]));
+      expect(e.matchedDataTypes).not.toContain("jwt");
+    }
+    await ingestEvents([{...binding,findings:[boundToken,{...access,jsonPath:"$.key",dataType:"private_key"}]}],{db,windowStore});
+    const rule=store.riskRules.find(r=>r.code==="SECRET_KEY_RESPONSE_LEAK");
+    expect(store.riskFacts.find(f=>f.ruleId===rule?.id)).toMatchObject({status:"open",severity:"critical"});
+  });
+  it.each([
+    {requestKeys:["$.phone","$.code"]},{requestKeys:["$.wxLoginCode"]},{requestKeys:["$.phone","$.wxLoginCode"]},
+    {method:"GET"},{statusCode:403},{responseValuesIncomplete:true},{rawPath:"/other"},
+    {normalizedPath:"/api/orders",rawPath:"/api/orders"},{normalizedPath:"/binding/unbind",rawPath:"/binding/unbind"},
+    {responseKeys:["$.data.token"]},{responseKeys:[...binding.responseKeys,"$.data.users[*].id"]},
+    {responseKeys:[...binding.responseKeys,"$.other.token"]},{responseKeys:[...binding.responseKeys,"$.data.password"]},
+    {findings:[{...boundToken,matchedCount:2}]},{findings:[boundToken,{...boundToken,jsonPath:"$.other.token"}]},
+    {findings:[boundToken,{...access,jsonPath:"$.password",dataType:"password"}]},
+  ])("retains binding warnings when the exchange is ambiguous %#",async overrides=>{
+    await ingestEvents([{...binding,...overrides}],{db,windowStore});
+    const rule=store.riskRules.find(r=>r.code==="SECRET_KEY_RESPONSE_LEAK");
+    expect(store.riskFacts.find(f=>f.ruleId===rule?.id)).toMatchObject({status:"open"});
+  });
   const demoPath="/api/auth/demo-token";
   it.each([
     {route:"query-user",request:["$.phoneCode","$.wxLoginCode"],tokens:["$.data.session.accessToken","$.data.session.refreshToken"],

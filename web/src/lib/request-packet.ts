@@ -8,6 +8,31 @@ const SAFE_FIELDS = new Set([
   "rememberme", "remember_me", "data", "payload", "items", "page", "limit", "query", "filter",
 ]);
 const REDACTED = "[已遮蔽]";
+
+// Only index the server's authorized projection. Never expand opaque fields or fall back to snippets.
+export function visibleResponseMatches(body:string|undefined, paths:string[]) {
+  const hits:{path:string;value:string}[]=[];
+  if (!body || !paths.length) return hits;
+  const wanted=new Set(paths);
+  let root:unknown;
+  try { root=JSON.parse(body); } catch { return hits; }
+  function walk(value:unknown, path:string, pattern:string, depth:number) {
+    if (depth>16) return;
+    if (Array.isArray(value)) {
+      value.forEach((item,i)=>walk(item,path+"["+i+"]",pattern+"[*]",depth+1));
+    } else if (value && typeof value==="object") {
+      for (const [key,item] of Object.entries(value)) {
+        walk(item,path+"."+key,pattern+"."+key,depth+1);
+      }
+    } else if ((wanted.has(pattern) || wanted.has(path)) &&
+      (typeof value==="number" || typeof value==="string" && value && value!==REDACTED && value!=="[filtered]")) {
+      hits.push({path,value:String(value)});
+    }
+  }
+  walk(root,"$","$",0);
+  return hits;
+}
+
 const MEDIA_TYPES = new Set([
   "application/json", "application/x-www-form-urlencoded", "application/xml", "text/xml", "text/plain",
   "text/html", "multipart/form-data", "application/octet-stream",

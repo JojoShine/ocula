@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { validBusinessHeader } from "./business-headers";
+import { mobileNumber } from "./bulk-evidence";
 import type { EphemeralRawPayload } from "./ephemeral-vault";
 import type { BusinessRule } from "./business";
 
@@ -60,27 +61,32 @@ export const riskPacket=z.object({
 
 const hidden="[已遮蔽]";
 type FieldCheck=(path:string,value:string|number|boolean)=>boolean;
-function displayBody(text?:string,form=false,allowed?:FieldCheck):string|undefined{
+function displayBody(text?:string,form=false,allowed?:FieldCheck,phonePaths?:ReadonlySet<string>):string|undefined{
   if(!text)return;
   if(form)return [...new URLSearchParams(text)].map(([key,value])=>encodeURIComponent(key)+"="+(allowed?.(key,value)?encodeURIComponent(value):hidden)).join("&");
-  function mask(v:unknown,depth:number,key="",path=""):unknown {
+  function mask(v:unknown,depth:number,key="",path="",unambiguous=true):unknown {
     if(allowed && (typeof v==="boolean"||typeof v==="number"||typeof v==="string") && allowed(path,v))return v;
+    // Only a complete phone at a corroborated response path. Never expose the surrounding text.
+    if(phonePaths?.size && unambiguous && /^(params|contact_?phone|contact_?mobile|plat_?phone)$/i.test(key) &&
+      !sensitive(path) && mobileNumber(v) &&
+      (phonePaths.has("$."+path) || phonePaths.has("$."+path.replace(/\[\d+\]/g,"[*]"))))return v;
     if(/^(page|pageNo|pageSize|count|total|status)$/i.test(key) && typeof v==="number" && Number.isInteger(v) && v>=0 && v<1000000)return v;
     if(typeof v==="boolean" && /^(ok|success|hasMore)$/i.test(key))return v;
     if(depth>16 || !v || typeof v!=="object")return hidden;
-    if(Array.isArray(v))return v.map((item,i)=>mask(item,depth+1,"",path+"["+i+"]"));
-    return Object.fromEntries(Object.entries(v).map(([k,value])=>[k,mask(value,depth+1,k,path?path+"."+k:k)]));
+    if(Array.isArray(v))return v.map((item,i)=>mask(item,depth+1,"",path+"["+i+"]",unambiguous));
+    return Object.fromEntries(Object.entries(v).map(([k,value])=>[k,mask(value,depth+1,k,path?path+"."+k:k,
+      unambiguous && !/[.\[\]]/.test(k))]));
   }
   try{return JSON.stringify(mask(JSON.parse(text),0));}catch{return hidden;}
 }
 
 // Always construct a fresh DTO. In particular, never forward stored snippets.
-export function displayPacket(raw:EphemeralRawPayload,allowed?:FieldCheck):EphemeralRawPayload {
+export function displayPacket(raw:EphemeralRawPayload,allowed?:FieldCheck,phonePaths?:ReadonlySet<string>):EphemeralRawPayload {
   if(!raw.maskedOnly)return raw;
   return {
     maskedOnly:true,requestHeaders:raw.requestHeaders,responseHeaders:raw.responseHeaders,
     queryString:displayBody(raw.queryString,true,allowed),responseStatus:raw.responseStatus,truncated:raw.truncated,
     requestBody:displayBody(raw.requestBody,formType(raw.requestHeaders),allowed),
-    responseBody:displayBody(raw.responseBody,formType(raw.responseHeaders),allowed),
+    responseBody:displayBody(raw.responseBody,formType(raw.responseHeaders),allowed,phonePaths),
   };
 }

@@ -1,5 +1,7 @@
 "use client";
 
+import { visibleResponseMatches } from "@/lib/request-packet";
+import { mobileNumber } from "@/lib/bulk-evidence";
 import { missingLabels } from "@/lib/packet-state";
 import { CONFIDENCE, evidenceReview, evidenceAuthHint, historicalNumberLabel } from "@/lib/risk-review";
 import React, { useEffect, useRef, useState } from "react";
@@ -222,6 +224,11 @@ export function EvidenceDetailDrawer({
   const shown = hasSnapshot && revealed?.id === evidence.id ? revealed.packet : null;
   const filtered = !!shown && hasPacket && revealed?.mode !== "snapshot";
   const pendingAutoReveal = isFullRawSnapshot && !shown && (revealing || requested?.id === evidence.id);
+  const personal = hasPacket && revealed?.mode==="personal" ? shown : null;
+  const matches = personal ? visibleResponseMatches(personal.responseBody,evidence.matchedPaths) : [];
+  const phones = evidence.matchedDataTypes.includes("cn_phone");
+  const visiblePhones = personal && phones && evidence.matchedDataTypes.length===1
+    ? new Set(matches.map(hit=>mobileNumber(hit.value)).filter(Boolean)).size : undefined;
   const snapshotLabel = hasPacket ? "查看脱敏报文" : hasBusiness ? "查看业务明文" : "查看报文明文";
   const viewLabel = hasPacket
     ? !shown ? "按权限查看" : filtered ? (revealed?.mode==="personal" ? "敏感业务字段" : "普通业务字段") : "脱敏报文"
@@ -395,14 +402,15 @@ export function EvidenceDetailDrawer({
               </div>
 
               <button type="button" disabled={revealing || shredding} onClick={() => toggle("snapshot")}
-                className="rounded-md bg-cyan-700 px-3 py-2 text-xs font-semibold text-white hover:bg-cyan-800 disabled:opacity-50">
+                aria-pressed={!!shown && !filtered}
+                className="rounded-md border border-cyan-500 px-3 py-2 text-xs font-semibold hover:bg-cyan-500/10 disabled:opacity-50 aria-pressed:bg-cyan-700 aria-pressed:text-white">
                 {shown && !filtered ? (hasPacket?"收起报文":"隐藏明文") : revealing && requested?.mode==="snapshot" ? "正在读取…" : snapshotLabel}
               </button>
               {hasPacket && (["business","personal"] as const).map(mode=>(
                 <button key={mode} type="button" disabled={revealing || shredding} onClick={()=>toggle(mode)}
                   aria-pressed={!!shown && revealed?.mode===mode}
                   className="rounded-md border border-cyan-500 px-3 py-2 text-xs font-semibold hover:bg-cyan-500/10 disabled:opacity-50 aria-pressed:bg-cyan-700 aria-pressed:text-white">
-                  {shown && revealed?.mode===mode ? "隐藏明文" : revealing && requested?.mode===mode ? "正在读取…" : mode==="business" ? "查看业务明文" : "查看敏感业务字段"}
+                  {shown && revealed?.mode===mode ? "隐藏明文" : revealing && requested?.mode===mode ? "正在读取…" : mode==="business" ? "查看普通业务字段" : phones ? "查看敏感业务字段 · 核对手机号" : "查看敏感业务字段"}
                 </button>
               ))}
               <ConfirmButton compact key={evidence.id} disabled={shredding || revealing} title="销毁原始快照？"
@@ -452,9 +460,28 @@ export function EvidenceDetailDrawer({
             </div>
           )}
 
-          {hasPacket && <p className="text-xs text-slate-600 dark:text-slate-300">
-            仅查看本次请求与响应。核对手机号、身份证号或订单编号，请点「查看敏感业务字段」。只展示已留存且获准的字段，凭据始终遮蔽。查看留审计，60 秒后自动隐藏。
-          </p>}
+          {hasPacket && <div className="space-y-2 text-xs text-slate-600 dark:text-slate-300">
+            {personal && evidence.matchedPaths.length>0 ? (
+              <section className="space-y-2 rounded-lg border border-cyan-300 bg-cyan-50/70 p-3 dark:border-cyan-800 dark:bg-cyan-950/40">
+                <strong>响应命中字段 · 可核对 {matches.length} 处</strong>
+                {visiblePhones!==undefined && <p className="font-semibold">
+                  可见手机号去重后 {visiblePhones} 个
+                  {evidence.bulk?.phones?.distinct && <> · 本次检测到 {evidence.bulk.phones.distinct} 个</>}
+                </p>}
+                {matches.length ? <>
+                  <div className="max-h-60 divide-y divide-cyan-700/20 overflow-auto font-mono">
+                    {matches.map(({path,value},i)=><div key={i} className="flex flex-wrap justify-between gap-2 py-1.5">
+                      <span className="break-all">{path}</span>
+                      <span className="break-all font-semibold text-slate-950 dark:text-white">{value}</span>
+                    </div>)}
+                  </div>
+                  <p>按可见位置列出，重复值会分别显示。规则命中数可能已去重。</p>
+                </> : <p>{personal.truncated ? "本次快照不完整。" : ""}当前响应中没有可展示的命中值。请核对字段路径和留存范围，或查看同接口其他样本。</p>}
+              </section>
+            ) : !personal && <p>{shown ? "当前为"+viewLabel+"，手机号等敏感值仍会遮蔽。" : ""}核对手机号、身份证号或订单编号，请点「查看敏感业务字段」。</p>}
+            {personal && phones && <p>手机号须单独保存在字段中。混合文本和采集时已过滤的内容无法在此展示。</p>}
+            <p>仅展示已留存且符合授权和格式要求的值。凭据始终遮蔽。查看留审计，60 秒后自动隐藏。</p>
+          </div>}
           {hasBusiness && <p className="text-xs text-slate-600 dark:text-slate-300">
             仅展示已记录的普通请求头和业务字段，凭证始终隐藏。每次读取均记录审计，原值将在 60 秒后隐藏。
           </p>}

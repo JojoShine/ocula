@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { BulkEvidence } from "../../components/BulkEvidence";
-import { inferPhones, responsePhones, phoneStatsSchema } from "../bulk-evidence";
+import { inferPhones, responsePhones, phoneStatsSchema, mobileNumber } from "../bulk-evidence";
 import type { IngestFinding } from "../protocol";
 import type { FactEvidenceDTO } from "../ui-types";
 
@@ -10,6 +10,11 @@ const phone:IngestFinding = {direction:"response_body",jsonPath:"$.items[*].phon
   matchedCount:288,level:"L3",maskedSample:"[masked]"};
 const old = {total:519,other:231,bulk:269,digests:256,otherPath:"$.items[*].image",
   refs:[phone,{direction:"response_body",dataType:"aliyun_ak",jsonPath:"$.items[*].image"}]};
+
+it("counts complete mobile values once across country prefixes and skips free text",()=>{
+  const values=[13800138000,"+86-13800138000","86 13800138000","备注 13900000001","[filtered]","[已遮蔽]"];
+  expect(new Set(values.map(mobileNumber).filter(Boolean))).toEqual(new Set(["13800138000"]));
+});
 
 it("infers only when both fields and a count beyond the digest cap support it",()=>{
   expect(inferPhones(old)).toEqual({hits:288,distinct:269,paths:[phone.jsonPath],inferred:{total:519,other:231}});

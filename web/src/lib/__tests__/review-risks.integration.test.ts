@@ -87,34 +87,42 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("reviews only complete login sess
     const rule=await db.riskRule.upsert({where:{code},update:{},create:{
       code,category:"secret",severity:"critical",name:"secret",description:"",remediation:"",
     }});
-    const tokens=["$.data.accessToken","$.data.refreshToken"];
-    for(const scenario of ["single","mixed","confirmed","ambiguous","incomplete","missing","manual","unrelated","repeat"]){
+    for(const scenario of ["single","mixed","confirmed","ambiguous","incomplete","missing","manual","unrelated","repeat",
+      "bind","bind-short","bind-unknown","bind-mixed","bind-impact","bind-manual","bind-confirmed"]){
+      const binding=scenario.startsWith("bind");
+      const tokens=binding?["$.data.token"]:["$.data.accessToken","$.data.refreshToken"];
+      const request=binding?["$.phone","$.code",scenario==="bind-unknown"?"$.other":"$.wxLoginCode"]:
+        scenario==="ambiguous"?["$.code","$.other"]:["$.code"];
+      const shape=Object.fromEntries(request.slice(0,scenario==="bind-short"?2:request.length).map((_,i)=>["字段 "+(i+1),"[已遮蔽]"]));
       const endpoint=await db.apiEndpoint.create({data:{assetId:asset.id,method:"POST",
-        normalizedPath:"/"+scenario+(scenario==="unrelated"?"/details":"/auth/silent-login"),
-        requestKeysJson:scenario==="ambiguous"?["$.code","$.other"]:["$.code"],responseKeysJson:[...tokens,"$.data.expiresIn"]}});
+        normalizedPath:"/"+scenario+(binding?"/binding/verify-and-bind":scenario==="unrelated"?"/details":"/auth/silent-login"),
+        requestKeysJson:request,responseKeysJson:[...tokens,binding?"$.data.user.id":"$.data.expiresIn"]}});
       const occurredAt=new Date(),visitId=randomUUID();
       await db.apiVisit.create({data:{id:visitId,endpointId:endpoint.id,occurredAt,agentId:"test",fingerprint:randomUUID(),
         bytes:500,httpStatus:200,sensitive:2,sensitiveTypes:["jwt","cn_phone"],incomplete:scenario==="incomplete",
         observedBy:["network"],hashes:[],resumed:false,anonymous:true,alerts:[]}});
       const fact=await db.riskFact.create({data:{assetId:asset.id,endpointId:endpoint.id,ruleId:rule.id,
-        occurrenceCount:scenario==="missing"?2:1,status:scenario==="confirmed"?"confirmed":"open",title:"original",severity:"critical",
-        evidences:{create:{occurredAt,visitId,httpStatus:200,authType:"none",matchedCount:scenario==="repeat"?3:2,
-          matchedPaths:tokens,matchedDataTypes:scenario==="mixed"?["jwt","private_key"]:["jwt"],maskedRequestJson:{
-            bodyPreview:{kind:"json",shape:JSON.stringify({"字段 1":"[已遮蔽]"})},
+        occurrenceCount:scenario==="missing"?2:1,status:scenario.endsWith("confirmed")?"confirmed":"open",title:"original",severity:"critical",
+        evidences:{create:{occurredAt,visitId,httpStatus:200,authType:"none",matchedCount:scenario==="repeat"?3:tokens.length,
+          attackImpact:scenario==="bind-impact"?"impact":null,
+          matchedPaths:tokens,matchedDataTypes:scenario.endsWith("mixed")?["jwt","private_key"]:["jwt"],maskedRequestJson:{
+            bodyPreview:{kind:"json",shape:JSON.stringify(shape)},
             fieldRefs:tokens.map(jsonPath=>({jsonPath,dataType:"jwt",direction:"response_body"})),
           }}}}});
       ids.push(fact.id);
-      if(scenario==="manual")await db.auditLog.create({data:{targetId:fact.id,targetType:"risk_fact",action:"fact.verification",actor:"operator"}});
+      if(scenario.endsWith("manual"))await db.auditLog.create({data:{targetId:fact.id,targetType:"risk_fact",action:"fact.verification",actor:"operator"}});
     }
     const evidence=()=>db.factEvidence.findMany({where:{factId:{in:ids}},orderBy:{id:"asc"}});
     const before=await evidence();
-    expect(await reviewRisks(db,false,"login-jwt")).toEqual({[code]:1});
-    expect(await reviewRisks(db,true,"login-jwt")).toEqual({[code]:1});
+    expect(await reviewRisks(db,false,"login-jwt")).toEqual({[code]:2});
+    expect(await db.riskFact.count({where:{assetId:asset.id,status:"observing"}})).toBe(0);
+    expect(await reviewRisks(db,true,"login-jwt")).toEqual({[code]:2});
     expect(await reviewRisks(db,true,"login-jwt")).toEqual({});
-    expect(await db.riskFact.findMany({where:{assetId:asset.id,status:"observing"},select:{id:true,severity:true}}))
-      .toEqual([{id:ids[0],severity:"low"}]);
+    const reviewed=await db.riskFact.findMany({where:{assetId:asset.id,status:"observing"},select:{id:true,severity:true}});
+    expect(reviewed).toHaveLength(2);
+    expect(reviewed).toEqual(expect.arrayContaining([{id:ids[0],severity:"low"},{id:ids[9],severity:"low"}]));
     expect(await evidence()).toEqual(before);
-    expect(await db.auditLog.count({where:{targetId:{in:ids},action:"fact.review.v1"}})).toBe(1);
+    expect(await db.auditLog.count({where:{targetId:{in:ids},action:"fact.review.v1"}})).toBe(2);
   } finally {
     await db.auditLog.deleteMany({where:{targetId:{in:ids}}});
     await db.asset.delete({where:{id:asset.id}});

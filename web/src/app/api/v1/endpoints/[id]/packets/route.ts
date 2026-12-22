@@ -7,6 +7,7 @@ import {apiPeers} from "@/lib/api-routing";
 import {desiredPolicy} from "@/lib/agent-policy";
 import {reportingPolicy,reportingCatalog} from "@/lib/agent-reporting";
 import {fields,requestHeaders,validBusinessValue} from "@/lib/business-evidence";
+import {mobileNumber,phoneStatsSchema} from "@/lib/bulk-evidence";
 import {decryptRawPayload,type EphemeralRawPayload} from "@/lib/ephemeral-vault";
 import {ELIGIBLE_FACT_WHERE,RISK_EVIDENCE_WHERE} from "@/lib/fact-eligibility";
 import {sanitizeRequestBodyPreview} from "@/lib/request-packet";
@@ -117,14 +118,23 @@ function allowedDetail(path:string,value:string|number|boolean){
   if(/password|passwd|pwd|token|cookie|session|secret|auth|key|credential|otp|signature|openid|unionid|密码|口令|密钥|验证码/i.test(path))return false;
   const key=path.split(".").pop()?.replace(/[_-]/g,"")??"";
   if(/^(?:mobile|mobilephone|phonenumber|phone|tel|telephone|手机号|联系电话)$/i.test(key))
-    return /^(?:\+?86[- ]?)?1[3-9]\d{9}$/.test(String(value));
+    return !!mobileNumber(value);
   if(/^(?:idcard|idcardno|idcardnumber|identityno|identitycard|身份证号|身份证号码)$/i.test(key))
     return typeof value==="string"&&/^\d{17}[\dxX]$/.test(value);
   if(/^(?:orderid|orderno|productid|recordid|itemid|businessid|categoryid|totalprice|amount|price|quantity)$/i.test(key))
     return /^[A-Za-z0-9-]{1,24}$/.test(String(value));
   return false;
 }
-function projection(raw:EphemeralRawPayload,packet:boolean,mode:z.infer<typeof action>["mode"],host:string,status:number){
+const fieldRefs=z.array(z.object({direction:z.string(),dataType:z.string(),jsonPath:z.string().max(512)}));
+function responsePhonePaths(meta:Prisma.JsonObject) {
+  if(meta.fieldRefs!==undefined){
+    const refs=fieldRefs.safeParse(meta.fieldRefs);
+    return new Set(refs.data?.filter(f=>f.direction==="response_body" && f.dataType==="cn_phone").map(f=>f.jsonPath));
+  }
+  // Behavior evidence stores response-only phone statistics instead of field references.
+  return new Set(phoneStatsSchema.safeParse(meta.phoneStats).data?.paths);
+}
+function projection(raw:EphemeralRawPayload,packet:boolean,mode:z.infer<typeof action>["mode"],host:string,status:number,meta:Prisma.JsonObject){
   if(packet){
     if(!raw.maskedOnly||!raw.requestHeaders)return;
     const {host:stored,...headers}=raw.requestHeaders;
@@ -133,7 +143,8 @@ function projection(raw:EphemeralRawPayload,packet:boolean,mode:z.infer<typeof a
       queryString:raw.queryString,requestBody:raw.requestBody,responseBody:raw.responseBody,truncated:raw.truncated}).data;
     if(!data)return;
     return displayPacket({...data,requestHeaders:{host,...headers},maskedOnly:true,responseStatus:status},
-      mode==="personal"?allowedDetail:mode==="business"?validBusinessValue:undefined);
+      mode==="personal"?allowedDetail:mode==="business"?validBusinessValue:undefined,
+      mode==="personal"?responsePhonePaths(meta):undefined);
   }
   if(raw.maskedOnly||mode!=="business")return;
   const body=(s?:string)=>s?JSON.stringify(fields.parse(JSON.parse(s))):undefined;
@@ -179,7 +190,7 @@ export async function POST(req:Request,context:Context){
   }else if(policy&&!policy.packets)return jsonError("该节点已关闭报文授权",403);
   let result;
   try{
-    result=projection(decryptRawPayload(vault),packet,input.mode,asset.host,ev.httpStatus);
+    result=projection(decryptRawPayload(vault),packet,input.mode,asset.host,ev.httpStatus,meta);
   }catch{
     return jsonError("快照无法解密或校验失败",422);
   }

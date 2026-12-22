@@ -3,6 +3,10 @@ import type { IngestEvent, IngestFinding } from "./protocol";
 
 export const DISTINCT_LIMIT = 100;
 export const BULK_MIN = 20;
+export function mobileNumber(value:unknown) {
+  if (typeof value!=="string" && typeof value!=="number") return;
+  return /^(?:\+?86[- ]?)?(1[3-9]\d{9})$/.exec(String(value))?.[1];
+}
 export const isBulkRule = (code:string) => code === "BEHAVIOR_DISTINCT" || code === "BULK_SENSITIVE_EXPORT";
 
 const count = z.number().int().positive().safe();

@@ -1,5 +1,5 @@
 import { PrismaClient, type Prisma } from "@prisma/client";
-import { accessId, QUERY_RULE, queryAssessment, AUTH_REVIEW, PII_REVIEW, passiveReview, ambiguousNumber, classifyHistorical, credentialContext, passwordMetadata, RESPONSE_RULES, SHADOW_FLOW, codeLoginPath, observedCredentialContext, LOGIN_REVIEW_TITLE } from "../src/lib/risk-review";
+import { accessId, QUERY_RULE, queryAssessment, AUTH_REVIEW, PII_REVIEW, passiveReview, ambiguousNumber, classifyHistorical, credentialContext, passwordMetadata, RESPONSE_RULES, SHADOW_FLOW, codeLoginPath, codeBindingPath, observedCredentialContext, LOGIN_REVIEW_TITLE } from "../src/lib/risk-review";
 import { computePriorityScore } from "../src/lib/ingest";
 import { parseLocalOverride } from "../src/lib/governance";
 
@@ -36,10 +36,16 @@ function stringKeys(value:Prisma.JsonValue):value is string[] {
 }
 
 async function loginHistory(tx:Prisma.TransactionClient,endpointId:string,path:string,samples:Sample[]) {
-  // Endpoint keys are cumulative. Require a single request field and corroborate every retained exchange.
+  // Cumulative keys cannot establish what a specific request sent. Also check each masked shape and visit.
   const {requestKeysJson:requestKeys,responseKeysJson:responseKeys}=await tx.apiEndpoint.findUniqueOrThrow({
     where:{id:endpointId},select:{requestKeysJson:true,responseKeysJson:true}});
-  if (!stringKeys(requestKeys) || requestKeys.length!==1 || !stringKeys(responseKeys)) return null;
+  if (!stringKeys(requestKeys) || !stringKeys(responseKeys)) return null;
+  const binding=codeBindingPath(path);
+  if(binding){
+    if(![2,3].includes(requestKeys.length) || new Set(requestKeys).size!==requestKeys.length ||
+      requestKeys.some(k=>!/^\$\.(?:phone|mobile|phone_?number|wx_?login_?code|phone_?code|code|sms_?code|otp|verification_?code|verify_?code)$/i.test(k)))return null;
+  }else if(requestKeys.length!==1)return null;
+  const expectedShape=JSON.stringify(Object.fromEntries(requestKeys.map((_,i)=>["字段 "+(i+1),"[已遮蔽]"])));
   const visits:{id:string;occurredAt:Date;httpStatus:number}[]=[];
   for(const e of samples){
     const meta=e.maskedRequestJson;
@@ -48,18 +54,20 @@ async function loginHistory(tx:Prisma.TransactionClient,endpointId:string,path:s
        meta.securitySignals || !Array.isArray(meta.fieldRefs) || meta.fieldRefs.length!==e.matchedCount) return null;
     const preview=meta.bodyPreview;
     if(!preview || typeof preview!=="object" || Array.isArray(preview) || preview.kind!=="json" ||
-       preview.shape!==JSON.stringify({"字段 1":"[已遮蔽]"}))return null;
+       preview.shape!==expectedShape)return null;
     const refs=meta.fieldRefs;
     if(!e.matchedPaths.every(p=>refs.some(r=>r && typeof r==="object" && !Array.isArray(r) &&
       r.direction==="response_body" && r.dataType==="jwt" && r.jsonPath===p)))return null;
-    if(!observedCredentialContext({method:"POST",statusCode:e.httpStatus,requestKeys,responseKeys,securitySignals:[],
+    if(!observedCredentialContext({method:"POST",rawPath:path,statusCode:e.httpStatus,requestKeys,responseKeys,securitySignals:[],
       maskedResponseSnippet:e.maskedResponseSnippet??""},
       path,e.matchedPaths.map(jsonPath=>({jsonPath,dataType:"jwt",matchedCount:1})),[]))return null;
     visits.push({id:e.visitId,occurredAt:e.occurredAt,httpStatus:e.httpStatus});
   }
   if(await tx.apiVisit.count({where:{endpointId,incomplete:false,OR:visits,sensitiveTypes:{has:"jwt"},
     NOT:{sensitiveTypes:{hasSome:["private_key","password","secret_key","aliyun_ak","aws_ak"]}}}})!==samples.length)return null;
-  return {confidence:"watch" as const,reason:"逐次仅命中单组 JWT，接口字段清单含授权码与有效期。未验证每次授权。"};
+  return {confidence:"watch" as const,reason:binding
+    ? "逐次仅命中单个会话 JWT，绑定接口含验证字段和用户标识。未验证每次授权。"
+    : "逐次仅命中单组 JWT，接口字段清单含授权码与有效期。未验证每次授权。"};
 }
 
 export async function reviewRisks(db:PrismaClient, apply=false, queryScope:boolean | "all" | "cloud-ids" | "login-jwt"=false) {
@@ -90,7 +98,7 @@ export async function reviewRisks(db:PrismaClient, apply=false, queryScope:boole
             parseLocalOverride(f.rule.localOverrideJson) || !f.evidences.length) return;
         const code=f.rule.code;
         if(loginOnly && (code!=="SECRET_KEY_RESPONSE_LEAK" || !f.rule.isBuiltin || f.endpoint.method!=="POST" ||
-            !codeLoginPath(f.endpoint.normalizedPath)))return;
+            !(codeLoginPath(f.endpoint.normalizedPath) || codeBindingPath(f.endpoint.normalizedPath))))return;
         if (cloudOnly && (f.occurrenceCount!==f.evidences.length || f.evidences.some(e=>
           e.attackImpact || !e.matchedDataTypes.length || !e.matchedDataTypes.every(accessId) ||
           !e.matchedPaths.length || e.matchedPaths.includes("$raw")))) return;
