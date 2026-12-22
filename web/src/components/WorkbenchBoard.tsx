@@ -218,8 +218,11 @@ export function WorkbenchBoard({data,brief,go,filter,open,task,demo,onFact,onErr
       note:"近 5 分钟 · 查看明细"},
     {icon:Boxes,label:"已关联 API",value:compact(traffic.apis),color:"var(--blue)",action:()=>go("assets"),
       note:"24 小时新增 API　"+format(brief?.newApis)},
-    {icon:ShieldAlert,label:"待处置风险",value:brief?.risks==null?"—":compact(brief.risks),color:"var(--bad)",action:()=>go("facts"),
-      note:"严重及高危 "+format(brief?.urgent)+(brief?.pendingExternal?" · 待核对 "+format(brief.pendingExternal)+" 组":"")},
+    {icon:ShieldAlert,label:brief?.categories?"待研判漏洞":"待处置风险",
+      value:brief?.categories ? compact(brief.categories.vulnerabilities) : brief?.risks==null?"—":compact(brief.risks),
+      color:"var(--bad)",action:()=>go("facts"),
+      note:brief?.categories ? "已确认 "+format(brief.categories.confirmed)+" · 疑似 "+format(brief.categories.potential)
+        : "严重及高危 "+format(brief?.urgent)+(brief?.pendingExternal?" · 待核对 "+format(brief.pendingExternal)+" 组":"")},
     {icon:Siren,label:"未结事件",value:format(brief?.total),color:"var(--warn)",action:()=>go("incidents"),
       note:"未关联告警　"+format(brief?.unlinked)},
   ];

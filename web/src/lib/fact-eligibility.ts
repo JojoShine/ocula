@@ -63,7 +63,9 @@ export function buildFactListWhere(
   if (params.kind==="data") conditions.push({status:{not:"confirmed"},rule:{code:{in:DATA_RULES}}});
   const attempts = {OR:[{rule:{code:{in:ATTACK_RULES}}},{status:"observing",rule:{code:WEAK_RULE}}]};
   if (params.kind==="attack") conditions.push({status:{not:"confirmed"},...attempts});
-  if (params.kind==="potential") conditions.push({status:{not:"confirmed"},NOT:attempts,rule:{code:{notIn:[...PRACTICE_RULES,...DATA_RULES]}}});
+  const potential = {status:{not:"confirmed"},NOT:attempts,rule:{code:{notIn:[...PRACTICE_RULES,...DATA_RULES]}}};
+  if (params.kind==="potential") conditions.push(potential);
+  if (params.kind==="vulnerabilities") conditions.push({OR:[{status:"confirmed"},potential]});
 
   const status = params.status?.trim();
   const severity = params.severity?.trim();
@@ -74,7 +76,8 @@ export function buildFactListWhere(
   const source = params.source?.trim();
   const search = params.search?.trim();
 
-  if (status==="active") conditions.push(ACTION_QUEUE_FILTER);
+  if (status==="active" && params.kind==="attack") conditions.push({status:{in:PACKET_FACT_STATUSES}});
+  else if (status==="active") conditions.push(ACTION_QUEUE_FILTER);
   else if (status) {
     if (status === "fixed" || status === "mitigated") {
       conditions.push({ status: { in: ["fixed", "mitigated"] } });

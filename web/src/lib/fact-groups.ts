@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
-import { QUERY_RULE } from "./risk-review";
+import { QUERY_RULE, factCategory, type CategoryCounts } from "./risk-review";
+import { buildFactListWhere, type FactFilterParams } from "./fact-eligibility";
 
 export interface FactPort {
   id: string;
@@ -55,4 +56,33 @@ export async function factPortGroups(db: PrismaClient,searching=false) {
     groups.set(leader,members);
   }
   return groups;
+}
+
+export function hiddenPortIds(groups:Map<string,FactPort[]>) {
+  return [...groups].flatMap(([leader,members])=>members.filter(m=>m.id!==leader).map(m=>m.id));
+}
+
+// Apply the same port exclusions and filters as the list, before pagination.
+// Attempts on watch are available in the event center without entering the vulnerability queue.
+export async function categoryCounts(db:PrismaClient, filters:Omit<FactFilterParams,"kind">, hidden:string[]) {
+  const base=buildFactListWhere(filters);
+  const rows=await db.riskFact.groupBy({
+    by:["ruleId","status"],
+    where:{
+      ...(hidden.length ? {id:{notIn:hidden}} : {}),
+      ...(filters.status==="active" ? {OR:[base,buildFactListWhere({...filters,kind:"attack",status:"observing"})]} : base),
+    },
+    _count:true,
+  });
+  const rules=rows.length ? await db.riskRule.findMany({
+    where:{id:{in:[...new Set(rows.map(r=>r.ruleId))]}},select:{id:true,code:true},
+  }) : [];
+  const codes=new Map(rules.map(r=>[r.id,r.code]));
+  const counts:CategoryCounts={vulnerabilities:0,confirmed:0,potential:0,data:0,hardening:0,attack:0};
+  for (const row of rows) {
+    const code=codes.get(row.ruleId);
+    if (code) counts[factCategory(row.status,code)]+=row._count;
+  }
+  counts.vulnerabilities=counts.confirmed+counts.potential;
+  return counts;
 }

@@ -1,5 +1,5 @@
 import { evidenceSummaries } from "@/lib/evidence-summary";
-import { factPortGroups } from "@/lib/fact-groups";
+import { categoryCounts, factPortGroups, hiddenPortIds } from "@/lib/fact-groups";
 import { factReview } from "@/lib/risk-review";
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
@@ -26,24 +26,14 @@ export async function GET(req: Request) {
     maxPageSize: 200,
   });
 
-  const where = buildFactListWhere({
-    kind: searchParams.get("kind") ?? undefined,
-    status,
-    severity,
-    source,
-    assetId,
-    endpointId,
-    factId,
-    ruleCode,
-    search,
-  });
+  const filters={status,severity,source,assetId,endpointId,factId,ruleCode,search};
+  const where = buildFactListWhere({...filters,kind:searchParams.get("kind") ?? undefined});
 
   const groupPorts = searchParams.get("groupBy")==="interface" && !factId && !endpointId &&
     (!source || source==="passive_traffic");
   const groups = groupPorts ? await factPortGroups(prisma,!!search) : undefined;
-  if (groups?.size) {
-    where.id = {notIn:[...groups].flatMap(([leader,members])=>members.filter(m=>m.id!==leader).map(m=>m.id))};
-  }
+  const hidden=groups ? hiddenPortIds(groups) : [];
+  if (hidden.length) where.id = {notIn:hidden};
 
   const factInclude = {
     asset: {
@@ -98,7 +88,8 @@ export async function GET(req: Request) {
     },
   } satisfies Prisma.RiskFactInclude;
 
-  const [total, initialFacts] = await Promise.all([
+  const [counts, total, initialFacts] = await Promise.all([
+    searchParams.get("categories")==="1" ? categoryCounts(prisma,filters,hidden) : undefined,
     prisma.riskFact.count({ where }),
     prisma.riskFact.findMany({
       where,
@@ -132,6 +123,7 @@ export async function GET(req: Request) {
 
   return NextResponse.json({
     facts: items,
+    ...(counts && {counts}),
     total,
     page: pagination.page,
     pageSize: pagination.pageSize,

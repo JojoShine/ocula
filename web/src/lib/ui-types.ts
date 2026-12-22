@@ -21,6 +21,7 @@ export type NavTabId =
   | "monitors"
   | "devices"
   | "network"
+  | "attack-attempts"
   | "attack-events"
   | "scans"
   | "agents"

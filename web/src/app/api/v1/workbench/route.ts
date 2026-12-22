@@ -4,6 +4,7 @@ import { requireAdminSession } from "@/lib/api-auth";
 import { unlinkedAlerts } from "@/lib/alert-scope";
 import { ACTIONABLE_FACT_WHERE } from "@/lib/fact-eligibility";
 import prisma from "@/lib/prisma";
+import {categoryCounts, factPortGroups, hiddenPortIds} from "@/lib/fact-groups";
 
 type Task = {
   id:string; businessName:string; importance:string; stage:string; assignee:string|null;
@@ -24,7 +25,7 @@ export async function GET(req:Request) {
   const now=new Date();
   const range={gte:new Date(+now-86400000),lte:now};
   // Rank across all open cases before limiting. Ended signals cannot outrank live ones.
-  const [tasks,unlinked,newApis,hours,facts,external]=await Promise.all([
+  const [tasks,unlinked,newApis,hours,facts,external,categories]=await Promise.all([
     prisma.$queryRaw<Task[]>`
       SELECT i.id, i."businessName", i.importance, i.stage, i.assignee, i."openedAt", i."endedAt",
              s.title, s.severity, s.uncertain, count(*) OVER ()::int AS total
@@ -56,6 +57,7 @@ export async function GET(req:Request) {
       GROUP BY 1`,
     prisma.riskFact.groupBy({by:["status","severity"],where:ACTIONABLE_FACT_WHERE,_count:true}),
     pendingGroups(prisma),
+    factPortGroups(prisma).then(groups=>categoryCounts(prisma,{status:"active"},hiddenPortIds(groups))),
   ]);
   const attackHours=Array.from({length:24},(_,slot)=>({at:+range.gte+slot*3600000,attempts:0,blocked:0,impacts:0}));
   for(const {slot,...counts} of hours) Object.assign(attackHours[slot],counts);
@@ -64,7 +66,7 @@ export async function GET(req:Request) {
   const confirmed=facts.reduce((n,f)=>f.status==="confirmed"?n+f._count:n,0);
   const risks=external.length+facts.reduce((n,f)=>n+f._count,0);
   const urgent=external.filter(g=>g.rank>=2).length+facts.reduce((n,f)=>["critical","high"].includes(f.severity)?n+f._count:n,0);
-  return Response.json({confirmed,risks,urgent,pendingExternal:external.length,tasks,total:tasks[0]?.total??0,unlinked,newApis,
+  return Response.json({categories,confirmed,risks,urgent,pendingExternal:external.length,tasks,total:tasks[0]?.total??0,unlinked,newApis,
     attacks:hours.reduce((n,h)=>n+h.attempts,blocked+impacts),attackHours,blocked,impacts,
   },{headers:{"Cache-Control":"no-store"}});
 }

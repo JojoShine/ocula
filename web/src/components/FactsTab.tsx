@@ -26,7 +26,7 @@ import type { KnowledgeBinding } from "@/lib/knowledge";
 import { FactVerification } from "./FactVerification";
 import type { Verification, VerificationInput } from "@/lib/fact-verification";
 import type { FactPort } from "@/lib/fact-groups";
-import { DATA_RULES, WEAK_RULE, ATTACK_RULES, PRACTICE_RULES, KEY_LABEL, HEADER_RULE, QUERY_RULE, AUTH_REVIEW, AUTH_GUIDANCE, evidenceAuthHint, historicalNumberLabel, CONFIDENCE, evidenceReview, type RiskReview } from "@/lib/risk-review";
+import { categoryLabels, factCategory, type FactCategory, type CategoryCounts, WEAK_RULE, KEY_LABEL, HEADER_RULE, QUERY_RULE, AUTH_REVIEW, AUTH_GUIDANCE, evidenceAuthHint, historicalNumberLabel, CONFIDENCE, evidenceReview, type RiskReview } from "@/lib/risk-review";
 import { BulkEvidence } from "./BulkEvidence";
 import { BehaviorDetail } from "@/components/BehaviorTab";
 import { EvidenceDetailDrawer } from "@/components/EvidenceDetailDrawer";
@@ -51,6 +51,7 @@ import {
 export interface FactsTabProps {
   onNavigateTab?: OverviewTabProps["onNavigateTab"];
   initialConfirmed?: boolean;
+  attemptsOnly?: boolean;
   initialFactId?: string;
   initialRuleCode?: string;
   focusFromGraph?: boolean;
@@ -100,16 +101,9 @@ const RESPONSE_LABELS: Record<string,string> = {
   EXCESSIVE_PII_EXPOSURE:"多类个人信息",
 };
 
-const kinds = [
-  {value:"",label:"全部分类"},{value:"potential",label:"疑似漏洞"},{value:"data",label:"数据合规风险"},{value:"hardening",label:"安全加固项"},
-  {value:"confirmed",label:"已确认漏洞"},{value:"attack",label:"攻击尝试"},
-];
+const kinds:FactCategory[]=["vulnerabilities","confirmed","potential","data","hardening","attack"];
 function kindLabel(fact:FactItem) {
-  if (fact.status==="confirmed") return "已确认漏洞";
-  if (PRACTICE_RULES.includes(fact.rule.code)) return "安全加固项";
-  if (DATA_RULES.includes(fact.rule.code)) return "数据合规风险";
-  if (ATTACK_RULES.includes(fact.rule.code) || (fact.rule.code===WEAK_RULE && fact.status==="observing")) return "攻击尝试";
-  return "疑似漏洞";
+  return categoryLabels[factCategory(fact.status,fact.rule.code)];
 }
 
 const STATUS_OPTIONS: SelectOption<string>[] = [
@@ -187,11 +181,12 @@ export function FactsTab({
   onNavigateTab,
   initialFactId,
   initialConfirmed,
+  attemptsOnly=false,
   initialRuleCode,
-  focusFromGraph = false,
+
   onInspectInGraph,
 }: FactsTabProps) {
-  const initialFocusFactId = focusFromGraph && initialFactId ? initialFactId : null;
+  const initialFocusFactId = initialFactId ?? null;
   const [facts, setFacts] = useState<FactItem[]>([]);
   const [focusFactId, setFocusFactId] = useState<string | null>(initialFocusFactId);
   const [selectedId, setSelectedId] = useState<string | null>(
@@ -201,7 +196,9 @@ export function FactsTab({
   const detail = loadedDetail?.id === selectedId ? loadedDetail : null;
   const guide=detail?.source==="external"&&externalName(detail.rule.name);
   const [detailError, setDetailError] = useState<string | null>(null);
-  const [kind,setKind]=useState(initialConfirmed?"confirmed":"");
+  const [kind,setKind]=useState<FactCategory|"">(attemptsOnly?"attack":initialConfirmed?"confirmed":initialRuleCode?"":"vulnerabilities");
+  const [counts,setCounts]=useState<CategoryCounts>();
+  const listRequest=useRef(0);
   const [statusFilter, setStatusFilter] = useState(initialRuleCode || initialConfirmed ? "" : "active");
   const [ruleCode, setRuleCode] = useState(initialRuleCode);
   const [severityFilter, setSeverityFilter] = useState("");
@@ -232,6 +229,7 @@ export function FactsTab({
       statusFilter?: string;
       page?: number;
     }) => {
+      const request=++listRequest.current;
       const effectiveFocusFactId =
         overrides && "focusFactId" in overrides ? (overrides.focusFactId ?? null) : focusFactId;
       const effectiveStatus =
@@ -250,6 +248,7 @@ export function FactsTab({
           qs.set("factId", effectiveFocusFactId);
         } else {
           qs.set("groupBy","interface");
+          if (!attemptsOnly) qs.set("categories","1");
           if (kind) qs.set("kind",kind);
           if (effectiveStatus) qs.set("status", effectiveStatus);
           if (ruleCode) qs.set("ruleCode", ruleCode);
@@ -259,12 +258,15 @@ export function FactsTab({
         }
         const res = await apiFetch<{
           facts: FactItem[];
+          counts?: CategoryCounts;
           total: number;
           page?: number;
           pageSize?: number;
           totalPages?: number;
           pagination?: PaginationMeta;
         }>(`/api/v1/facts?${qs.toString()}`);
+        if (request!==listRequest.current) return;
+        setCounts(res.counts);
         setFacts(res.facts);
         const nextTotal = res.pagination?.total ?? res.total ?? res.facts.length;
         const nextTotalPages =
@@ -294,13 +296,14 @@ export function FactsTab({
           return null;
         });
       } catch (err) {
-        setError(err instanceof Error ? err.message : "加载风险事实失败");
+        if (request===listRequest.current) setError(err instanceof Error ? err.message : "加载风险事实失败");
       } finally {
-        setLoadingList(false);
+        if (request===listRequest.current) setLoadingList(false);
       }
     },
     [
       focusFactId,
+      attemptsOnly,
       kind,
       statusFilter,
       ruleCode,
@@ -316,6 +319,8 @@ export function FactsTab({
   const clearGraphFocus = useCallback(() => {
     clearedFocusRef.current = true;
     setFocusFactId(null);
+    setKind(attemptsOnly?"attack":"vulnerabilities");
+    setSelectedId(null);
     setStatusFilter("active");
     setSeverityFilter("");
     setSourceFilter("");
@@ -323,7 +328,7 @@ export function FactsTab({
     setRuleCode(undefined);
     setPage(1);
     setFeedback(null);
-  }, []);
+  }, [attemptsOnly]);
 
   const loadDetail = useCallback(async (id: string, signal?: AbortSignal) => {
     setLoadingDetail(true);
@@ -491,6 +496,31 @@ export function FactsTab({
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col gap-3.5">
+      {!focusFactId && !attemptsOnly && (
+        <div role="group" aria-label="按风险分类筛选" className="flex shrink-0 gap-1 overflow-x-auto rounded-xl border border-slate-200 bg-white p-1.5 dark:border-slate-800 dark:bg-slate-900">
+          {kinds.map(value=><button type="button" key={value} aria-pressed={kind===value}
+            onClick={()=>{
+              if (kind===value) return;
+              clearedFocusRef.current=true;
+              listRequest.current++;
+              setSelectedId(null);
+              setFacts([]);
+              setPage(1);
+              setKind(value);
+              if (statusFilter==="confirmed" || value==="confirmed") setStatusFilter("active");
+            }}
+            className="inline-flex min-h-10 shrink-0 grow items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 text-sm font-medium text-slate-600 hover:bg-slate-100 aria-pressed:bg-cyan-700 aria-pressed:text-white dark:text-slate-300 dark:hover:bg-slate-800 dark:aria-pressed:bg-cyan-400 dark:aria-pressed:text-slate-950">
+            {categoryLabels[value]}<span className="rounded-md bg-current/10 px-1.5 text-xs font-semibold tabular-nums">{counts?.[value]??"—"}</span>
+          </button>)}
+        </div>
+      )}
+      {kind==="attack" && !focusFactId && <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
+        <span>按接口和规则汇总，包含观察中的尝试。命中请求特征不能证明攻击成功。</span>
+        {onNavigateTab && <button className="font-medium text-cyan-700 hover:underline dark:text-cyan-300"
+          onClick={()=>onNavigateTab(attemptsOnly?"attack-events":"attack-attempts")}>
+          {attemptsOnly?"查看攻击来源与时间分布":"前往事件中心查看全部尝试"} ↗
+        </button>}
+      </div>}
       <div className="relative z-10 flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <Input
           size="md"
@@ -508,14 +538,6 @@ export function FactsTab({
           leftIcon={<Search className="h-4 w-4" />}
           containerClassName="min-w-[220px] flex-1"
         />
-        <Select size="md" ariaLabel="按风险分类筛选" value={kind} options={kinds} className="w-36"
-          onChange={value=>{
-            clearedFocusRef.current=true;
-            setFocusFactId(null);
-            setKind(value);
-            setStatusFilter(value ? "" : "active");
-            setPage(1);
-          }}/>
         <Select
           size="md"
           ariaLabel="按状态筛选"
@@ -525,11 +547,15 @@ export function FactsTab({
               clearedFocusRef.current = true;
               setFocusFactId(null);
             }
-            if (kind==="confirmed" || v==="confirmed") setKind("");
+            setSelectedId(null);
+            if (!attemptsOnly && v==="confirmed") setKind("confirmed");
+            else if (kind==="confirmed" && v && v!=="active") setKind("vulnerabilities");
             setStatusFilter(v);
             setPage(1);
           }}
-          options={STATUS_OPTIONS}
+          options={attemptsOnly || kind==="attack"
+            ? STATUS_OPTIONS.filter(o=>o.value!=="confirmed").map(o=>o.value==="active"?{...o,label:"当前尝试（含观察）"}:o)
+            : STATUS_OPTIONS}
           className="w-[180px]"
         />
         <Select
@@ -648,9 +674,8 @@ export function FactsTab({
             <span className="inline-flex items-center">
               {focusFactId
                 ? "关联风险事实"
-                : statusFilter === "active"
-                  ? "待处置风险事实"
-                  : "有效风险事实"}
+                : kind==="attack" ? "攻击尝试" : kind==="vulnerabilities" && statusFilter==="active"
+                  ? "待研判漏洞" : kind ? categoryLabels[kind] : "规则命中记录"}
               <TermTooltip termKey="risk_fact" />
               <span className="ml-1">（按优先级</span>
               <TermTooltip termKey="priority_score" />

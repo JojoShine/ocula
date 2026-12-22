@@ -65,6 +65,10 @@ const NAV_ITEMS: NavItemConfig[] = [
     icon: ListTree,
   },
   {
+    id:"attack-attempts", group:"事件中心", label:"攻击尝试",
+    subtitle:"按规则和接口汇总可疑请求，查看业务结果和证据", icon:ShieldAlert,
+  },
+  {
     id: "alerts",
     group: "事件中心",
     label: "告警明细",
@@ -303,7 +307,7 @@ export function AppShell({
   },[activeTab,backHome!==undefined]);
 
   const isWorkbenchTab =
-    activeTab === "graph" || activeTab === "assets" || activeTab === "field-review" || activeTab === "facts" || activeTab === "behavior";
+    activeTab === "graph" || activeTab === "assets" || activeTab === "field-review" || activeTab === "facts" || activeTab === "attack-attempts" || activeTab === "behavior";
 
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-slate-50 text-slate-900 transition-colors duration-150 dark:bg-slate-950 dark:text-slate-100">
