@@ -60,13 +60,13 @@ export function WorkbenchTasks({data,open,go}:{data:Brief;open:(id:string)=>void
   </section>;
 }
 
-export function RecentChanges({data,go,demo}:{demo?:boolean;data:Brief;go:(tab:NavTabId)=>void}) {
+export function RecentChanges({data,go}:{data:Brief;go:(tab:NavTabId)=>void}) {
   return <div className={"flex flex-wrap items-center gap-x-5 gap-y-2 px-1 "+muted}>
     <h2 className="font-medium">近 24 小时</h2>
     <button className={link} onClick={()=>go("assets")}>新增 {data.newApis} 个 API<ChevronRight size={13}/></button>
-    {!demo && <button className={link+" flex-wrap text-left"} onClick={()=>go("attack-events")}>
+    <button className={link+" flex-wrap text-left"} onClick={()=>go("attack-events")}>
       攻击记录 {data.attacks} 条 · 已拦截 {data.blocked} 条 · 已证实影响 {data.impacts} 条<ChevronRight size={13}/>
-    </button>}
+    </button>
     <button className={link+" sm:ml-auto"} onClick={()=>go("facts")}>进入风险研判<ArrowRight size={14}/></button>
   </div>;
 }

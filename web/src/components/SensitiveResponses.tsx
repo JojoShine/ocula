@@ -20,11 +20,11 @@ function example(at:number,n:number,page:number,filter:Filter):SensitivePage{
   const indices=Array.from({length:n},(_,i)=>i).filter(i=>filter==="all"||(i%5===0)===(filter==="missing"));
   const rows=indices.slice((page-1)*10,page*10).map(i=>{
     const member=i%2===0;
-    const endpoint={id:"example",host:"demo.example",observedPort:443,business:member?"会员中心":"订单中心",
-      method:"GET",normalizedPath:member?"/v1/members/export":"/v2/orders/{id}"};
+    const endpoint={id:member?"members":"orders",host:member?"members.example.com":"orders.example.com",observedPort:443,business:member?"会员中心":"订单中心",
+      method:member?"POST":"GET",normalizedPath:member?"/v1/members/export":"/v2/orders/{id}"};
     return {endpoint,endpointId:endpoint.id,id:String(i),anonymous:i%5===0,httpStatus:200,
-      occurredAt:new Date(at-Math.floor(i*windowMs/n)).toISOString(),sensitiveTypes:member?["cn_phone","china_id_card"]:["cn_phone"],
-      risks:[],packet:null};
+      occurredAt:new Date(at-Math.floor(i*windowMs/n)).toISOString(),sensitiveTypes:member?["cn_phone"]:["email"],
+      risks:[{id:endpoint.id,name:member?"集中读取高敏数据":"访问量异常激增",status:"open"}],packet:null};
   });
   return {seen,missing,total:indices.length,page,pageSize:10,rows};
 }
@@ -86,9 +86,9 @@ export default function SensitiveResponses({at,expected,demo,close,onFact}:Props
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 {v.sensitiveTypes.length?v.sensitiveTypes.map(t=><span key={t} className="rounded bg-violet-500/10 px-2 py-1 text-violet-700 dark:text-violet-300">{getDataTypeLabel(t)}</span>):<span className={muted}>本次未记录具体类型</span>}
                 {!v.risks.length&&<span className={muted}>无关联风险</span>}
-                {v.risks.map(r=><button key={r.id} className={action} onClick={()=>{close();onFact?.(r.id);}}>{r.name} · {FACT_STATUS_LABEL[r.status]??r.status}</button>)}
+                {v.risks.map(r=><button key={r.id} className={action} onClick={()=>{close();onFact?.(r.id);}}>{r.name}{!demo && " · "+(FACT_STATUS_LABEL[r.status]??r.status)}</button>)}
                 {v.packet?<button className={"ml-auto "+action} aria-expanded={expanded===v.id}
-                  onClick={()=>expand(expanded===v.id?"":v.id)}>{expanded===v.id?"收起报文":"查看报文"}</button>:<span className={"ml-auto "+muted}>无可用报文</span>}
+                  onClick={()=>expand(expanded===v.id?"":v.id)}>{expanded===v.id?"收起报文":"查看报文"}</button>:demo?<button className={"ml-auto "+action} onClick={()=>{close();onFact?.(ep.id);}}>查看模拟报文</button>:<span className={"ml-auto "+muted}>无可用报文</span>}
               </div>
               {expanded===v.id&&v.packet&&<div className="rounded-lg border border-slate-200 p-3 text-xs dark:border-slate-800">
                 <EndpointSnapshot endpoint={ep} url={"/api/v1/endpoints/"+encodeURIComponent(ep.id)+"/packets"}

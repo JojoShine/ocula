@@ -1,3 +1,4 @@
+import type { Risk } from "./experience";
 import type { BehaviorSample } from "@/components/BehaviorTab";
 import type { Report } from "@/components/NetworkTab";
 import { BEHAVIOR_RULES, DAY } from "@/lib/behavior-rules";
@@ -10,10 +11,10 @@ export const services = [
   {id:"orders", name:"订单中心", owner:"交易组", path:"/v2/orders/{id}", requests:2840, failures:213, ms:652},
   {id:"members", name:"会员中心", owner:"用户组", path:"/v1/members/export", requests:968, failures:0, ms:128},
   {id:"catalog", name:"商品目录", owner:"商品组", path:"/v2/items", requests:5382, failures:0, ms:42},
-  {id:"payments", name:"支付网关", owner:"交易组", path:"/v1/payments/status", requests:1740, failures:0, ms:96},
+  {id:"payments", name:"支付网关", owner:"交易组", path:"/v1/auth/login", requests:1740, failures:0, ms:96},
   {id:"delivery", name:"物流跟踪", owner:"履约组", path:"/v1/shipments/{id}", requests:735, failures:0, ms:73},
   {id:"support", name:"客服工单", owner:"服务组", path:"/v1/tickets", requests:35, failures:0, ms:188},
-].map((s,i)=>({...s, host:s.id+".example.com", method:i===1?"POST":"GET",
+].map((s,i)=>({...s, host:s.id+".example.com", method:i===1||i===3?"POST":"GET",
   risks:i<2?1:0, shadow:i===1, importance:i===0||i===3?"核心":i<5?"重要":"一般"}));
 
 export const agents = [
@@ -22,8 +23,12 @@ export const agents = [
   {name:"gateway-logs", mode:"logs", source:"Nginx 访问日志", scope:"物流跟踪、客服工单", rate:"154 请求 / 分钟"},
 ];
 
+export function agentFor(name:string) {
+  return agents.findIndex(agent=>agent.scope.includes(name));
+}
+
 export const inventory: Inventory = {
-  systems:services.map((s,i)=>({...s, collectors:[{key:"agent:"+i%3,name:agents[i%3].name,source:agents[i%3].source,state:"正常",reason:"采集中"}], unit:s.owner, environment:"生产", apis:1, alerts:0, accessUrl:null,
+  systems:services.map(s=>({...s, collectors:[{key:"agent:"+agentFor(s.name),name:agents[agentFor(s.name)].name,source:agents[agentFor(s.name)].source,state:"正常",reason:"采集中"}], unit:s.owner, environment:"生产", apis:1, alerts:0, accessUrl:null,
     resources:[s.id], rules:[{host:s.host}], state:"正常", success:100, total:100})),
   resources:services.map(s=>({key:s.id,name:s.name+" · HTTPS",type:"HTTPS",host:s.host,
     state:"正常",alerts:0,total:100,success:100,successMs:s.ms*100})),
@@ -78,28 +83,31 @@ export function demoSecurity() {
     blocked:attackHours.reduce((sum,h)=>sum+h.blocked,0),impacts:0,risks:findings.length,urgent:1};
 }
 
-export function overview(): OverviewResponse {
+export function overview(rows:Risk[]): OverviewResponse {
+  const active=rows.filter(r=>!r.done && r.category!=="attack");
+  const high=active.filter(r=>r.severity==="high").length;
+  const confirmed=active.filter(r=>r.status==="confirmed").length;
   const now = Date.now();
   const kpi = {assetsTotal:services.length,shadowAssets:1,endpointsTotal:services.length,shadowEndpoints:1,
-    openFactsTotal:findings.length,criticalHighFacts:1,reopenedFacts:0,sensitiveFieldsTotal:2,onlineAgents:agents.length};
-  const priorityFacts: PriorityFactItem[] = findings.map(({service:s,rule,score,count})=>({
-    id:s.id, assetId:s.id,endpointId:s.id,ruleId:rule.code,title:s.name+" · "+rule.name,
-    severity:rule.severity,priorityScore:score,status:"open",occurrenceCount:1,maxAffectedRecords:count,
+    openFactsTotal:active.length,criticalHighFacts:high,reopenedFacts:0,sensitiveFieldsTotal:2,onlineAgents:agents.length};
+  const priorityFacts: PriorityFactItem[] = active.map(({service:s,name,code,severity,score,status})=>({
+    id:s.id, assetId:s.id,endpointId:s.id,ruleId:code,title:s.name+" · "+name,
+    severity,priorityScore:score,status,occurrenceCount:1,maxAffectedRecords:s.shadow?168:1,
     firstSeenAt:new Date(now-240000).toISOString(),lastSeenAt:new Date(now-60000).toISOString(),
     asset:{id:s.id,host:s.host,serviceName:s.name,environment:"production",exposure:"public",status:s.shadow?"shadow":"confirmed"},
     endpoint:{id:s.id,method:s.method,normalizedPath:s.path,observedPort:443,authType:"bearer",isShadow:s.shadow},
-    rule:{...rule,id:rule.code},
+    rule:{id:code,name,code,severity,owaspApiTag:null,inTheWild:false},
   }));
   return {
     ...kpi,kpi,priorityFacts,
     sensitiveDistribution:findings.map(f=>({dataType:f.dataType,level:f.score>90?"L3":"L2",endpointCount:1,fieldCount:1,totalHits:f.count})),
     recentTrend:[2,1,4,3,1,2,2].map((newFacts,i)=>({date:new Date(now-(6-i)*DAY).toISOString().slice(0,10),newFacts,evidences:newFacts*4+i})),
-    severityBreakdown:{critical:0,high:1,medium:1,low:0},
-    statusBreakdown:{open:2,reopened:0,confirmed:0,fixed:11,false_positive:1,accepted:1,observing:0},
+    severityBreakdown:{critical:0,high,medium:active.filter(r=>r.severity==="medium").length,low:active.filter(r=>r.severity==="low").length},
+    statusBreakdown:{open:active.length-confirmed,reopened:0,confirmed,fixed:rows.filter(r=>r.status==="fixed").length,false_positive:rows.filter(r=>r.status==="false_positive").length,accepted:0,observing:rows.filter(r=>r.status==="observing").length},
     authBreakdown:[{authType:"bearer",count:4},{authType:"apikey",count:2}],
     topRiskyAssets:priorityFacts.map(f=>({...f.asset,endpointCount:1,shadowEndpointCount:Number(f.endpoint.isShadow),
       openFactsCount:1,sensitiveFieldCount:1,maxPriority:f.priorityScore})),
-    ruleHitBreakdown:findings.map(f=>({...f.rule,factCount:1,totalOccurrences:1})),
+    ruleHitBreakdown:priorityFacts.map(f=>({...f.rule,factCount:1,totalOccurrences:1})),
     governanceSummary:{expiringWhitelists:0,expiredWhitelists:0,driftedWhitelists:0,zombieWhitelists:0,
       observeRulesCount:0,observingFactsCount:0,overriddenRulesCount:0},
   };
@@ -107,11 +115,14 @@ export function overview(): OverviewResponse {
 
 export const graphSample = {
   assets:services.map(s=>({id:s.id,host:s.host,serviceName:s.name})),
-  graph(q:URLSearchParams):GraphResponse {
+  graph(q:URLSearchParams,rows?:Risk[]):GraphResponse {
     const graph:GraphResponse={nodes:[],edges:[]};
     for(const s of services){
       const f=findings.find(item=>item.service.id===s.id);
-      if((q.has("assetId")&&q.get("assetId")!==s.id)||(q.has("severity")&&q.get("severity")!==f?.rule.severity)
+      const row=rows?.find(r=>r.id===s.id);
+      const rule=row??f?.rule;
+      const hidden=row?.done && q.get("status")==="active";
+      if((q.has("assetId")&&q.get("assetId")!==s.id)||(q.has("severity")&&(hidden||q.get("severity")!==rule?.severity))
         ||(q.has("dataType")&&q.get("dataType")!==f?.dataType)||(q.has("shadowOnly")&&!s.shadow)) continue;
       const meta={rawId:s.id};
       const chain:GraphResponse["nodes"]=[
@@ -120,12 +131,14 @@ export const graphSample = {
       ];
       if(f) chain.push(
         {id:"field:"+s.id,nodeType:"sensitive_field",label:f.label,subtitle:f.field,level:s.shadow?"L3":"L2",meta:{dataType:f.dataType}},
-        {id:"fact:"+s.id,nodeType:"fact",label:f.rule.name,subtitle:"待处置",severity:f.rule.severity,meta},
-        {id:"rule:"+s.id,nodeType:"rule",label:f.rule.code,subtitle:f.rule.name,meta:{code:f.rule.code}},
+      );
+      if(rule && !hidden) chain.push(
+        {id:"fact:"+s.id,nodeType:"fact",label:rule.name,subtitle:row?.done?"已处置":row?.category==="attack"?"观察中":row?.status==="confirmed"?"已确认":"待处置",severity:rule.severity,meta},
+        {id:"rule:"+s.id,nodeType:"rule",label:rule.code,subtitle:rule.name,meta:{code:rule.code}},
       );
       graph.nodes.push(...chain);
       chain.slice(1).forEach((node,i)=>graph.edges.push({id:node.id,source:chain[i].id,target:node.id,
-        relation:["提供接口","返回字段","关联风险","命中规则"][i],weight:1}));
+        relation:node.nodeType==="endpoint"?"提供接口":node.nodeType==="sensitive_field"?"返回字段":node.nodeType==="fact"?"关联风险":"命中规则",weight:1}));
     }
     return graph;
   },

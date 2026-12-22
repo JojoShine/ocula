@@ -2,7 +2,7 @@
 
 [首次使用与安装](docs/Getting-Started.md) · [日常操作](docs/Quick-Start.md) · [在线演示](https://tbtparent.me/ocula/demo) · [用户操作指南](docs/User-Guide.md) · [业务系统配置示例](docs/Business-Setup.md) · [部署、迁移与回滚](docs/Migration-Deployment.md)
 
-演示版免登录，使用模拟数据。可从「工作台 → 运行明细」查看业务，也可直接体验[知识图谱](https://tbtparent.me/ocula/demo#graph)和[行为分析](https://tbtparent.me/ocula/demo#behavior)。自托管时在登录页选择「在线演示」，或在控制台地址后加 `/demo`。
+演示版免登录，使用虚构数据。点击顶部「体验场景」，可以排查订单 5xx、[核实弱口令尝试](https://tbtparent.me/ocula/demo#attack-attempts/payments)、[查看模拟报文](https://tbtparent.me/ocula/demo#facts/members)、关联第三方告警和处理事件。也可直接体验[知识图谱](https://tbtparent.me/ocula/demo#graph)和[行为分析](https://tbtparent.me/ocula/demo#behavior)。操作只影响当前页面，切换菜单会保留进度，刷新或选择「重置演示」即可还原。自托管时在登录页选择「在线演示」，或在控制台地址后加 `/demo`。
 
 Ocula 从访问日志和旁路流量发现 API，按业务归集接口、监控运行状态、核查风险证据并跟进整改。首次部署先接通一台网关，用一次正常查询验证数据，再按需开启会话、报文采样和第三方检测。
 

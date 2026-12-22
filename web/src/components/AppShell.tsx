@@ -153,6 +153,7 @@ export interface AppShellProps {
   username: string;
   role?:string;
   demoTabs?: readonly NavTabId[];
+  demoControls?: React.ReactNode;
   backHome?: () => void;
   onLogout: () => void | Promise<void>;
   badges?: Partial<Record<NavTabId, number>>;
@@ -241,7 +242,7 @@ function TopNav(props:NavigationProps) {
           {label}{multiple && <ChevronDown size={13} className={expanded?"rotate-180":"opacity-70"}/>}
           {selected && <span className="absolute inset-x-2 bottom-0 h-0.5 bg-cyan-500"/>}
         </button>
-        {expanded && <div aria-label={label+"页面"} role="group" className={popup+(label==="系统设置"?" right-0 grid w-48":" left-0 grid w-48")}>
+        {expanded && <div aria-label={label+"页面"} role="group" className={popup+(props.demoTabs?" max-h-[75dvh] overflow-y-auto":"")+(label==="系统设置"?" right-0 grid w-48":" left-0 grid w-48")}>
           {pages.map(item=><PageLink key={item.id} {...props} item={item} onTabChange={id=>{setOpen("");props.onTabChange(id);}}/>)}
         </div>}
       </div>;
@@ -252,7 +253,7 @@ function TopNav(props:NavigationProps) {
 export function AppShell({
   activeTab,
   onTabChange,
-  username, role, demoTabs, backHome,
+  username, role, demoTabs, demoControls, backHome,
   onLogout,
   badges,
   children,
@@ -355,11 +356,11 @@ export function AppShell({
             onClick={openMenu} className={utility+" -ml-2 lg:hidden"}><Menu size={20}/></button>
           <div className="hidden sm:block"><OculaLogo size={33} showWordmark/></div>
           <TopNav demoTabs={demoTabs} current={selectedNav} role={role} badges={badges} onTabChange={selectTab}/>
-          {demoTabs && <span className="whitespace-nowrap rounded-md bg-cyan-500/10 px-2 py-1 text-xs text-cyan-800 dark:text-cyan-300" title="模拟数据 · 只读体验"><span className="hidden xl:inline">模拟数据 · </span>只读访客</span>}
+          {demoControls ?? (demoTabs && <span className="whitespace-nowrap rounded-md bg-cyan-500/10 px-2 py-1 text-xs text-cyan-800 dark:text-cyan-300" title="模拟数据 · 只读体验"><span className="hidden xl:inline">模拟数据 · </span>只读访客</span>)}
           <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1.5">
             {!role && <button type="button" aria-label="搜索菜单" aria-haspopup="dialog" title="搜索菜单 (Ctrl / ⌘ K)"
               className={utility+" hidden lg:inline-flex"} onClick={openMenu}><Search size={17}/></button>}
-            {!role && !demoTabs && <button onClick={()=>selectTab("inbox")} title="我的通知"
+            {!role && (!demoTabs || demoTabs.includes("inbox")) && <button onClick={()=>selectTab("inbox")} title="我的通知"
               aria-label={"我的通知 "+(badges?.inbox??0)} aria-current={activeTab==="inbox"?"page":undefined}
               className={utility+" relative aria-[current=page]:text-cyan-600 dark:aria-[current=page]:text-cyan-300"}>
               <Bell size={17}/>{!!badges?.inbox && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-cyan-700 px-1 text-[10px] leading-4 text-white">{badges.inbox>99?"99+":badges.inbox}</span>}

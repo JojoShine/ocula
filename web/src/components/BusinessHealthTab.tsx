@@ -115,7 +115,7 @@ const shortcuts = [
   {id:"topology", label:"业务拓扑", description:"查看业务与资源的依赖关系", icon:Workflow},
 ] as const;
 
-export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,onFact,sample,sampleBrief,visible=true,scopeControls}:Actions & {scopeControls?:ReactNode; visible?:boolean; onTask:(id:string)=>void; onFact?:(id:string)=>void; sampleBrief?:Brief; sample?: BusinessHealth; onNavigateTab:(tab:NavTabId,priority?:boolean)=>void}) {
+export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,onFact,sample,sampleErrors,sampleBrief,visible=true,scopeControls}:Actions & {scopeControls?:ReactNode; visible?:boolean; onTask:(id:string)=>void; onFact?:(id:string)=>void; sampleErrors?:(scope:ErrorWindow)=>void; sampleBrief?:Brief; sample?: BusinessHealth; onNavigateTab:(tab:NavTabId,priority?:boolean)=>void}) {
   const [data,setData] = useState<HealthPage>();
   const [brief,setBrief] = useState<Brief|undefined>(sampleBrief);
   const [failed,warn] = useState(false);
@@ -173,6 +173,7 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,onFac
   const hasSystems = !!data?.counts["全部业务"];
   const ready = loaded === request;
   const [errors,inspect]=useState<ErrorWindow>();
+  const showErrors=sample?sampleErrors:inspect;
   const [detail,setDetail]=useState(false);
   const root=useRef<HTMLElement>(null);
   const [present,setPresent]=useState(false);
@@ -229,12 +230,12 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,onFac
     {error && <p role="alert" className="text-rose-600 dark:text-rose-300">业务指标读取失败，{data?"当前显示上次结果。":"请刷新重试。"}</p>}
     {!data && !error && <div role="status" className={panel+" flex h-56 items-center justify-center motion-safe:animate-pulse "+muted}>正在读取业务指标…</div>}
     {failed && <p role="alert" className="text-amber-700 dark:text-amber-300">待办和近期变化读取失败，请刷新或前往 <button className={link} onClick={()=>onNavigateTab("incidents")}>事件中心</button> 核查。</p>}
-    {board && data ? <WorkbenchBoard onErrors={sample?undefined:inspect} demo={!!sample} data={data} brief={brief} go={onNavigateTab} open={onOpen} task={onTask} onFact={onFact}
+    {board && data ? <WorkbenchBoard onErrors={showErrors} demo={!!sample} data={data} brief={brief} go={onNavigateTab} open={onOpen} task={onTask} onFact={onFact}
       filter={state=>{setFilter(state);turn(1);search("");expand("");setDetail(true);}}/> : data && <>
     {!brief && !failed && !sample && <p className={muted} role="status">正在读取未结事件…</p>}
-    <div className={panel}><HealthSummary errors={sample?undefined:()=>inspect({at:data.at,minutes,expected:data.traffic.failures,group:"assigned"})} data={data} onOpen={onOpen} brief={brief}/></div>
+    <div className={panel}><HealthSummary errors={showErrors && (()=>showErrors({at:data.at,minutes,expected:data.traffic.failures,group:"assigned"}))} data={data} onOpen={onOpen} brief={brief}/></div>
     {brief && !hasSystems && <WorkbenchTasks data={brief} open={onTask} go={onNavigateTab}/>}
-    {brief && !hasSystems && <RecentChanges demo={!!sample} data={brief} go={onNavigateTab}/>}
+    {brief && !hasSystems && <RecentChanges data={brief} go={onNavigateTab}/>}
     {!hasSystems && <section>
       <h2 className="mb-3 mt-6 font-semibold">常用入口</h2>
       <div className="grid gap-3 md:grid-cols-3">
@@ -294,7 +295,7 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,onFac
                 <ChevronDown size={16} className={open?"rotate-180":""}/>
               </span>
             </button>
-            {open && <Details errors={sample?undefined:()=>inspect({at:data.at,minutes,expected:c.failures,business:id,label:row.name,group:"assigned"})} row={row} onOpen={onOpen} onIncidents={onIncidents}
+            {open && <Details errors={showErrors && (()=>showErrors({at:data.at,minutes,expected:c.failures,business:id,label:row.name,group:"assigned"}))} row={row} onOpen={onOpen} onIncidents={onIncidents}
               onEnabled={sample?undefined:()=>{notify(row.name);snapshot.current=0;refresh(n=>n+1);}}/>}
           </article>;
         })}
@@ -303,7 +304,7 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,onFac
           onPageSizeChange={n=>{resize(n);turn(1);}}/>
       </div>
       {brief && <WorkbenchTasks data={brief} open={onTask} go={onNavigateTab}/>}
-      {brief && <RecentChanges demo={!!sample} data={brief} go={onNavigateTab}/>}
+      {brief && <RecentChanges data={brief} go={onNavigateTab}/>}
       <details className={muted+" leading-6"}>
         <summary className="cursor-pointer">统计口径与异常判定</summary>
         <p>优先展示最多 5 件未结案事件，先看活跃信号，再按信号严重程度、业务重要性、处置期限和最近命中时间排序。每次只展示事件中优先级最高的一条信号。未关联事件的告警单独统计。</p>

@@ -66,7 +66,7 @@ function ResponseCodes({data:{trend,traffic},open}:Pick<Props,"data">&{open?:()=
   </section>;
 }
 
-function AttackChart({brief,go,demo}:Pick<Props,"brief"|"go"|"demo">) {
+function AttackChart({brief,go}:Pick<Props,"brief"|"go">) {
   const hours=brief?.attackHours;
   const peak=Math.max(1,...(hours??[]).map(h=>h.attempts+h.blocked+h.impacts));
   const [index,select]=useState<number>();
@@ -75,7 +75,7 @@ function AttackChart({brief,go,demo}:Pick<Props,"brief"|"go"|"demo">) {
   const selected=index??23;
   return <section>
     <header><h2>攻击记录</h2><small>近 24 小时</small>
-      {!demo && <button onClick={()=>go("attack-events")}>详情<ArrowUpRight/></button>}
+      <button onClick={()=>go("attack-events")}>详情<ArrowUpRight/></button>
     </header>
     {!brief || !hours || !summary ? <div className={styles.empty}>暂无统计数据</div> : <>
       <div className={styles.attackCaption}>
@@ -269,7 +269,7 @@ export function WorkbenchBoard({data,brief,go,filter,open,task,demo,onFact,onErr
         </button>)}
       </div>}
     </section>
-    <AttackChart brief={brief} go={go} demo={demo}/>
+    <AttackChart brief={brief} go={go}/>
     <section className={styles.tasks}>
       <header><h2>优先处理</h2><button onClick={()=>go("incidents")}>全部事件<ArrowUpRight/></button></header>
       {!brief?.tasks.length ? <div className={styles.empty}>{brief?<><CheckCircle2 size={22}/>暂无未结事件</>:"暂无事件数据"}</div> :
