@@ -1,0 +1,12 @@
+[Unit]
+Description=Ocula restricted nftables updates
+
+[Socket]
+ListenStream=/run/ocula-guard-nft.sock
+SocketMode=0600
+SocketUser=root
+Accept=yes
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

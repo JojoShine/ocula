@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"ocula/agent/internal/guard"
 	"ocula/agent/internal/hostmetrics"
 	"ocula/agent/internal/logsource"
 	"ocula/agent/internal/protocol"
@@ -64,6 +65,7 @@ func runLogs(cfg AgentConfig, logger *log.Logger) error {
 		config.HostSample = modules.sample
 		config.Modules = modules.status
 		if !cfg.DryRun {
+			go guard.Start(ctx, cfg.Server, cfg.Token, os.Getenv("OCULA_GUARD_PROFILES"), logger)
 			config.Reporting = &modules.reporting
 			if runtime.GOOS == "linux" && strings.HasPrefix(cfg.Server, "https://") {
 				config.Flows = &modules.flows

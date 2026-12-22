@@ -529,7 +529,9 @@ func startsWithHTTPMethod(b []byte) bool {
 func isOculaInternalPath(rawPath, basePath string) bool {
 	const ingest = "/api/v1/ingest/batch"
 	const heartbeat = "/api/v1/agents/heartbeat"
-	return rawPath == ingest || rawPath == heartbeat ||
+	const guardSync = "/api/v1/ip-guard/sync"
+	return rawPath == guardSync || rawPath == basePath+guardSync ||
+		rawPath == ingest || rawPath == heartbeat ||
 		rawPath == basePath+ingest || rawPath == basePath+heartbeat
 }
 

@@ -91,6 +91,8 @@ func TestHTTPStreamReassemblerSkipsOculaSubpathReports(t *testing.T) {
 		"/api/v1/ingest/batch",
 		"/ocula/api/v1/ingest/batch",
 		"/ocula/api/v1/agents/heartbeat",
+		"/ocula/api/v1/ip-guard/sync",
+		"/api/v1/ip-guard/sync",
 		"/other/api/v1/ingest/batch",
 	}
 	for i, path := range paths {

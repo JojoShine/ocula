@@ -66,7 +66,7 @@ COPY --from=web-builder /app/web/src/lib ./src/lib
 
 COPY deploy/docker-entrypoint.sh /app/docker-entrypoint.sh
 COPY --chmod=u=rwX,go=rX deploy/engines/ /app/deploy/engines/
-COPY deploy/guard/sync.py deploy/guard/*.conf deploy/guard/*.nft deploy/guard/*.service deploy/guard/*.timer deploy/guard/README.md /app/deploy/guard/
+COPY deploy/guard/sync.py deploy/guard/*.conf deploy/guard/*.nft deploy/guard/*.service deploy/guard/*.timer deploy/guard/*.socket deploy/guard/guard.conf.example deploy/guard/README.md /app/deploy/guard/
 RUN chmod +x /app/docker-entrypoint.sh
 RUN node <<'JS'
 const fs = require('node:fs');

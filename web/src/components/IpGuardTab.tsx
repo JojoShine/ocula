@@ -14,13 +14,22 @@ const muted="text-xs leading-5 text-slate-500 dark:text-slate-400";
 const action="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-xs hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800";
 const names={allow:"白名单",nginx:"Nginx",both:"Nginx + 防火墙"};
 type Entry={ip:string;actor:string;mode:keyof typeof names;until:string|null;createdAt:string};
-type Site={host:string;lastSync:string|null;online:boolean;synced:boolean;firewall:boolean;entries:Entry[]};
+const issues={
+  checking:"正在检查 nftables",
+  helper:"防火墙执行组件不可用，请检查本机 socket 和权限",
+  binary:"未找到可信的 nft 程序",
+  check:"防火墙检查未通过，请核对内核、权限、入口链及超时集合",
+  apply:"防火墙写入失败，请检查本机规则及权限",
+};
+type SyncState={firewallIssue?:keyof typeof issues|null;nginxSynced?:boolean;lastSync:string|null;online:boolean;synced:boolean;firewall:boolean};
+type Site=SyncState&{host:string;nodes:(SyncState&{id:string;name:string})[];entries:Entry[]};
 type Source={host:string;ip:string;hits:number;direct:boolean;last:string};
-type Data={sources:Source[];sites:Site[]};
+type Data={sources:Source[];sites:Site[];agents:{id:string;name:string;version:string|null}[]};
 const durations=[{value:"15",label:"15 分钟"},{value:"60",label:"1 小时"},{value:"1440",label:"24 小时"}];
 
 export default function IpGuardTab(){
   const [data,setData]=useState<Data>();
+  const [node,setNode]=useState("");
   const [host,setHost]=useState("");
   const [ip,setIp]=useState("");
   const [minutes,duration]=useState("15");
@@ -31,6 +40,9 @@ export default function IpGuardTab(){
   const refresh=()=>reload(v=>v+1);
   const current=host.trim().toLowerCase();
   const selected=data?.sites.find(s=>s.host===current);
+  const options=(data?.agents??[]).filter(a=>!selected?.nodes.some(n=>n.id===a.id))
+    .map(a=>({value:a.id,label:a.name+" · "+(a.version??"版本未知")}));
+  const chosen=options.find(o=>o.value===node);
   useEffect(()=>{
     const controller=new AbortController();
     apiFetch<Data>(url,{signal:controller.signal,cache:"no-store"})
@@ -49,11 +61,11 @@ export default function IpGuardTab(){
     try{
       const result=await apiFetch<{token?:string}>(url,{method:"POST",body:JSON.stringify(body)});
       if(result.token)show(result.token);
-      setIp("");refresh();
+      setIp("");setNode("");refresh();
     }catch(e){fail(e instanceof Error?e.message:"操作失败");}
     finally{lock(false);}
   }
-  function choose(value:string){setHost(value);setIp("");show("");}
+  function choose(value:string){setHost(value);setNode("");setIp("");show("");}
   return <div className="h-full space-y-4 overflow-y-auto p-4 text-sm text-slate-900 dark:text-slate-100">
     <div className={row}>
       <ShieldCheck className="size-5 text-cyan-600"/>
@@ -72,8 +84,8 @@ export default function IpGuardTab(){
           <div className="min-w-0 flex-1 basis-56 break-all"><strong className="font-mono">{s.ip}</strong> · {s.hits} 次
             <p className={muted}>{s.host} · {s.direct?"直连":"经代理或直连依据不足"} · 最近 {formatDateTime(s.last)}</p>
           </div>
-          <button className={action} disabled={busy} onClick={()=>choose(s.host)}>{!site?"接入下方站点":existing?names[existing.mode]+" · 管理":!site.online?"入口离线":"管理站点"}</button>
-          {!existing&&site?.online&&(["nginx","both"] as const).map(mode=>mode==="both"&&(!s.direct||!site.firewall)?null:
+          <button className={action} disabled={busy} onClick={()=>choose(s.host)}>{!site?"接入下方站点":existing?names[existing.mode]+" · 管理":!site.online?"入口离线":site.nodes.length&&!site.nginxSynced?"等待节点确认":"管理站点"}</button>
+          {!existing&&site?.online&&(!site.nodes.length||site.nginxSynced)&&(["nginx","both"] as const).map(mode=>mode==="both"&&(!s.direct||!site.firewall||(site.nodes.length>0&&!site.synced))?null:
             <ConfirmButton compact key={mode} disabled={busy} title={"限时封禁 · "+names[mode]} target={s.ip+" → "+s.host}
               description={"封禁 "+minutes+" 分钟。共享出口可能影响其他用户。"+(mode==="both"?"防火墙作用于专用目标 IP 和端口，请确认没有共用服务。":"仅在所选站点的 Nginx 入口生效。")}
               confirmLabel="确认封禁" onConfirm={()=>update({host:s.host,ip:s.ip,action:"block",mode,minutes:Number(minutes)})}>
@@ -84,20 +96,34 @@ export default function IpGuardTab(){
     </section>
     <section className={panel}>
       <h3 className="font-semibold">站点接入与白名单</h3>
-      <p className={muted}>默认关闭。按资产域名接入独立执行端。防火墙模式只用于拥有专用目标 IP 的直连站点。接入说明见仓库 deploy/guard/README.md。</p>
+      <p className={muted}>统一 Agent 0.5.12 起自动检查防火墙。先在入口本机启用本站配置，再按域名授权。全部节点在线后才能封禁，双层模式要求每个节点均为专用直连入口且防火墙检查通过。降级期间可继续使用 Nginx。接入说明见 deploy/guard/README.md。</p>
       <div className={row}>
         <Input aria-label="站点域名" placeholder="资产域名，如 example.org" value={host} disabled={busy} onChange={e=>choose(e.target.value)}/>
-        <ConfirmButton compact title={selected?"重新配对入口":"生成入口凭据"} target={current} disabled={!current||busy||!data}
-          description="凭据只展示一次，60 秒后隐藏。重新配对会立即撤销旧凭据，需同步更新执行端。" confirmLabel="生成凭据"
-          onConfirm={()=>update({action:"pair",host:current})}>{selected?"重置凭据":"生成接入凭据"}</ConfirmButton>
-        {selected&&<ConfirmButton compact disabled={busy||!!selected.entries.length} title="撤销入口" target={current} description="撤销该站点的同步权限。请同时停用本地执行端。" confirmLabel="撤销"
-          onConfirm={()=>update({action:"disconnect",host:current})}>撤销入口</ConfirmButton>}
+        <Select ariaLabel="统一 Agent" placeholder={options.length?"选择统一 Agent":"暂无可添加的节点"} value={chosen?.value??""}
+          options={options} disabled={busy||!options.length} onChange={setNode} className="min-w-48"/>
+        <ConfirmButton compact title="授权统一 Agent" target={(chosen?.label??"")+" → "+current} disabled={!current||busy||!chosen}
+          description="授权此节点拉取本站封禁策略。所有已授权节点共用本站策略，原独立入口凭据会失效。"
+          confirmLabel="授权" onConfirm={()=>update({action:"bind",host:current,agentId:node})}>授权节点</ConfirmButton>
+        {selected&&!selected.nodes.length&&<>
+          <ConfirmButton compact title="重置旧版入口凭据" target={current} disabled={busy}
+            description="仅供原独立入口兼容使用。旧凭据立即失效，新凭据只展示一次，60 秒后隐藏。" confirmLabel="重置"
+            onConfirm={()=>update({action:"pair",host:current})}>重置旧版凭据</ConfirmButton>
+          <ConfirmButton compact disabled={busy||!!selected.entries.length} title="撤销入口" target={current} description="撤销该站点的同步权限。" confirmLabel="撤销"
+            onConfirm={()=>update({action:"disconnect",host:current})}>撤销入口</ConfirmButton>
+        </>}
       </div>
       {token&&<p className="break-all rounded-lg bg-amber-500/10 p-3"><code>{token}</code> <button className={action} onClick={()=>show("")}>隐藏</button></p>}
       <div className={row}>{data?.sites.map(s=><button key={s.host} className={action+(selected===s?" border-cyan-500 text-cyan-600":"")} disabled={busy} onClick={()=>choose(s.host)}>
-        {s.host} · {!s.online?"未连接":s.synced?"已同步":"等待入口确认"} · {s.entries.length} 条</button>)}</div>
+        {s.host} · {!s.online?"未连接":s.synced?"已同步":s.nginxSynced?"仅 Nginx 已同步":"等待入口确认"} · {s.entries.length} 条</button>)}</div>
       {selected&&<>
-        <p className={muted}>{selected.firewall?names.both:names.nginx} · 最近连接 {selected.lastSync?formatDateTime(selected.lastSync):"暂无"} · 过期策略自动移除，离线时请核对入口。</p>
+        {selected.nodes.map(n=><div key={n.id} className={row}>
+          <strong>{n.name}</strong><span className={muted}>{!n.online?"未连接":n.synced?"已同步":n.nginxSynced?"仅 Nginx 已同步":"等待确认"} · {n.firewall?names.both:names.nginx} · {n.lastSync?formatDateTime(n.lastSync):"尚未同步"}</span>
+          {n.online&&n.firewallIssue&&<span className="text-xs text-amber-700 dark:text-amber-400">{issues[n.firewallIssue]}</span>}
+          <ConfirmButton compact disabled={busy} title="撤销节点授权" target={n.name+" → "+current}
+            description="仅停止该节点同步本站策略。短期规则将在停止续期后约 30 秒内失效，其他节点继续执行。"
+            confirmLabel="撤销授权" onConfirm={()=>update({action:"unbind",host:current,agentId:n.id})}>撤销授权</ConfirmButton>
+        </div>)}
+        {!selected.nodes.length&&<p className={muted}>{selected.firewall?names.both:names.nginx} · 最近连接 {selected.lastSync?formatDateTime(selected.lastSync):"暂无"} · 过期策略自动移除，离线时请核对入口。</p>}
         <div className={row}>
           <Input aria-label="白名单 IP" placeholder="单个 IPv4 或 IPv6" value={ip} onChange={e=>setIp(e.target.value)}/>
           <ConfirmButton compact disabled={!ip||busy} title="加入站点白名单" target={ip+" → "+current} description="该 IP 已有的封禁会被解除，移出白名单后才能再次封禁。"

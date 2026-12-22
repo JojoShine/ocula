@@ -1,6 +1,6 @@
 import {it,expect} from "vitest";
 import {randomUUID} from "node:crypto";
-import {createSessionToken,getAdminCredentials,SESSION_COOKIE_NAME} from "@/lib/auth";
+import {createSessionToken,generateAgentToken,getAdminCredentials,SESSION_COOKIE_NAME} from "@/lib/auth";
 import {protectedIP,address} from "@/lib/ip-guard";
 import prisma from "@/lib/prisma";
 import {GET,POST} from "./route";
@@ -80,5 +80,85 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("requires pairing, live trusted s
     await prisma.externalAlert.deleteMany({where:{id}});
     await prisma.riskRule.deleteMany({where:{code:id}});
     await prisma.asset.delete({where:{id:asset.id}});
+  }
+},30000);
+
+it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("authorizes each unified node separately and retires the standalone token",async()=>{
+  const db=new URL(process.env.DATABASE_URL!);
+  expect([db.hostname,db.pathname]).toEqual(["127.0.0.1","/unified"]);
+  const host=randomUUID()+".test",url="https://example.test/api/v1/ip-guard";
+  const cookie=SESSION_COOKIE_NAME+"="+createSessionToken(getAdminCredentials().username);
+  const asset=await prisma.asset.create({data:{host,exposure:"public"}});
+  const nodes=["unified","unified","sniff"].map(mode=>({...generateAgentToken(),id:randomUUID(),mode}));
+  const [a,b,c]=nodes;
+  const request=(data:object,headers:Record<string,string>)=>new Request(url,{method:"POST",
+    headers:{"content-type":"application/json",...headers},body:JSON.stringify({host,...data})});
+  const command=(action:string,agentId?:string)=>POST(request({action,agentId},{cookie}));
+  const pull=(token:string,firewall=true,applied:string|null=null)=>sync(request({firewall,applied},{authorization:"Bearer "+token}));
+  const view=async()=> (await (await GET(new Request(url,{headers:{cookie}}))).json()).sites
+    .find((site:{host:string})=>site.host===host);
+  try{
+    await prisma.agentNode.createMany({data:nodes.map(({tokenHash,tokenPrefix,id,mode})=>({tokenHash,tokenPrefix,id,mode,name:id}))});
+    const ip="8.8.4.4";
+    const block=()=>POST(request({action:"block",ip,mode:"both",minutes:15},{cookie}));
+    const seed=(ip:string)=>prisma.attackObservation.createMany({data:Array.from({length:10},()=>({
+      id:randomUUID(),assetId:asset.id,ruleCode:"SQLI_ATTACK_DETECTED",method:"GET",normalizedPath:"/test",
+      observedPort:443,sourceKind:"agent",sourceIp:ip,sourceBasis:"peer",occurredAt:new Date(),httpStatus:400,
+      outcome:"attempt",reason:"test",coverage:"unknown",trace:{peerIp:ip,invalid:false,forwarded:[]},
+    }))});
+    await seed(ip);
+    const legacy=await (await command("pair")).json();
+    expect((await command("bind",c.id)).status).toBe(409);
+    expect((await command("bind",a.id)).status).toBe(200);
+    expect((await pull(legacy.token)).status).toBe(403);
+    expect((await command("pair")).status).toBe(409);
+    expect((await pull(b.token)).status).toBe(403);
+    expect((await command("bind",b.id)).status).toBe(200);
+    const {revision}=await (await pull(a.token)).json();
+    await pull(a.token,true,revision);
+    expect(await view()).toMatchObject({online:false,synced:false,firewall:false});
+    expect((await block()).status).toBe(409);
+    await pull(b.token,true);
+    expect((await block()).status).toBe(409);
+    await pull(b.token,false,revision);
+    expect(await view()).toMatchObject({online:true,synced:true,firewall:false});
+    expect((await block()).status).toBe(409);
+    await pull(b.token,true,revision);
+    expect(await view()).toMatchObject({online:true,synced:true,firewall:true});
+    expect((await block()).status).toBe(200);
+    const policyA=await (await pull(a.token)).json();
+    expect(policyA.blocks).toMatchObject([{ip,mode:"both"}]);
+    expect(await (await pull(b.token)).json()).toEqual(policyA);
+    const degraded=(nginxApplied:string,firewall=false)=>sync(request({firewall,nginxApplied,applied:null,
+      firewallIssue:"binary"},{authorization:"Bearer "+b.token}));
+    await pull(a.token,true,policyA.revision);
+    expect((await degraded(policyA.revision,true)).status).toBe(400);
+    await degraded(revision);
+    expect(await view()).toMatchObject({nginxSynced:false,synced:false,firewall:false});
+    await degraded(policyA.revision);
+    expect(await view()).toMatchObject({nginxSynced:true,synced:false,firewall:false,
+      nodes:expect.arrayContaining([expect.objectContaining({id:b.id,firewallIssue:"binary"})])});
+    expect((await block()).status).toBe(409);
+    const nextIP="8.8.8.8";
+    await seed(nextIP);
+    expect((await POST(request({action:"block",ip:nextIP,mode:"nginx",minutes:15},{cookie}))).status).toBe(200);
+    const updated=await (await pull(a.token)).json();
+    expect(updated.blocks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ip,mode:"both"}),expect.objectContaining({ip:nextIP,mode:"nginx"})]));
+    await pull(a.token,true,updated.revision);
+    await pull(b.token,true,updated.revision);
+    expect(await view()).toMatchObject({firewall:true,synced:true,nginxSynced:true});
+    expect((await command("unbind",b.id)).status).toBe(200);
+    expect((await pull(b.token)).status).toBe(403);
+    expect((await pull(a.token)).status).toBe(200);
+    await prisma.agentNode.update({where:{id:a.id},data:{status:"revoked"}});
+    expect((await pull(a.token)).status).toBe(401);
+    expect((await view()).online).toBe(false);
+    expect((await command("unbind",a.id)).status).toBe(200);
+    expect((await pull(legacy.token)).status).toBe(403);
+  }finally{
+    await prisma.auditLog.deleteMany({where:{targetType:"guard_site",targetId:host}});
+    await prisma.asset.delete({where:{id:asset.id}});
+    await prisma.agentNode.deleteMany({where:{id:{in:nodes.map(n=>n.id)}}});
   }
 },30000);

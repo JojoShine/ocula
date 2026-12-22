@@ -365,6 +365,7 @@ model GraphEdge {
 }
 
 model AgentNode {
+  guardBindings GuardBinding[]
   proxyRoutes ProxyRoute[]
   samplePackets Boolean @default(false)
   packetSamples EndpointSample[]
@@ -862,6 +863,7 @@ model AlertFeed {
 }
 
 model GuardSite {
+  bindings GuardBinding[]
   host String @id
   asset Asset @relation(fields:[host], references:[host], onDelete:Cascade)
   tokenHash String @unique
@@ -869,6 +871,20 @@ model GuardSite {
   applied String?
   firewall Boolean @default(false)
   entries GuardEntry[]
+}
+
+model GuardBinding {
+  nginxApplied String?
+  firewallIssue String?
+  host String
+  agentId String
+  site GuardSite @relation(fields:[host],references:[host],onDelete:Cascade)
+  agent AgentNode @relation(fields:[agentId],references:[id],onDelete:Cascade)
+  lastSync DateTime?
+  applied String?
+  firewall Boolean @default(false)
+  @@id([host,agentId])
+  @@index([agentId])
 }
 
 model GuardEntry {

@@ -1,0 +1,16 @@
+[Unit]
+Description=Ocula one-shot nftables update
+
+[Service]
+ExecStart=/usr/local/bin/ocula-agent-unified --guard-firewall
+StandardInput=socket
+StandardOutput=inherit
+StandardError=journal
+RuntimeMaxSec=6
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateDevices=yes
+PrivateTmp=yes
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_NETLINK AF_UNIX AF_INET AF_INET6

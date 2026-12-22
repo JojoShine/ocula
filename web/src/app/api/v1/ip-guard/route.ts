@@ -7,7 +7,17 @@ import {active,address,candidates,digest,eligible,guardBody,online,policy,protec
 const send=(body:unknown)=>Response.json(body,{headers:{"Cache-Control":"no-store"}});
 const host=z.string().trim().toLowerCase().min(1).max(253);
 const ip=z.string().trim().max(45).transform(address).pipe(z.string());
+const agentId=z.string().min(1).max(128);
+const unified={mode:"unified",status:"active"};
+const bindings={select:{agentId:true,lastSync:true,applied:true,nginxApplied:true,firewall:true,firewallIssue:true,
+  agent:{select:{name:true,mode:true,status:true}}}} as const;
+type Binding={agent:{mode:string;status:string};lastSync:Date|null;firewall:boolean};
+function ready(b:Binding,now:Date){
+  return b.agent.mode===unified.mode&&b.agent.status===unified.status&&online(b.lastSync,now);
+}
 const command=z.discriminatedUnion("action",[
+  z.object({action:z.literal("bind"),host,agentId}).strict(),
+  z.object({action:z.literal("unbind"),host,agentId}).strict(),
   z.object({action:z.literal("pair"),host}).strict(),
   z.object({action:z.literal("disconnect"),host}).strict(),
   z.object({action:z.literal("allow"),host,ip}).strict(),
@@ -20,13 +30,21 @@ export async function GET(req:Request){
   const auth=requireAdminSession(req);
   if(!auth.ok)return auth.response;
   const now=new Date();
-  const [sites,sources]=await Promise.all([
-    prisma.guardSite.findMany({select:{host:true,lastSync:true,applied:true,firewall:true,
+  const [sites,sources,agents]=await Promise.all([
+    prisma.guardSite.findMany({select:{host:true,lastSync:true,applied:true,firewall:true,bindings,
       entries:{where:active(now),orderBy:{createdAt:"desc"}}},orderBy:{host:"asc"}}),
     candidates(prisma,now),
+    prisma.agentNode.findMany({where:unified,select:{id:true,name:true,version:true},orderBy:{name:"asc"}}),
   ]);
-  return send({sources,sites:sites.map(({applied,...site})=>({...site,online:online(site.lastSync,now),
-    synced:applied===policy(site.entries,now).revision}))});
+  return send({sources,agents,sites:sites.map(({applied,bindings,...site})=>{
+    const {revision}=policy(site.entries,now);
+    const nodes=bindings.map(b=>({id:b.agentId,name:b.agent.name,lastSync:b.lastSync,
+      online:ready(b,now),firewall:b.firewall,firewallIssue:b.firewallIssue,
+      nginxSynced:b.nginxApplied===revision||b.applied===revision,synced:b.applied===revision}));
+    if(!nodes.length)return {...site,nodes,online:online(site.lastSync,now),synced:applied===revision};
+    return {...site,nodes,online:nodes.every(n=>n.online),synced:nodes.every(n=>n.synced),
+      nginxSynced:nodes.every(n=>n.nginxSynced),firewall:nodes.every(n=>n.firewall)};
+  })});
 }
 
 export async function POST(req:Request){
@@ -39,9 +57,30 @@ export async function POST(req:Request){
   return prisma.$transaction(async tx=>{
     await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(183589,hashtext(${host}))`;
     const now=new Date();
-    const site=await tx.guardSite.findUnique({where:{host}});
+    const site=await tx.guardSite.findUnique({where:{host},include:{bindings}});
     const audit={actor,action:"guard."+cmd.action,targetType:"guard_site",targetId:host};
+    if(cmd.action==="bind"){
+      if(!await tx.agentNode.findFirst({where:{id:cmd.agentId,...unified},select:{id:true}}))
+        return jsonError("请选择有效的统一 Agent",409);
+      if(!await tx.asset.findFirst({where:{host,...eligible},select:{id:true}}))
+        return jsonError("请输入资产清单中未排除的外网站点");
+      if(site?.bindings.some(b=>b.agentId===cmd.agentId))return jsonError("节点已授权",409);
+      if(await tx.guardEntry.count({where:{host,until:{gt:now}}}))return jsonError("请先解除该站点的封禁再添加节点",409);
+      // Retire the legacy bearer permanently, even if the last node is later detached.
+      const data={tokenHash:randomBytes(32).toString("hex"),lastSync:null,applied:null,firewall:false};
+      await tx.guardSite.upsert({where:{host},create:{host,...data},update:data});
+      await tx.guardBinding.create({data:{host,agentId:cmd.agentId}});
+      await tx.auditLog.create({data:{...audit,detailJson:{agentId:cmd.agentId}}});
+      return send({ok:true});
+    }
+    if(cmd.action==="unbind"){
+      const removed=await tx.guardBinding.deleteMany({where:{host,agentId:cmd.agentId}});
+      if(!removed.count)return jsonError("节点授权已变化",409);
+      await tx.auditLog.create({data:{...audit,detailJson:{agentId:cmd.agentId}}});
+      return send({ok:true});
+    }
     if(cmd.action==="pair"){
+      if(site?.bindings.length)return jsonError("该站点由统一 Agent 管理",409);
       if(!await tx.asset.findFirst({where:{host,...eligible},select:{id:true}}))return jsonError("请输入资产清单中未排除的外网站点");
       const token="ocula_guard_"+randomBytes(32).toString("hex");
       const data={tokenHash:digest(token),applied:null,lastSync:null,firewall:false};
@@ -51,6 +90,7 @@ export async function POST(req:Request){
     }
     if(!site)return jsonError("请先接入站点",409);
     if(cmd.action==="disconnect"){
+      if(site.bindings.length)return jsonError("请先撤销节点授权",409);
       if(await tx.guardEntry.count({where:{host,...active(now)}}))return jsonError("请先清空封禁和白名单",409);
       await tx.guardSite.delete({where:{host}});
       await tx.auditLog.create({data:audit});
@@ -66,10 +106,17 @@ export async function POST(req:Request){
     }else{
       if(cmd.action==="block"){
         if(entry?.mode==="allow"||protectedIP(ip)||ip===host)return jsonError("受保护的地址不能封禁",409);
-        if(!online(site.lastSync,now))return jsonError("入口未连接，暂不能下发封禁",409);
+        if(site.bindings.length?!site.bindings.every(b=>ready(b,now)):!online(site.lastSync,now))
+          return jsonError("请确认全部入口均已连接",409);
+        if(site.bindings.length){
+          const entries=await tx.guardEntry.findMany({where:{host,...active(now)}});
+          const {revision}=policy(entries,now);
+          if(site.bindings.some(b=>b.applied!==revision&&(cmd.mode==="both"||b.nginxApplied!==revision)))return jsonError("请等待所有节点确认当前策略",409);
+        }
+        const firewall=site.bindings.length?site.bindings.every(b=>b.firewall):site.firewall;
         const [source]=await candidates(tx,now,{host,ip});
         if(!source)return jsonError("当前已不满足高频 SQL 注入阈值",409);
-        if(cmd.mode==="both"&&(!site.firewall||!source.direct))return jsonError("防火墙仅支持已启用的专用入口和直连来源",409);
+        if(cmd.mode==="both"&&(!firewall||!source.direct))return jsonError("防火墙仅支持已启用的专用入口和直连来源",409);
         hits=source.hits;
       }
       await tx.guardEntry.deleteMany({where:{host,until:{lte:now}}});

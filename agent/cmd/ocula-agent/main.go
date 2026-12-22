@@ -19,13 +19,14 @@ import (
 
 	"ocula/agent/internal/capture"
 	"ocula/agent/internal/detector"
+	"ocula/agent/internal/guard"
 	"ocula/agent/internal/hostmetrics"
 	"ocula/agent/internal/normalize"
 	"ocula/agent/internal/protocol"
 	"ocula/agent/internal/reporter"
 )
 
-const agentVersion = "0.5.10"
+const agentVersion = "0.5.12"
 
 type AgentConfig struct {
 	RiskHTTPPackets    bool                `json:"riskHttpPackets,omitempty"`
@@ -117,6 +118,12 @@ func applyEnvOverrides(cfg *AgentConfig) {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--guard-firewall" {
+		if guard.ServeFirewall(os.Stdin, os.Stdout) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	logger := log.New(os.Stdout, "", log.LstdFlags)
 
 	var (
