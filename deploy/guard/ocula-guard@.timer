@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh Ocula site policy (%i)
+
+[Timer]
+OnActiveSec=1s
+OnUnitInactiveSec=5s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

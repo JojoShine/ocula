@@ -128,3 +128,31 @@ export function Attacks({id}:{id:string}) {
     </div>
   </Explorer>;
 }
+
+export function Guard({state,change}:Props){
+  const target="192.0.2.28";
+  const {guardAllow,guardBlock,guardBoth}=state.flags;
+  const blocked=guardBlock||guardBoth;
+  function decide(message:string,mode:"allow"|"nginx"|"both"|"clear"){
+    change(target,message,{flags:{...state.flags,guardAllow:mode==="allow",guardBlock:mode==="nginx",guardBoth:mode==="both"}});
+  }
+  return <div className="h-full space-y-4 overflow-y-auto p-4">
+    <div className={panel+" space-y-4 p-5"}>
+      <h2 className="font-semibold">高频 SQL 注入来源 · 最近 5 分钟</h2>
+      <p className={muted}>以下操作仅更新演示状态，不会连接真实入口。每个站点同一 IP 至少命中 10 次才列出。</p>
+      <Numbers values={[["直连来源",target],["去重访问","16 次"],["当前策略",guardAllow?"白名单":guardBoth?"Nginx + 防火墙":guardBlock?"Nginx":"未封禁"]]}/>
+      <Endpoint service={feeds[0].service}/>
+      <div className={actions}>
+        {!guardAllow&&!blocked&&(["nginx","both"] as const).map(mode=>{
+          const name=mode==="both"?"Nginx + 防火墙":"Nginx";
+          return <ConfirmButton key={mode} compact title="模拟限时封禁" target={target}
+            description={"通过 "+name+" 封禁 15 分钟。请先确认来源及入口范围。"} confirmLabel="确认封禁"
+            onConfirm={()=>decide(name+" 模拟封禁 15 分钟",mode)}>{name} 封禁</ConfirmButton>;
+        })}
+        {blocked&&<button className={button} onClick={()=>decide("提前解封","clear")}>提前解封</button>}
+        <button className={button} onClick={()=>guardAllow?decide("移出白名单","clear"):decide("已加入白名单并解除限制","allow")}>{guardAllow?"移出白名单":"加入白名单"}</button>
+      </div>
+      <History state={state} target={target}/>
+    </div>
+  </div>;
+}

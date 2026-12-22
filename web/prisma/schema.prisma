@@ -8,6 +8,7 @@ datasource db {
 }
 
 model Asset {
+  guardSite GuardSite?
   identitySources IdentitySource[]
   id          String            @id @default(cuid())
   host        String            @unique
@@ -858,6 +859,27 @@ model AlertFeed {
   tokenHash String? @unique
   revision Int @default(0)
   lastPushAt DateTime?
+}
+
+model GuardSite {
+  host String @id
+  asset Asset @relation(fields:[host], references:[host], onDelete:Cascade)
+  tokenHash String @unique
+  lastSync DateTime?
+  applied String?
+  firewall Boolean @default(false)
+  entries GuardEntry[]
+}
+
+model GuardEntry {
+  host String
+  site GuardSite @relation(fields:[host], references:[host], onDelete:Cascade)
+  ip String
+  mode String // allow | nginx | both
+  until DateTime?
+  actor String
+  createdAt DateTime @default(now())
+  @@id([host,ip])
 }
 
 model ProbeMute {

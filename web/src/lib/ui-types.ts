@@ -22,6 +22,7 @@ export type NavTabId =
   | "devices"
   | "network"
   | "attack-attempts"
+  | "ip-guard"
   | "attack-events"
   | "scans"
   | "agents"

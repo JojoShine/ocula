@@ -130,6 +130,7 @@ const NAV_ITEMS: NavItemConfig[] = [
   { id:"scans", group:"资产中心", label:"主动自查", subtitle:"资产授权、自查计划与整改清单", icon:ScanSearch },
   { id:"facts", group:"安全分析", label:"风险研判", subtitle:"风险发现、待研判风险、已处置风险与证据", icon:ShieldAlert },
   { id:"external-alerts", group:"安全分析", label:"第三方告警", subtitle:"待核对目标、来源记录、已忽略告警与推送配置", icon:Radar },
+  { id:"ip-guard", group:"安全分析", label:"IP 封禁", subtitle:"高频 SQL 注入来源、限时封禁和站点白名单", icon:ShieldAlert },
   { id:"attack-events", group:"安全分析", label:"攻击分析", subtitle:"攻击记录、来源、目标与攻击链路", icon:ShieldCheck },
   { id:"behavior", group:"安全分析", label:"行为分析", subtitle:"API 行为、用户画像、敏感数据行为、流量分类与权限", icon:ChartNoAxesCombined },
   { id:"observations", group:"安全分析", label:"外联分析", subtitle:"流量与外联、异常外联、外联记录、通信拓扑与外联白名单", icon:Radio },

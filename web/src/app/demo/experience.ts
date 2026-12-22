@@ -4,7 +4,7 @@ import {agentFor, agents, demoSecurity, findings, health, inventory, services} f
 
 export const tabs = [
   "health","inbox","incidents","attack-attempts","alerts","businesses","topology","assets","field-review",
-  "devices","monitors","network","scans","facts","external-alerts","attack-events","behavior","observations",
+  "devices","monitors","network","scans","facts","external-alerts","ip-guard","attack-events","behavior","observations",
   "agents","collectors","engines","graph","baselines","members",
 ] as const satisfies readonly NavTabId[];
 

@@ -12,7 +12,7 @@ import {behavior,findings,graphSample,network,services} from "./samples";
 import {brief,coverage,go,initial,messages,risks,routeFromHash,tabs,type Change,type Props} from "./experience";
 import {actions,button,link,muted,Numbers} from "./Explorer";
 import {Review} from "./Review";
-import {Attacks,Events,External,Inbox} from "./Events";
+import {Attacks,Events,External,Guard,Inbox} from "./Events";
 import {Assets,Checks,Fields,Machines} from "./Inventory";
 import {Members,Outbound,Rules} from "./Settings";
 
@@ -104,6 +104,7 @@ function DemoContent({tab,...props}:Props & {tab:NavTabId}) {
     case "inbox": return <Inbox {...props}/>;
     case "external-alerts": return <External {...props}/>;
     case "attack-events": return <Attacks id={id}/>;
+    case "ip-guard": return <Guard {...props}/>;
     case "assets": return <Assets {...props}/>;
     case "businesses": return <Assets {...props} business/>;
     case "field-review": return <Fields {...props}/>;

@@ -28,6 +28,7 @@ const IncidentMembers = dynamic(() => import("@/components/IncidentTeam").then(m
 const IncidentsTab = dynamic(() => import("@/components/IncidentsTab").then(m => m.IncidentsTab), { loading: TabLoading });
 const AssetsTab = dynamic(() => import("@/components/AssetsTab").then(m => m.AssetsTab), { loading: TabLoading });
 const CollectorsTab = dynamic(() => import("@/components/CollectorsTab").then(m => m.CollectorsTab), { loading: TabLoading });
+const IpGuardTab = dynamic(() => import("@/components/IpGuardTab"), { loading: TabLoading });
 const ThirdPartyAlertsTab = dynamic(() => import("@/components/ExternalAlertsPanel").then(m => m.ThirdPartyAlertsTab), { loading: TabLoading });
 const FactsTab = dynamic(() => import("@/components/FactsTab").then(m => m.FactsTab), { loading: TabLoading });
 const DevicesTab = dynamic(() => import("@/components/DevicesTab").then(m => m.DevicesTab), { loading: TabLoading });
@@ -366,6 +367,7 @@ export default function HomePage() {
           onInspectInGraph={(assetId) => handleInspectInGraph({ assetId })}
         />
       </>}
+      {activeTab === "ip-guard" && !role && <IpGuardTab/>}
       {activeTab === "external-alerts" && !role && <ThirdPartyAlertsTab onFact={handleSelectFact}/>}
       {activeTab==="attack-attempts" && !role &&
         <FactsTab key={"attempts-"+refreshKey} attemptsOnly onNavigateTab={handleSidebarTabChange}/>}

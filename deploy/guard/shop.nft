@@ -1,0 +1,10 @@
+# Example for a dedicated local IP. Replace both documentation addresses first.
+table inet ocula_shop {
+    set deny4 { type ipv4_addr; flags timeout; timeout 30s; }
+    set deny6 { type ipv6_addr; flags timeout; timeout 30s; }
+    chain ingress {
+        type filter hook input priority -10; policy accept;
+        ip daddr 192.0.2.10 tcp dport { 80, 443 } ip saddr @deny4 drop
+        ip6 daddr 2001:db8::10 tcp dport { 80, 443 } ip6 saddr @deny6 drop
+    }
+}
