@@ -7,7 +7,7 @@ import { parseAssetAuthority } from "./asset-host";
 import { normalizePath } from "./detector";
 import type { IngestEvent } from "./protocol";
 
-const directory = "/dev/shm/ocula-passive";
+export const directory = "/dev/shm/ocula-passive";
 const scope = z.object({host:z.string(),port:z.number().optional(),path:z.string().regex(/^\/[a-zA-Z0-9_/-]+$/)});
 function validBody(value:unknown, depth=0):boolean {
   if(depth>8)return false;
@@ -21,7 +21,7 @@ function validBody(value:unknown, depth=0):boolean {
   });
 }
 const body = z.unknown().refine(v=>v===undefined||validBody(v));
-const pair = z.object({requestHeaders,responseHeaders:requestHeaders,query:fields.optional(),request:body,response:body}).strict();
+export const pair = z.object({requestHeaders,responseHeaders:requestHeaders,query:fields.optional(),request:body,response:body}).strict();
 
 export function passiveRecord(event:IngestEvent, payload:unknown, rules:unknown[]) {
   const host=parseAssetAuthority(event.host)?.host;
@@ -39,16 +39,19 @@ export function passiveRecord(event:IngestEvent, payload:unknown, rules:unknown[
   return {at:event.occurredAt,host,path,method:event.method,status:event.statusCode,...checked.data};
 }
 
-// Keep optional detector data out of the database, risk evidence and application logs.
-export async function enqueuePassive(db:PrismaClient, agentId:string, events:IngestEvent[], input:unknown,managed?:unknown[]) {
+// Only the local worker gets the temporary reference. No visit or Agent IDs enter the HAR.
+export async function enqueuePassive(db:PrismaClient, agentId:string, events:IngestEvent[], input:unknown,managed?:unknown[],visits?:Map<number,string>) {
   if((managed ? !managed.length : !process.env.OCULA_PASSIVE_AGENT_IDS?.split(",").includes(agentId)) ||
      !input || typeof input!=="object" || !("events" in input) || !Array.isArray(input.events))return;
   const raw:unknown[]=input.events;
   const candidates=raw.flatMap((item,i)=>item && typeof item==="object" && "passiveHttp" in item && events[i]
-    ? [{event:events[i],pair:item.passiveHttp}]:[]);
+    ? [{event:events[i],pair:item.passiveHttp,visitId:visits?.get(i)}]:[]);
   if(!candidates.length)return;
   const rules=managed??(await db.businessSystem.findMany({select:{rules:true}})).flatMap(s=>Array.isArray(s.rules)?s.rules:[]);
-  const records=candidates.map(c=>passiveRecord(c.event,c.pair,rules)).filter(Boolean);
+  const records=candidates.flatMap(c=>{
+    const row=passiveRecord(c.event,c.pair,rules);
+    return row?[{...row,...(c.visitId&&{agentId,visitId:c.visitId})}]:[];
+  });
   if(!records.length)return;
   await mkdir(directory,{recursive:true,mode:0o700});
   const stat=await statfs(directory);

@@ -1,3 +1,5 @@
+import {visitEvidence} from "@/lib/visit-evidence";
+import {externalName} from "@/lib/external-guidance";
 import { isBulkRule, phoneStatsSchema } from "@/lib/bulk-evidence";
 import { evidenceSummaries, historicalPhones } from "@/lib/evidence-summary";
 import { missingPacketState } from "@/lib/packet-state";
@@ -76,7 +78,7 @@ export async function GET(
         where: RISK_EVIDENCE_WHERE,
         orderBy: [{ occurredAt: "desc" }],
         select: {
-          id: true, occurredAt: true, httpStatus: true, authType: true, actorHash: true, sourceIp: true,
+          id: true, visitId:true, occurredAt: true, httpStatus: true, authType: true, actorHash: true, sourceIp: true,
           matchedDataTypes: true, matchedPaths: true, matchedCount: true,
           vault: { select: { expiresAt: true } },
           agent: { select: { name: true, mode: true } },
@@ -116,6 +118,18 @@ export async function GET(
   const timeline = factData.evidences.map(ev => ({
     ...ev, maskedRequestJson: summaries.get(ev.id)?.meta ?? {},
   }));
+  const external=fact.source==="external";
+  const guide=external?externalName(fact.rule.name,fact.rule.code):undefined;
+  // Never replace a destroyed or expired snapshot with a different copy.
+  const visits=external?timeline.flatMap(ev=>ev.visitId && !ev.maskedRequestJson.businessSnapshot
+    ?[{id:ev.visitId,endpointId:fact.endpointId,occurredAt:ev.occurredAt}]:[]):[];
+  const alertIds=external?timeline.flatMap(e=>typeof e.maskedRequestJson.externalAlert==="string"?[e.maskedRequestJson.externalAlert]:[]):[];
+  const [links,alerts]=await Promise.all([
+    visits.length?visitEvidence(visits):[],
+    alertIds.length?prisma.externalAlert.findMany({where:{id:{in:alertIds},factId:id},select:{id:true,matchContext:true}}):[],
+  ]);
+  const related=new Map(links.map(v=>[v.id,v.packet]));
+  const positions=new Map(alerts.map(a=>[a.id,a.matchContext]));
   const bulk = isBulkRule(fact.rule.code) && fact.rule.isBuiltin;
   const historical = await historicalPhones(bulk ? timeline.filter(ev =>
     !ev.maskedRequestJson.phoneStats && ev.matchedDataTypes.includes("cn_phone") && ev.matchedDataTypes.includes("aliyun_ak")
@@ -141,8 +155,10 @@ export async function GET(
     evidences: timeline.map(ev => {
       const { maskedRequestJson: meta, vault } = ev;
       const snapshot = snapshotStatus.get(ev.id);
-      const packetAvailable = !!snapshot && meta.packetSnapshot === true;
-      const unavailable = snapshot ? undefined : missingPacketState(meta, vault?.expiresAt,
+      const linked=ev.visitId?related.get(ev.visitId):null;
+      const packetAvailable = !!linked || (!!snapshot && meta.packetSnapshot === true);
+      const unavailable = snapshot||linked ? undefined : external&&!meta.businessSnapshot
+        ? ev.visitId?"uncollected":"external" : missingPacketState(meta, vault?.expiresAt,
         summaries.get(ev.id)?.hasSummary || ev.agent?.mode !== "unified");
       return {
         id: ev.id, occurredAt: ev.occurredAt, httpStatus: ev.httpStatus, authType: ev.authType,
@@ -151,9 +167,13 @@ export async function GET(
         ...(bulk && {bulk:{windowed:fact.rule.code==="BEHAVIOR_DISTINCT",
           phones:historical.get(ev.id) ?? phoneStatsSchema.safeParse(meta.phoneStats).data}}),
         summary: { riskReview: meta.riskReview, authClue: meta.authClue, behavior: meta.behavior, plaintextHttp: meta.plaintextHttp },
+        ...(external&&{external:{alertId:typeof meta.externalAlert==="string"?meta.externalAlert:undefined,signal:guide?.signal,check:guide?.check,
+          location:typeof meta.externalAlert==="string"?positions.get(meta.externalAlert)??undefined:undefined,
+          packetId:linked?.id??(packetAvailable?ev.id:undefined),
+          source:linked?"同次访问 · "+linked.rule:packetAvailable?"检测命中 · 过滤报文":undefined}}),
         unavailable, packetAvailable, businessAvailable: !packetAvailable && meta.businessSnapshot === true && !!snapshot,
-        ephemeralAvailable: !!snapshot, rawPacket: null, ephemeralExpiresAt: snapshot?.expiresAt ?? null,
-        rawStorageMode: snapshot?.storage ?? "none",
+        ephemeralAvailable: !!snapshot||!!linked, rawPacket: null, ephemeralExpiresAt: snapshot?.expiresAt ?? linked?.expiresAt ?? null,
+        rawStorageMode: snapshot?.storage ?? (linked?"database_encrypted":"none"),
       };
     }),
   };

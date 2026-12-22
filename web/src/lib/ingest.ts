@@ -1173,6 +1173,7 @@ export class PrismaIngestStore implements IngestStore {
 }
 
 export interface IngestOptions {
+  passiveVisits?: Map<number,string>;
   proxyRoutes?:Parameters<typeof resolveProxyRoute>[0];
   samplePackets?:boolean;
   businessRequests?: {index:number;id:string;packet?:boolean}[];
@@ -1518,6 +1519,7 @@ export async function ingestEvents(
     if (!observed) continue;
     const {asset,endpoint,resourceKind,visits} = observed;
     let visitId=observed.visitId;
+    if(visitId && source==="network" && options.packetScope?.(host,normalizedPath,observedPort)) options.passiveVisits?.set(index,visitId);
     result.endpointsUpserted += 1;
 
     if (!snapshot) continue;

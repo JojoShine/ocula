@@ -1,6 +1,13 @@
 import {feedNames, providers} from "./alert-providers";
 
 type Guide={title:string;signal:string;check:string;action:string;priority?:"low"|"medium"|"high"};
+export const UTF8_WATCH="EXT_FEED_CRS_941310_UTF8";
+export const utf8Guide:Guide={
+  title:"中文编码误匹配观察",priority:"low",
+  signal:"命中字段为普通中文，UTF-8 字节组合与 941310 编码特征重合，未见脚本特征。",
+  check:"本次仅保留观察，不计入待处置漏洞。同接口的其他命中独立研判。",
+  action:"无需放行整个接口或关闭规则。",
+};
 const probing:Guide={
   title:"疑似网站路径探测",priority:"low",
   signal:"同一来源短时间访问多个不同路径，出现集中失败响应。这是站点级行为，无法据此认定某个接口存在漏洞。",
@@ -72,9 +79,9 @@ export function platformLevel(provider:string,rule:string,source:string) {
   return ["critical","high","medium"].includes(source)?source:"low";
 }
 
-export function externalName(name:string) {
+export function externalName(name:string,code?:string) {
   const provider=providers.find(p=>name.startsWith(feedNames[p]+" · "));
   if(!provider)return;
   const key=name.slice(feedNames[provider].length+3);
-  return {provider,key,...guidance(provider,key)};
+  return {provider,key,...(code===UTF8_WATCH?utf8Guide:guidance(provider,key))};
 }

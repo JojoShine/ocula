@@ -1,3 +1,4 @@
+import {authorizedCapture,readCaptures,utf8Collision} from "@/lib/external-capture";
 import {guidance} from "@/lib/external-guidance";
 import {randomBytes} from "node:crypto";
 import {Prisma} from "@prisma/client";
@@ -80,7 +81,7 @@ export async function GET(req:Request){
   const counts=Object.fromEntries(groups.map(g=>[g.status,g._count]));
   const pagination=buildPaginationMeta(counts[status.data]??0,page,pageSize);
   const rows=await prisma.externalAlert.findMany({where,take:pageSize,skip:(pagination.page-1)*pageSize,
-    orderBy:[{receivedAt:"desc"},{id:"desc"}],include:{fact:{select:{status:true,endpoint:{select:endpointSelect}}}}});
+    orderBy:[{receivedAt:"desc"},{id:"desc"}],include:{fact:{select:{status:true,rule:{select:{code:true}},endpoint:{select:endpointSelect}}}}});
   const keys=rows.flatMap(r=>r.probeKey?[r.probeKey]:[]);
   const mutes=new Map(keys.length?(await prisma.probeMute.findMany({where:{key:{in:keys},until:{gt:new Date()}}})).map(m=>[m.key,m.until]):[]);
   const items=(await withCrowdSources(prisma,rows)).map(r=>({...r,mutedUntil:r.probeKey?mutes.get(r.probeKey):undefined}));
@@ -131,7 +132,9 @@ export async function POST(req:Request){
     actor=auth.username;
   }
   try{
-    const {rows,skipped}=parseAlerts(key,await body(req,2*1024*1024));
+    const refs=new Map<string,string>();
+    const {rows,skipped}=parseAlerts(key,await body(req,2*1024*1024),hash?refs:undefined);
+    const captures=await readCaptures(rows,refs);
     return respond(await prisma.$transaction(async tx=>{
       if(hash){
         const current=installation
@@ -140,11 +143,24 @@ export async function POST(req:Request){
         if(!current.count)throw new AlertError("凭据已撤销",401);
       }
       await keepKnownPaths(tx,rows);
-      const added=rows.length?(await tx.externalAlert.createMany({data:await prepareProbes(tx,rows),skipDuplicates:true})).count:0;
+      const created=rows.length?await tx.externalAlert.createManyAndReturn({data:await prepareProbes(tx,rows),skipDuplicates:true}):[];
+      const added=created.length;
+      for(const alert of created){
+        const row=captures.get(alert.id);
+        if(!row||!alert.path)continue;
+        const capture=await authorizedCapture(tx,row);
+        if(!capture || (key==="crs" && alert.port && alert.port!==capture.port))continue;
+        // ZAP reports an artificial HTTP URL from the filtered archive. Restore the actual listener.
+        const local=key==="zap"?await tx.externalAlert.update({where:{id:alert.id},
+          data:{port:capture.port||null,httpStatus:row.status}}):alert;
+        const watch=utf8Collision(local,row) && !rows.some(other=>
+          other.id!==alert.id && refs.get(other.id)===refs.get(alert.id));
+        await linkExternal(tx,local,capture.endpointId,"系统",true,capture.visitId,{...capture,watch});
+      }
       const result={added,duplicates:rows.length-added,skipped};
       await tx.auditLog.create({data:{actor,action:"external.import",targetType:"alert_feed",targetId:key,detailJson:result}});
       return result;
-    }));
+    },{timeout:10000}));
   }catch(e){return failed(e);}
 }
 

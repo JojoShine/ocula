@@ -110,7 +110,7 @@ export async function GET(req:Request,context:Context){
   })});
 }
 
-const action=z.object({evidenceId:z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/),mode:z.enum(["masked","business","personal"])}).strict();
+const action=z.object({externalEvidenceId:z.string().min(1).max(100).optional(),evidenceId:z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/),mode:z.enum(["masked","business","personal"])}).strict();
 
 // Rebuild the response from validated fields. Never return a stored snippet or a credential value.
 function allowedDetail(path:string,value:string|number|boolean){
@@ -163,15 +163,25 @@ export async function POST(req:Request,context:Context){
   if(!input)return jsonError("请选择单条报文");
   const {id}=await context.params,group=await scope(id);
   if(!group)return jsonError("接口不可用",404);
+  const origin=input.externalEvidenceId?await prisma.factEvidence.findFirst({
+    where:{...RISK_EVIDENCE_WHERE,id:input.externalEvidenceId,
+      fact:{...ELIGIBLE_FACT_WHERE,endpointId:id,source:"external"}},
+    select:{visitId:true,id:true,maskedRequestJson:true},
+  }):null;
+  if(input.externalEvidenceId && (!origin?.visitId ||
+    (origin.id!==input.evidenceId && origin.maskedRequestJson && typeof origin.maskedRequestJson==="object" &&
+    "businessSnapshot" in origin.maskedRequestJson)))return jsonError("本次访问没有可关联的报文",404);
   const sample=input.evidenceId.startsWith("sample_");
   const agentFields={id:true,status:true,mode:true,collectionPolicy:true} as const;
-  const record=sample?await prisma.endpointSample.findFirst({where:{id:input.evidenceId,endpointId:group.endpointId,
+  const record=sample?await prisma.endpointSample.findFirst({where:{id:input.evidenceId,endpointId:origin?id:group.endpointId,...(origin&&{visitId:origin.visitId}),
     agent:{samplePackets:true},endpoint:{asset:{inventoryExcluded:false,exposure:{not:"internal"}}}},
     select:{id:true,endpointId:true,httpStatus:true,iv:true,authTag:true,ciphertext:true,expiresAt:true,agent:{select:agentFields},
       endpoint:{select:{asset:{select:{host:true}},normalizedPath:true,observedPort:true}}}}):null;
   const ev=sample?record&&{id:record.id,agent:record.agent,httpStatus:record.httpStatus,maskedRequestJson:{packetSnapshot:true},
     vault:record.iv&&record.authTag&&record.ciphertext?{iv:record.iv,authTag:record.authTag,ciphertext:record.ciphertext,expiresAt:record.expiresAt}:null,
     fact:{endpointId:record.endpointId,asset:record.endpoint.asset,endpoint:record.endpoint}}:await prisma.factEvidence.findFirst({where:{...group.evidence,id:input.evidenceId,
+    ...(origin&&{visitId:origin.visitId,fact:{...ELIGIBLE_FACT_WHERE,endpointId:id,source:{in:["passive_traffic","both","external"]}},
+      AND:{maskedRequestJson:{path:["packetSnapshot"],equals:true}}}),
     maskedRequestJson:{path:["businessSnapshot"],equals:true}},select:{
     id:true,httpStatus:true,maskedRequestJson:true,vault:true,agent:{select:agentFields},
     fact:{select:{endpointId:true,asset:{select:{host:true}},endpoint:{select:{normalizedPath:true,observedPort:true}}}}}});
@@ -196,7 +206,7 @@ export async function POST(req:Request,context:Context){
   }
   if(!result)return jsonError("快照格式不支持此查看方式",422);
   await prisma.auditLog.create({data:{actor:auth.username,action:"endpoint.packet."+input.mode,
-    targetType:sample?"endpoint_sample":"fact_evidence",targetId:ev.id,detailJson:{endpointId:ev.fact.endpointId,agentId:agent.id}}});
+    targetType:sample?"endpoint_sample":"fact_evidence",targetId:ev.id,detailJson:{endpointId:ev.fact.endpointId,agentId:agent.id,...(origin&&{externalEvidenceId:origin.id})}}});
   if(vault.expiresAt&&+vault.expiresAt<=Date.now())return jsonError("快照已过期",404);
   return send({packet:result,expiresAt:vault.expiresAt,request:summary(meta)});
 }

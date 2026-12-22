@@ -41,6 +41,7 @@ interface FactNavigation {
   factId?: string;
   ruleCode?: string;
   focusFromGraph?: boolean;
+  externalAlertId?:string;
 }
 
 export default function HomePage() {
@@ -222,10 +223,11 @@ export default function HomePage() {
   }
 
   const handleSelectFact = useCallback(
-    (factId: string, options?: { focusFromGraph?: boolean }) => {
+    (factId: string, options?: { focusFromGraph?: boolean; externalAlertId?:string }) => {
       setFactNavigation({
         factId,
         focusFromGraph: Boolean(options?.focusFromGraph),
+        externalAlertId:options?.externalAlertId,
       });
       setActiveTab("facts");
     },
@@ -373,6 +375,7 @@ export default function HomePage() {
           onNavigateTab={handleNavigateTab}
           initialConfirmed={priorityView && !factNavigation.factId && !factNavigation.ruleCode}
           initialFactId={factNavigation.factId}
+          externalAlertId={factNavigation.externalAlertId}
           initialRuleCode={factNavigation.ruleCode}
           focusFromGraph={factNavigation.focusFromGraph}
           onInspectInGraph={context=>{setFactNavigation({factId:context.factId,focusFromGraph:true});handleInspectInGraph(context);}}

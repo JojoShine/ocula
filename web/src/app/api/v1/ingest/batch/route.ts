@@ -123,7 +123,9 @@ export async function POST(req: Request) {
     ? (await prisma.businessSystem.findMany({select:{rules:true}})).flatMap(s=>s.rules as BusinessRule[]) : [];
   const proxyRoutes=unified && events.some(e=>e.capturePort)
     ? await activeRoutes(prisma,auth.agent.id,auth.agent.collectionPolicy,managed?.packets?managed.revision:undefined) : [];
+  const passiveVisits=new Map<number,string>();
   const summary = await ingestEvents(parsed.data.events, {
+    ...(unified && vaultReady && rules.length>0 && (!managed||managed.passive) && {passiveVisits}),
     ...(proxyRoutes.length && {proxyRoutes}),
     ...(unified && vaultReady && (!managed||managed.packets) && {businessRequests:business,samplePackets:auth.agent.samplePackets}),
     ...(rules.length>0 && {packetScope:(host:string,path:string,port:number)=>packetScope(rules,host,path,port)}),
@@ -142,7 +144,7 @@ export async function POST(req: Request) {
   if (unified && vaultReady) {
     try {
       passiveAccepted=await enqueuePassive(prisma, auth.agent.id, events, rawPayload,
-        managed ? (managed.passive?managed.scopes:[]) : undefined)??0;
+        managed ? (managed.passive?managed.scopes:[]) : undefined,passiveVisits)??0;
     } catch {
       // A full detector queue must not cause the Agent to replay an accepted batch.
       console.warn("Passive HTTP queue unavailable");

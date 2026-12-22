@@ -80,7 +80,8 @@ export async function POST(
       id: evidenceId,
       factId,
       ...RISK_EVIDENCE_WHERE,
-      fact: ELIGIBLE_FACT_WHERE,
+      // External captures always go through the endpoint scope and projection checks.
+      fact: {...ELIGIBLE_FACT_WHERE,source:{not:"external"}},
     },
     select: {
       id: true,

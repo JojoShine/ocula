@@ -16,7 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { RiskStatistics } from "./RiskStatistics";
-import { externalName } from "@/lib/external-guidance";
+import { externalName, UTF8_WATCH } from "@/lib/external-guidance";
 import { AlertExplanation } from "./ExternalAlertsPanel";
 import type { OverviewTabProps } from "./OverviewTab";
 import { EndpointPackets } from "./EndpointPackets";
@@ -53,6 +53,7 @@ export interface FactsTabProps {
   initialConfirmed?: boolean;
   attemptsOnly?: boolean;
   initialFactId?: string;
+  externalAlertId?:string;
   initialRuleCode?: string;
   focusFromGraph?: boolean;
   onInspectInGraph?: (context: { factId:string; assetId?: string; dataType?: string }) => void;
@@ -103,6 +104,7 @@ const RESPONSE_LABELS: Record<string,string> = {
 
 const kinds:FactCategory[]=["vulnerabilities","confirmed","potential","data","hardening","attack"];
 function kindLabel(fact:FactItem) {
+  if(fact.rule.code===UTF8_WATCH && fact.status==="observing")return "编码观察";
   return categoryLabels[factCategory(fact.status,fact.rule.code)];
 }
 
@@ -180,12 +182,14 @@ const STATUS_BADGE: Record<string, string> = {
 export function FactsTab({
   onNavigateTab,
   initialFactId,
+  externalAlertId,
   initialConfirmed,
   attemptsOnly=false,
   initialRuleCode,
 
   onInspectInGraph,
 }: FactsTabProps) {
+  const pendingAlert=useRef(externalAlertId);
   const initialFocusFactId = initialFactId ?? null;
   const [facts, setFacts] = useState<FactItem[]>([]);
   const [focusFactId, setFocusFactId] = useState<string | null>(initialFocusFactId);
@@ -194,7 +198,7 @@ export function FactsTab({
   );
   const [loadedDetail, setDetail] = useState<FactDetailDTO | null>(null);
   const detail = loadedDetail?.id === selectedId ? loadedDetail : null;
-  const guide=detail?.source==="external"&&externalName(detail.rule.name);
+  const guide=detail?.source==="external"&&externalName(detail.rule.name,detail.rule.code);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [kind,setKind]=useState<FactCategory|"">(attemptsOnly?"attack":initialConfirmed?"confirmed":initialRuleCode?"":"vulnerabilities");
   const [counts,setCounts]=useState<CategoryCounts>();
@@ -341,6 +345,12 @@ export function FactsTab({
       if (signal?.aborted) return;
       validDetailIdRef.current = res.fact.id;
       setDetail(res.fact);
+      if(pendingAlert.current){
+        const hit=res.fact.evidences.find(ev=>ev.external?.alertId===pendingAlert.current);
+        pendingAlert.current=undefined;
+        if(hit)setSelectedEvidenceId(hit.id);
+        else setFeedback({type:"err",text:"该条告警的证据已不在当前时间线中。"});
+      }
       setFieldId("");
       setNote(res.fact.resolutionNote ?? "");
     } catch (err) {
@@ -871,7 +881,7 @@ export function FactsTab({
                       <p className="text-xs leading-5 text-slate-500 dark:text-slate-400">同一路径的同类命中已合并展示。下方证据和处置操作仅针对选中的端口记录。</p>
                     </div>
                   )}
-                  {guide&&<AlertExplanation provider={guide.provider} rule={guide.key}/>}
+                  {guide&&<AlertExplanation provider={guide.provider} rule={guide.key} watch={detail.rule.code===UTF8_WATCH}/>}
                   {detail.review && (
                     <div className="text-sm leading-6 text-slate-600 dark:text-slate-300">
                       <strong className="mr-2">置信度 · {CONFIDENCE[detail.review.confidence]}</strong>
@@ -1096,7 +1106,7 @@ export function FactsTab({
                               </span>
                             </div>
                             {ev.packetAvailable ? (
-                              <span className="rounded border border-cyan-300 px-2 py-0.5 text-xs text-cyan-800 dark:border-cyan-800 dark:text-cyan-200">已留存报文 · 按权限查看明文</span>
+                              <span className="rounded border border-cyan-300 px-2 py-0.5 text-xs text-cyan-800 dark:border-cyan-800 dark:text-cyan-200">{ev.external?.source??"已留存报文 · 按权限查看明文"}</span>
                             ) : ev.businessAvailable ? (
                               <span className="rounded border border-cyan-300 px-2 py-0.5 text-xs text-cyan-800 dark:border-cyan-800 dark:text-cyan-200">业务原值可查</span>
                             ) : ev.ephemeralAvailable ? (
@@ -1106,7 +1116,7 @@ export function FactsTab({
                               </span>
                             ) : (
                               <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                                {detail.source==="external"?"外部摘要":missingLabels[ev.unavailable??"summary"]}
+                                {missingLabels[ev.unavailable??"summary"]}
                               </span>
                             )}
                             {ev.bulk?.phones?.distinct && (

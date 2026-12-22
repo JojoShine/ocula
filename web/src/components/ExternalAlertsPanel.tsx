@@ -10,7 +10,7 @@ import {Select} from "./ui/Select";
 import {Input} from "./ui/Input";
 import {ConfirmButton} from "./ui/ConfirmDialog";
 
-import {guidance,platformLevel} from "@/lib/external-guidance";
+import {guidance,platformLevel,UTF8_WATCH,utf8Guide} from "@/lib/external-guidance";
 
 const api="/api/v1/external-alerts";
 const icons={crowdsec:UsersRound,crs:ShieldCheck,zap:ScanLine,suricata:Network,sigma:Logs};
@@ -24,7 +24,7 @@ const instructions:Record<Provider,string>={
 const states={pending:"待研判",observing:"探测观察",linked:"已关联",dismissed:"已忽略",archived:"已归档"};
 type Endpoint={id:string;method:string;normalizedPath:string;observedPort:number;asset:{host:string};business:{name:string}|null};
 type Row={probeSignal?:number|null;mutedUntil?:string|null;sourceIp?:string|null;sourceBasis?:"peer"|"proxy"|null;matchContext:string|null;provider:Provider;id:string;ruleKey:string;level:string;host:string|null;port:number|null;method:string|null;path:string|null;
-  observedAt:string|null;receivedAt:string;httpStatus:number|null;factId:string|null;fact:{status:string;endpoint:Endpoint}|null};
+  observedAt:string|null;receivedAt:string;httpStatus:number|null;factId:string|null;fact:{status:string;rule?:{code:string};endpoint:Endpoint}|null};
 type Page={pending:Record<string,number>;rows:Row[];counts:Record<string,number>;pagination:PaginationMeta;feed:{enabled:boolean;revision:number;lastPushAt:string|null}};
 type Choices={rows:Endpoint[];exact:boolean;pagination:PaginationMeta};
 const panel="min-w-0 space-y-4 rounded-xl border border-slate-200 bg-white p-4 text-sm dark:border-slate-800 dark:bg-slate-900";
@@ -46,7 +46,7 @@ function dismissalNotice(result:Decision){
   }
 }
 
-export function ThirdPartyAlertsTab({onFact}:{onFact:(id:string)=>void}){
+export function ThirdPartyAlertsTab({onFact}:{onFact:(id:string,options?:{externalAlertId:string})=>void}){
   const [view,change]=useState("pending");
   return <div className="min-w-0 space-y-4">
     <div className="flex flex-wrap items-center gap-2" role="group" aria-label="第三方告警视图">
@@ -94,7 +94,7 @@ function Candidates({id,busy,link}:{id:string;busy:boolean;link:(endpointId:stri
   </div>;
 }
 
-export function ExternalAlertsPanel({onFact}:{onFact?:(id:string)=>void}){
+export function ExternalAlertsPanel({onFact}:{onFact?:(id:string,options?:{externalAlertId:string})=>void}){
   const [provider,choose]=useState<Provider>("crowdsec");
   const [status,filter]=useState("pending");
   const [page,turn]=useState(1);
@@ -211,20 +211,21 @@ export function ExternalAlertsPanel({onFact}:{onFact?:(id:string)=>void}){
 
 const sourceLabel=(level:string)=>SEVERITY_LABEL[level]??(level==="info"?"信息":"未上报");
 
-export function AlertExplanation({provider,rule}:{provider:string;rule:string}){
-  const info=guidance(provider,rule);
+export function AlertExplanation({provider,rule,watch}:{provider:string;rule:string;watch?:boolean}){
+  const info=watch?utf8Guide:guidance(provider,rule);
   return <details className={muted+" rounded-lg bg-slate-500/5 px-3 py-2"}>
     <summary className="cursor-pointer text-cyan-700 dark:text-cyan-300">命中原因、误报排查与处置</summary>
-    <p className="mt-2"><strong>评级依据</strong>　{info.priority?"按检测场景初评，实际影响需另行核实。":"沿用来源等级，未提供等级或仅为信息时按低危排队。"}</p>
-    <p><strong>检测依据</strong>　{info.signal}</p>
+    <p className="mt-2"><strong>评级依据</strong>　{watch?utf8Guide.signal:info.priority?"按检测场景初评，实际影响需另行核实。":"沿用来源等级，未提供等级或仅为信息时按低危排队。"}</p>
+    {!watch&&<p><strong>检测依据</strong>　{info.signal}</p>}
     <p><strong>如何核实</strong>　{info.check}</p>
     <p><strong>处置建议</strong>　{info.action}</p>
   </details>;
 }
 
 function AlertRow({r,busy,status,selected,select,update,onFact}:{r:Row;busy:boolean;status:string;selected:string;
-  select:(id:string)=>void;update:(action:string,fields:object)=>void;onFact?:(id:string)=>void}){
-  const info=guidance(r.provider,r.ruleKey);
+  select:(id:string)=>void;update:(action:string,fields:object)=>void;onFact?:(id:string,options?:{externalAlertId:string})=>void}){
+  const watch=r.fact?.status==="observing"&&r.fact.rule?.code===UTF8_WATCH;
+  const info=watch?utf8Guide:guidance(r.provider,r.ruleKey);
   const probe=r.provider==="crowdsec"&&r.ruleKey===probeRule;
   const [duration,setDuration]=useState("24");
   const score=r.probeSignal??0;
@@ -235,7 +236,7 @@ function AlertRow({r,busy,status,selected,select,update,onFact}:{r:Row;busy:bool
                 <p className="break-all font-medium">{info.title}
                   <span className={muted+" ml-2"}>{feedNames[r.provider]} · {r.ruleKey}</span>
                 </p>
-                <p className={muted}><strong>平台初评 {SEVERITY_LABEL[score>=3?"high":score?"medium":platformLevel(r.provider,r.ruleKey,r.level)]}</strong>{status==="pending"&&" · 影响待核实"} · 来源等级 {sourceLabel(r.level)} · {r.observedAt?"发生":"接收"}于 {formatDateTime(r.observedAt??r.receivedAt)} {r.httpStatus&&" · HTTP "+r.httpStatus}</p>
+                <p className={muted}><strong>平台初评 {SEVERITY_LABEL[watch?"low":score>=3?"high":score?"medium":platformLevel(r.provider,r.ruleKey,r.level)]}</strong>{status==="pending"&&" · 影响待核实"} · 来源等级 {sourceLabel(r.level)} · {r.observedAt?"发生":"接收"}于 {formatDateTime(r.observedAt??r.receivedAt)} {r.httpStatus&&" · HTTP "+r.httpStatus}</p>
                 {hostOnly&&<p className="flex flex-wrap items-baseline gap-x-2 text-xs">
                   <span>来源 IP</span>
                   {r.sourceIp?<><strong className="break-all font-mono text-cyan-700 dark:text-cyan-300">{r.sourceIp}</strong>
@@ -253,14 +254,15 @@ function AlertRow({r,busy,status,selected,select,update,onFact}:{r:Row;busy:bool
                     <button className={action} disabled={busy} onClick={()=>update("mute",{id:r.id,hours:Number(duration)})}>静默同源同站</button></>}
                   <span className={muted}>只限制后续频次提醒，保留已有待办和异常访问告警。</span>
                 </div>}
-                <AlertExplanation provider={r.provider} rule={r.ruleKey}/>
+                {watch&&<p className={muted}>{utf8Guide.signal} 不计入待处置漏洞。</p>}
+                <AlertExplanation provider={r.provider} rule={r.ruleKey} watch={watch}/>
               </div>
               {status==="observing"?<button className={action} disabled={busy} onClick={()=>update("dismiss",{id:r.id})}>忽略本次</button>:
               status==="archived"?<span className={muted}>观察期满，已归档</span>:status==="pending"?<>
                 <button className={primary} disabled={busy} onClick={()=>select(selected===r.id?"":r.id)}>{selected===r.id?"收起":"核对接口"}</button>
                 <button className={action} disabled={busy} onClick={()=>void update("dismiss",{id:r.id})}>忽略</button>
               </>:status==="dismissed"?<button className={action} disabled={busy} onClick={()=>void update("restore",{id:r.id})}>恢复研判</button>:
-              r.factId&&onFact?<button className={action} onClick={()=>onFact(r.factId!)}>查看风险与证据</button>:"风险已移除"}
+              r.factId&&onFact?<button className={action} onClick={()=>onFact(r.factId!,{externalAlertId:r.id})}>查看本次证据</button>:"风险已移除"}
             </div>
             {selected===r.id&&<Candidates id={r.id} busy={busy} link={endpointId=>void update("link",{id:r.id,endpointId})}/>}
           </article>;

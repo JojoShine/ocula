@@ -349,6 +349,7 @@ export interface RawHttpPacketDTO {
 }
 
 export interface FactEvidenceDTO {
+  external?: {alertId?:string;signal?:string;check?:string;location?:string;packetId?:string;source?:string};
   bulk?: {windowed:boolean; phones?:import("./bulk-evidence").PhoneStats};
   id: string;
   occurredAt: string;

@@ -1,5 +1,6 @@
 """Host-side timer. Workers receive data via stdin, never a DB or API credential."""
 import fcntl
+import hashlib
 import http.client
 import ipaddress
 import json
@@ -10,7 +11,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = 'ocula-web'
@@ -154,6 +155,33 @@ def web(*args):
     return execute(['docker','exec',WEB,*args])
 
 
+def correlate(key, alerts, entries, refs):
+    # The untrusted detector never sees the spool handle. ZAP omits query and time.
+    def identity(uri, method):
+        url = urlsplit(uri)
+        return url.hostname, url.path, method
+
+    if len(entries) != len(refs):
+        raise ValueError('inconsistent archive')
+    lookup = {}
+    for entry, ref in zip(entries, refs):
+        req = entry['request']
+        ident = (hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
+                 if key == 'crs' else identity(req['url'], req['method']))
+        lookup[ident] = None if ident in lookup else (ref, entry)
+    for hit in alerts:
+        if key == 'crs':
+            ident = hit['transaction']['unique_id']
+        else:
+            item = hit['site'][0]['alerts'][0]['instances'][0]
+            ident = identity(item['uri'], item.get('method'))
+        match = lookup.get(ident)
+        if match and match[0]:
+            hit['_oculaRef'] = match[0]
+            if key == 'zap':
+                hit['@generated'] = match[1]['startedDateTime']
+
+
 def drain(state):
     # Acknowledge each file only after both detectors have accepted it. Replays are idempotent.
     listing = web('node','-e',r"""const fs=require('fs'),dir=process.argv[1];
@@ -179,18 +207,27 @@ def drain(state):
         return
     raw = web('node','-e',"""const fs=require('fs');
     for(const f of process.argv.slice(1))console.log(fs.readFileSync(f,'utf8'))""",*names)
-    for line in raw.splitlines():
-        rows.extend(json.loads(line))
+    refs = []
+    lines = raw.splitlines()
+    if len(lines) != len(names):
+        raise ValueError('incomplete queue read')
+    for name, line in zip(names, lines):
+        batch = json.loads(line)
+        rows.extend(batch)
+        refs.extend(Path(name).stem + ':' + str(i) if row.get('visitId') else None
+                    for i, row in enumerate(batch))
     data = archive(rows)
     for key in sorted(enabled.intersection(('crs','zap'))):
-        record(state,key,data,len(rows))
+        record(state,key,data,len(rows),refs)
         state.setdefault('httpBatches',{})[key] = dict(checked=len(rows),at=state[key]['at'])
     web('rm','--',*names)
     state['queuedFiles']-=len(names)
 
 
-def record(state,key,data,count):
+def record(state,key,data,count,refs=None):
     alerts = detect(key,data) if count else []
+    if alerts and refs:
+        correlate(key, alerts, json.loads(data)['log']['entries'], refs)
     added = push(key,alerts)
     state[key] = dict(checked=count,alerts=len(alerts),added=added,at=int(time.time()))
 

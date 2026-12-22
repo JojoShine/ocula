@@ -155,7 +155,7 @@ function parseOne(provider:Provider,value:unknown):Input[]{
   }
 }
 
-export function parseAlerts(provider:Provider,text:string){
+export function parseAlerts(provider:Provider,text:string,refs?:Map<string,string>){
   let records:unknown[];
   const raw=text.trim();
   try{
@@ -176,7 +176,14 @@ export function parseAlerts(provider:Provider,text:string){
       const items=parseOne(provider,v);
       if(!items.length)skipped++;
       if(items.length+rows.length>500)throw new AlertError("每批最多 500 条告警，请分批提交");
-      for(const item of items)rows.push(normalize(provider,item));
+      for(const item of items){
+        const row=normalize(provider,item);
+        rows.push(row);
+        if(refs && items.length===1 && (provider==="crs"||provider==="zap") &&
+          v && typeof v==="object" && "_oculaRef" in v && typeof v._oculaRef==="string"){
+          refs.set(row.id,v._oculaRef);
+        }
+      }
     }catch(e){
       if(e instanceof z.ZodError)throw new AlertError("第 "+(i+1)+" 条记录不符合所选来源格式");
       throw e;

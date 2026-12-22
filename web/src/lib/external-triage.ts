@@ -1,4 +1,6 @@
-import { guidance, platformLevel } from "./external-guidance";
+import {getVaultTtlDays,storePersistentRawEvidence} from "./ephemeral-vault";
+import type {Capture} from "./external-capture";
+import { guidance, platformLevel, UTF8_WATCH, utf8Guide } from "./external-guidance";
 import { Prisma, type ExternalAlert } from "@prisma/client";
 import { reviewProbes } from "./probe-policy";
 import { record } from "./incident-notifications";
@@ -109,7 +111,17 @@ export async function dismissExternal(tx:Tx,id:string,actor:string){
   return {remaining,outcome,incidentId:item.id};
 }
 
-export async function linkExternal(tx:Tx,alert:ExternalAlert,endpointId:string,actor:string,automatic=false,visitId?:string) {
+// Keep observation counts and timestamps out of unresolved incidents on the same endpoint.
+export async function utf8Rule(tx:Tx,alert:ExternalAlert){
+  if(alert.provider!=="crs"||alert.ruleKey!=="941310")throw new AlertError("不支持此规则");
+  const code=UTF8_WATCH;
+  return tx.riskRule.upsert({where:{code},update:{},create:{
+    code,name:feedNames.crs+" · 941310",description:utf8Guide.signal,category:"external_alert",
+    mode:"observe",severity:"low",isBuiltin:false,remediation:utf8Guide.check+utf8Guide.action
+  }});
+}
+
+export async function linkExternal(tx:Tx,alert:ExternalAlert,endpointId:string,actor:string,automatic=false,visitId?:string,capture?:Capture & {watch:boolean}) {
   const endpoint=await tx.apiEndpoint.findFirst({where:{id:endpointId,asset:{inventoryExcluded:false,status:{not:"ignored"}}},include:{asset:true}});
   if(!endpoint)throw new AlertError("关联接口不存在或已被排除",409);
   const provider=providers.find(p=>p===alert.provider);
@@ -117,37 +129,48 @@ export async function linkExternal(tx:Tx,alert:ExternalAlert,endpointId:string,a
   const guide=guidance(provider,alert.ruleKey);
   const code=ruleCode(alert);
   const name=feedNames[provider]+" · "+alert.ruleKey;
-  const rule=await tx.riskRule.upsert({where:{code},update:{},create:{
+  const base=await tx.riskRule.upsert({where:{code},update:{},create:{
     code,name,description:guide.signal,
     remediation:guide.check+guide.action,
     category:"external_alert",mode:"enforce",severity:"low",isBuiltin:false,
   }});
-  if(!rule.enabled || rule.category!=="external_alert")throw new AlertError("该外部告警规则不可用",409);
+  const watch=automatic && capture?.watch===true;
+  if(watch && (!base.enabled || base.category!=="external_alert"))return null;
+  const rule=watch?await utf8Rule(tx,alert):base;
+  if(!rule.enabled || rule.category!=="external_alert"){
+    if(automatic)return null;
+    throw new AlertError("该外部告警规则不可用",409);
+  }
   const prior=await tx.riskFact.findUnique({where:{assetId_endpointId_ruleId:{
     assetId:endpoint.assetId,endpointId:endpoint.id,ruleId:rule.id}}});
   if(prior&&(prior.excludedAt||prior.status!=="observing"&&!ACTIVE_FACT_STATUSES.includes(prior.status))){
     if(automatic)return null;
     throw new AlertError("已有处置结论，请先复核原风险",409);
   }
-  if(rule.mode==="observe")await tx.riskRule.update({where:{id:rule.id},data:{mode:"enforce"}});
+  if(!watch && rule.mode==="observe")await tx.riskRule.update({where:{id:rule.id},data:{mode:"enforce"}});
   const changed=await tx.externalAlert.updateMany({where:{id:alert.id,status:"pending"},data:{status:"linked"}});
   if(!changed.count)throw new AlertError("告警状态已变化，请刷新重试",409);
   const occurredAt=alert.observedAt??alert.receivedAt;
   const {fact}=await new PrismaIngestStore(tx).upsertRiskFact({asset:endpoint.asset,endpoint,method:endpoint.method,
-    eventAuthType:"unknown",affectedRecords:1,occurredAt,rule:{...rule,mode:"enforce"},
-    titleOverride:guide.title+" · "+name+" ("+endpoint.method+" "+endpoint.normalizedPath+")",
-    severityOverride:platformLevel(provider,alert.ruleKey,alert.level)});
+    eventAuthType:"unknown",affectedRecords:1,occurredAt,rule:{...rule,mode:watch?"observe":"enforce"},
+    titleOverride:(watch?utf8Guide.title:guide.title)+" · "+name+" ("+endpoint.method+" "+endpoint.normalizedPath+")",
+    severityOverride:watch?"low":platformLevel(provider,alert.ruleKey,alert.level)});
   if(!fact)throw new AlertError("该风险已排除",409);
   await tx.riskFact.update({where:{id:fact.id},data:{source:"external",...(prior&&prior.firstSeenAt>occurredAt?{firstSeenAt:occurredAt}:{})}});
   const reason=[name,"来源等级 "+(sourceLabel[alert.level]??"未上报"),alert.observedAt?"事件时间":"接收时间",
-    visitId?"时间、目标和状态码唯一匹配访问记录":automatic?"接口唯一匹配":"管理员关联",
-    alert.matchContext??"未留存具体命中字段","影响待核实"].join(" · ");
-  await tx.factEvidence.create({data:{factId:fact.id,visitId,occurredAt,authType:"unknown",httpStatus:alert.httpStatus??0,
-    matchedCount:1,maskedRequestJson:{externalAlert:alert.id,receivedTime:!alert.observedAt,riskReview:{confidence:"suspected",reason}}}});
+    capture?"检测批次与访问 ID 精确匹配":visitId?"时间、目标和状态码唯一匹配访问记录":automatic?"接口唯一匹配":"管理员关联",
+    alert.matchContext??"未留存具体命中字段",watch?utf8Guide.signal:"影响待核实"].join(" · ");
+  const ttl=Math.min(1,getVaultTtlDays()||1);
+  const evidence=await tx.factEvidence.create({data:{factId:fact.id,visitId,occurredAt,authType:"unknown",httpStatus:alert.httpStatus??0,
+    agentId:capture?.agentId,matchedCount:1,maskedRequestJson:{
+      externalAlert:alert.id,receivedTime:!alert.observedAt,riskReview:{confidence:watch?"watch":"suspected",reason},
+      ...(capture&&{businessSnapshot:true,packetSnapshot:true,snapshotExpiresAt:Date.now()+ttl*86400000}),
+    }}});
+  if(capture)await storePersistentRawEvidence(evidence.id,capture.packet,tx,ttl);
   await pruneFactEvidences(tx,fact.id);
   await tx.externalAlert.update({where:{id:alert.id},data:{factId:fact.id}});
   await tx.auditLog.create({data:{actor,action:automatic?"external.autoLink":"external.link",targetType:"external_alert",
-    targetId:alert.id,detailJson:{factId:fact.id,endpointId,visitId}}});
+    targetId:alert.id,detailJson:{factId:fact.id,endpointId,visitId,...(watch&&{decision:"utf8_observation"})}}});
   return {factId:fact.id};
 }
 

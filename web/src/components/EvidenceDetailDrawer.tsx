@@ -67,6 +67,27 @@ function formatMaybeJson(raw: unknown): string {
   }
 }
 
+// Work only with the projection returned by the audited read. Never interpolate a detector log.
+function parameterPreview(packet:RawHttpPacketDTO,location?:string){
+  const key=/^请求参数 · ([A-Za-z0-9_]+)$/.exec(location??"")?.[1];
+  if(!key)return;
+  const matches:string[]=[];
+  function collect(v:unknown,depth=0){
+    if(depth>16 || !v || typeof v!=="object" || matches.length>1)return;
+    for(const [k,value] of Object.entries(v)){
+      if(k===key && (typeof value==="string"||typeof value==="number"))matches.push(String(value));
+      else collect(value,depth+1);
+    }
+  }
+  for(const text of [packet.queryString,packet.requestBody]){
+    if(!text)continue;
+    if(/^\s*[\[{]/.test(text)){
+      try{collect(JSON.parse(text));}catch{return;}
+    }else matches.push(...new URLSearchParams(text).getAll(key));
+  }
+  if(matches.length===1)return key+" = "+matches[0].slice(0,80);
+}
+
 export function EvidenceDetailDrawer({
   factId,
   endpointId,
@@ -96,6 +117,7 @@ export function EvidenceDetailDrawer({
   const [body, setBody] = useState<{ id: string; maskedRequestJson: unknown; maskedResponseSnippet: string | null }>();
   const [bodyError, setBodyError] = useState("");
   const evidenceId = evidence?.id;
+  const externalPacket = evidence?.external?.packetId;
   useEffect(() => {
     setBody(undefined);
     setBodyError("");
@@ -186,12 +208,14 @@ export function EvidenceDetailDrawer({
     const isCurrent = () => !controller.signal.aborted && seq === reqSeqRef.current;
     async function loadSnapshot(request:SnapshotRequest) {
       try {
-        if (request.mode !== "snapshot") {
+        if (request.mode !== "snapshot" || externalPacket) {
           // The endpoint API checks the current Agent and business scope for this exact evidence.
           const result = await apiFetch<{packet:RawHttpPacketDTO;expiresAt:string|null}>(
             `/api/v1/endpoints/${encodeURIComponent(endpointId)}/packets`,
             { method:"POST", signal:controller.signal, cache:"no-store",
-              body:JSON.stringify({evidenceId:request.id,mode:request.mode}) }
+              body:JSON.stringify({evidenceId:externalPacket??request.id,
+                mode:request.mode==="snapshot"?"masked":request.mode,
+                ...(externalPacket&&{externalEvidenceId:request.id})}) }
           );
           if (isCurrent() && !document.hidden) setRevealed({...request,packet:result.packet,expiresAt:result.expiresAt});
           return;
@@ -216,13 +240,14 @@ export function EvidenceDetailDrawer({
     }
     void loadSnapshot(requested);
     return () => controller.abort();
-  }, [factId, endpointId, selectedEvidenceId, hasSnapshot, requested, isFullRawSnapshot]);
+  }, [factId, endpointId, selectedEvidenceId, hasSnapshot, requested, isFullRawSnapshot, externalPacket]);
 
   if (!evidence || typeof document === "undefined") return null;
 
   const review = evidenceReview(evidence.summary);
   const shown = hasSnapshot && revealed?.id === evidence.id ? revealed.packet : null;
   const filtered = !!shown && hasPacket && revealed?.mode !== "snapshot";
+  const preview=shown&&evidence.external?parameterPreview(shown,evidence.external.location):undefined;
   const pendingAutoReveal = isFullRawSnapshot && !shown && (revealing || requested?.id === evidence.id);
   const personal = hasPacket && revealed?.mode==="personal" ? shown : null;
   const matches = personal ? visibleResponseMatches(personal.responseBody,evidence.matchedPaths) : [];
@@ -374,6 +399,15 @@ export function EvidenceDetailDrawer({
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
           {evidence.bulk && <BulkEvidence evidence={evidence} />}
+          {evidence.external && <section className="space-y-1.5 rounded-lg border border-slate-200 p-3 text-sm leading-6 dark:border-slate-800">
+            <h4 className="font-semibold">命中位置 · {evidence.external.location??"来源未提供具体字段"}</h4>
+            {preview&&<code className="block break-all rounded bg-slate-100 px-2 py-1 text-xs dark:bg-slate-900">{preview}</code>}
+            <p>{evidence.external.signal}</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">{evidence.external.check}</p>
+            {externalPacket&&<p className="text-xs text-cyan-700 dark:text-cyan-400">
+              {externalPacket===evidence.id?"仅保留送检的过滤字段，无法还原原始字节。":"按访问 ID 精确关联，沿用原快照的授权和保留期限。"}
+            </p>}
+          </section>}
           {feedbackNotice && (
             <div
               className={`flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-xs font-medium ${
@@ -393,7 +427,7 @@ export function EvidenceDetailDrawer({
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 font-semibold">
                   <ShieldCheck className="h-4 w-4 shrink-0 text-cyan-700 dark:text-cyan-400" />
-                  {hasPacket ? "请求与响应 · 加密保存" : hasBusiness ? "业务字段快照 · 加密保存" : storageLabel}
+                  {evidence.external?.source ?? (hasPacket ? "请求与响应 · 加密保存" : hasBusiness ? "业务字段快照 · 加密保存" : storageLabel)}
                   {!hasPacket && <TermTooltip termKey="ephemeral_plaintext" />}
                 </span>
                 <span className="rounded border border-cyan-300 bg-white/85 px-2 py-0.5 text-[11px] font-medium text-cyan-900 dark:border-cyan-800 dark:bg-cyan-950/80 dark:text-cyan-200">
@@ -413,13 +447,13 @@ export function EvidenceDetailDrawer({
                   {shown && revealed?.mode===mode ? "隐藏明文" : revealing && requested?.mode===mode ? "正在读取…" : mode==="business" ? "查看普通业务字段" : phones ? "查看敏感业务字段 · 核对手机号" : "查看敏感业务字段"}
                 </button>
               ))}
-              <ConfirmButton compact key={evidence.id} disabled={shredding || revealing} title="销毁原始快照？"
+              {(!externalPacket||externalPacket===evidence.id)&&<ConfirmButton compact key={evidence.id} disabled={shredding || revealing} title="销毁原始快照？"
                 target={requestMethod+" "+requestPath+" · "+formatDateTime(evidence.occurredAt)}
                 description="加密快照将永久删除，之后只能查看脱敏摘要，无法恢复完整报文。"
                 confirmLabel="销毁快照" onConfirm={()=>void handleShred()}>
                 <Trash2 className="h-3 w-3" />
                 {shredding ? "销毁中..." : "销毁原始快照"}
-              </ConfirmButton>
+              </ConfirmButton>}
             </div>
           ) : (
             <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-100/80 px-3.5 py-2.5 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-950/80 dark:text-slate-300">
@@ -487,8 +521,8 @@ export function EvidenceDetailDrawer({
           </p>}
           {bodyError ? <p role="alert" className="text-rose-500">{bodyError}</p> :
           body?.id !== evidence.id || pendingAutoReveal ? <p role="status">正在读取本条证据…</p> :
-          body.maskedRequestJson && typeof body.maskedRequestJson==="object" && "externalAlert" in body.maskedRequestJson ?
-            <p className="break-all text-sm leading-6">第三方告警 · {String(body.maskedRequestJson.externalAlert).slice(0,12)}<br/>{review?.reason} 本系统未保存第三方报文。</p> :
+          !shown && body.maskedRequestJson && typeof body.maskedRequestJson==="object" && "externalAlert" in body.maskedRequestJson ?
+            <p className="break-all text-sm leading-6">第三方告警 · {String(body.maskedRequestJson.externalAlert).slice(0,12)}<br/>{review?.reason}{hasPacket&&" 可选择上方查看脱敏报文核对本次请求。"}</p> :
           <RequestPacketView
             key={evidence.id}
             method={requestMethod}

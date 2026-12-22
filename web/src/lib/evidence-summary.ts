@@ -12,7 +12,7 @@ export async function evidenceSummaries(ids: string[]) {
         'fieldRefs', m->'fieldRefs', 'phoneStats', m->'phoneStats', 'passwordCheck', m->'passwordCheck',
         'behavior', CASE WHEN m ? 'behavior' THEN jsonb_build_object('reason', m#>'{behavior,reason}') END,
         'details', jsonb_build_object('missingHeaders', m#>'{details,missingHeaders}', 'versionLeaks', m#>'{details,versionLeaks}'),
-        'externalAlert', CASE WHEN m ? 'externalAlert' THEN true END,
+        'externalAlert', m->'externalAlert',
         'businessSnapshot', m->'businessSnapshot', 'packetSnapshot', m->'packetSnapshot',
         'snapshotExpiresAt', m->'snapshotExpiresAt', 'businessPendingUntil', m->'businessPendingUntil'
       )) AS meta

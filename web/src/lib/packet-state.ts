@@ -1,4 +1,5 @@
 export const missingLabels={
+  external:"仅外部摘要", uncollected:"已关联访问 · 无可用报文",
   expired:"报文已过期", pending:"等待补传", failed:"补传超时 · 未留存",
   summary:"仅有摘要", missing:"报文未留存", removed:"快照已移除",
 };
