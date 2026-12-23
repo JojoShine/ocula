@@ -8,6 +8,7 @@ import {
   type SecuritySignal,
 } from "../protocol";
 import { parseHarToIngestEvents } from "../detector";
+import { factCategory, factReview } from "../risk-review";
 import { SlidingWindowStore, ingestEvents } from "../ingest";
 import {
   BASIC_AUTH_MASK,
@@ -314,8 +315,8 @@ describe("Ocula V1.1 Web Security Rules & Signals", () => {
     windowStore = new SlidingWindowStore();
   });
 
-  it("exposes 36 built-in risk rules and valid protocol schemas", () => {
-    expect(BUILTIN_RISK_RULES).toHaveLength(36);
+  it("exposes 37 built-in risk rules and valid protocol schemas", () => {
+    expect(BUILTIN_RISK_RULES).toHaveLength(37);
     expect(WEAK_PASSWORD_SET.size).toBeGreaterThanOrEqual(100);
 
     const expectedNewCodes = [
@@ -331,6 +332,7 @@ describe("Ocula V1.1 Web Security Rules & Signals", () => {
       "SQL_ERROR_RESPONSE_LEAK",
       "PATH_TRAVERSAL_OR_LFI",
       "CMD_INJECTION_OR_SSRF",
+      "API_DOCS_REVIEW",
       "SENSITIVE_DEBUG_PATH_EXPOSED",
       "STACK_TRACE_LEAK",
     ];
@@ -687,6 +689,41 @@ describe("Ocula V1.1 Web Security Rules & Signals", () => {
     expect(store.riskFacts).toMatchObject([{status:"open",severity:"high"}]);
     await ingestEvents([event], {db, windowStore});
     expect(store.riskFacts).toMatchObject([{status:"open",severity:"high"}]);
+  });
+
+  it("ignores Swagger UI assets from current and older detectors without suppressing other signals", async () => {
+    for (const file of ["springfox.css", "springfox.js", "swagger-ui-standalone-preset.js", "assets/icon.png", "fonts/ui.WOFF2", "bundle%2Ejs?v=2"]) {
+      const rawPath = "/service/swagger-ui/" + file;
+      const signals = detectWebSecuritySignals({method:"GET", rawPath, statusCode:200});
+      expect(signals.map(s=>s.signalType)).not.toContain("sensitive_debug_path");
+      await ingestEvents([makeBaseEvent({method:"GET", rawPath, normalizedPath:rawPath, securitySignals:[
+        {signalType:"sensitive_debug_path", direction:"response_body", location:rawPath, sampleSnippet:"HTTP 200"},
+      ]})], {db,windowStore});
+    }
+    expect(store.riskFacts).toHaveLength(0);
+    const rawPath = "/swagger-ui/springfox.js";
+    await ingestEvents([makeBaseEvent({method:"GET", rawPath, normalizedPath:rawPath, securitySignals:[
+      {signalType:"sensitive_debug_path",direction:"response_body",location:rawPath,sampleSnippet:"HTTP 200"},
+      {signalType:"stack_trace_leak",direction:"response_body",location:"$.error",sampleSnippet:"Traceback"},
+    ]})], {db,windowStore});
+    expect(getTriggeredRuleCodes(store)).toEqual(["STACK_TRACE_LEAK"]);
+    await ingestEvents([makeBaseEvent({method:"GET", rawPath, normalizedPath:rawPath, findings:[
+      {direction:"response_body",jsonPath:"$raw",dataType:"private_key",level:"L4",matchedCount:1,maskedSample:"[redacted]"},
+    ]})],{db,windowStore});
+    expect(getTriggeredRuleCodes(store)).toContain("SECRET_KEY_RESPONSE_LEAK");
+    expect(getTriggeredRuleCodes(store)).not.toContain("SENSITIVE_DEBUG_PATH_EXPOSED");
+    expect(factReview({status:"confirmed",rule:{code:"SENSITIVE_DEBUG_PATH_EXPOSED"},endpoint:{normalizedPath:rawPath}}).reason).toContain("静态资源");
+  });
+
+  it("routes passive Swagger pages and spec paths to hardening, retaining independent configuration alerts", async () => {
+    for(const rawPath of ["/app/swagger-ui/index.html","/swagger-ui.html","/v3/api-docs","/swagger.json","/swagger-ui/.env"]){
+      const event=makeBaseEvent({method:"GET",rawPath,normalizedPath:rawPath});
+      event.securitySignals=detectWebSecuritySignals({method:"GET",rawPath,statusCode:200});
+      await ingestEvents([event],{db,windowStore});
+    }
+    expect(getTriggeredRuleCodes(store)).toEqual([...Array(4).fill("API_DOCS_REVIEW"),"SENSITIVE_DEBUG_PATH_EXPOSED"]);
+    expect(store.riskFacts.slice(0,4).every(f=>f.severity==="low")).toBe(true);
+    expect(factCategory("open","API_DOCS_REVIEW")).toBe("hardening");
   });
 
   it("10. SENSITIVE_DEBUG_PATH_EXPOSED: fires on 200 for /.env, /.git, /actuator, /swagger; skips 404", async () => {

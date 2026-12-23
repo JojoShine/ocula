@@ -376,10 +376,24 @@ export const BUILTIN_RISK_RULES: BuiltinRiskRuleSeed[] = [
       "避免调用系统 Shell 执行外部命令并升级存在 JNDI 漏洞的组件；对服务端出向 HTTP 请求实施目标域名/网段白名单，禁用内网与云元数据地址访问（启用 IMDSv2）。",
   },
   {
+    code: "API_DOCS_REVIEW",
+    name: "API 文档访问范围待核实",
+    description: "Swagger UI 或 OpenAPI 文档路径返回 HTTP 200。仅凭路径或页面不能确认接口定义泄露。",
+    category: "info_exposure",
+    severity: "low",
+    owaspApiTag: "API9:2023",
+    cveId: null,
+    inTheWild: false,
+    enabled: true,
+    isBuiltin: true,
+    ruleConfigJson: { signalType: "sensitive_debug_path", requireStatusCode: 200 },
+    remediation: "核对文档的预期访问范围。内部文档应对页面和接口定义同时实施访问控制，公开文档应移除内部接口及敏感示例。",
+  },
+  {
     code: "SENSITIVE_DEBUG_PATH_EXPOSED",
     name: "敏感配置或调试管理路径返回 200 暴露",
     description:
-      "敏感配置文件或调试管理端点（如 /.env、/.git、/actuator、/swagger、/phpinfo、/druid、/debug/pprof 等）返回 HTTP 200 响应，极易导致密钥泄露或后台未授权接管。",
+      "敏感配置文件或调试管理端点（如 /.env、/.git、/actuator、/phpinfo、/druid、/debug/pprof 等）返回 HTTP 200 响应，极易导致密钥泄露或后台未授权接管。",
     category: "info_exposure",
     severity: "high",
     owaspApiTag: "API9:2023",
@@ -392,7 +406,7 @@ export const BUILTIN_RISK_RULES: BuiltinRiskRuleSeed[] = [
       requireStatusCode: 200,
     },
     remediation:
-      "在生产环境关闭 Swagger、Actuator、pprof 等调试端点，在反向代理/网关层禁止访问 /.env、/.git 等敏感隐藏路径，并立即轮换可能泄露的凭据。",
+      "在生产环境关闭 Actuator、pprof 等调试端点，在反向代理/网关层禁止访问 /.env、/.git 等敏感隐藏路径，并立即轮换可能泄露的凭据。",
   },
   {
     code: "STACK_TRACE_LEAK",
@@ -417,7 +431,7 @@ export const BUILTIN_RISK_RULES: BuiltinRiskRuleSeed[] = [
     code: "ACTIVE_SENSITIVE_EXPOSURE",
     name: "主动探测发现高危敏感文件或调试后台暴露",
     description:
-      "主动只读安全自查发现 /.git/config、/.env、/actuator/env、/swagger-ui.html、/druid、/nacos、/phpinfo.php 等高危敏感文件或调试管理后台对外可访问且内容特征匹配。",
+      "主动只读安全自查发现 /.git/config、/.env、/actuator/env、/druid、/nacos、/phpinfo.php 等高危敏感文件或调试管理后台对外可访问且内容特征匹配。",
     category: "active_exposure",
     severity: "high",
     owaspApiTag: "API9:2023",

@@ -49,7 +49,7 @@ export function Machines({id,state,change,agent=false}:Props & {agent?:boolean})
     const key="checked_"+n.id;
     return {id:n.id,name:n.name,status:agent?"统一 Agent · 在线":"主机正常",summary:n.ip+" · "+n.scope,detail:<>
       <p>{n.ip} · Linux amd64 · {n.source}</p>
-      {agent?<Numbers values={[["Agent 版本","0.5.12"],["近 5 分钟",n.rate],["采集丢包","0%"]]}/>:
+      {agent?<Numbers values={[["Agent 版本","0.5.13"],["近 5 分钟",n.rate],["采集丢包","0%"]]}/>:
         <Numbers values={[["CPU",n.cpu+"%"],["内存",n.memory+"%"],["网络延迟",n.latency+" ms"]]}/>}
       <section className="space-y-3">
         <h3 className="font-semibold">{agent?"采集质量":"主机资源"}</h3>

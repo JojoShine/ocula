@@ -18,6 +18,7 @@ import {
 import { RiskStatistics } from "./RiskStatistics";
 import { externalName, UTF8_WATCH } from "@/lib/external-guidance";
 import { AlertExplanation } from "./ExternalAlertsPanel";
+import { stages } from "@/lib/incident-workflow";
 import type { OverviewTabProps } from "./OverviewTab";
 import { EndpointPackets } from "./EndpointPackets";
 import { missingLabels } from "@/lib/packet-state";
@@ -49,6 +50,7 @@ import {
 } from "@/lib/ui-types";
 
 export interface FactsTabProps {
+  onIncident?:(id:string)=>void;
   onNavigateTab?: OverviewTabProps["onNavigateTab"];
   initialConfirmed?: boolean;
   attemptsOnly?: boolean;
@@ -70,6 +72,7 @@ interface FactItem extends FactListItemDTO {
 type EvidenceItem = FactEvidenceDTO;
 
 interface FactDetailDTO extends FactItem {
+  incidents?:{id:string;stage:string;businessName:string}[];
   rule: FactItem["rule"] & {
     description: string;
     remediation: string;
@@ -180,6 +183,7 @@ const STATUS_BADGE: Record<string, string> = {
 };
 
 export function FactsTab({
+  onIncident,
   onNavigateTab,
   initialFactId,
   externalAlertId,
@@ -472,7 +476,7 @@ export function FactsTab({
         }
         setFeedback({
           type: "ok",
-          text: "已标记为误报并移出风险视图（原始审计证据已保留）",
+          text: "已标记误报，审计证据已保留。系统每分钟核对关联事件。",
         });
         await loadFacts(
           clearingFocus
@@ -482,7 +486,7 @@ export function FactsTab({
       } else {
         setFeedback({
           type: "ok",
-          text: verification?.step==="failed" ? "已登记复核未通过，继续整改" : `状态已更新为「${STATUS_LABEL[nextStatus]}」`,
+          text: verification?.step==="failed" ? "已登记复核未通过，继续整改" : `状态已更新为「${STATUS_LABEL[nextStatus]}」`+(["fixed","accepted"].includes(nextStatus)?"，系统每分钟核对关联事件。":""),
         });
         await Promise.all([loadFacts(), loadDetail(targetId)]);
       }
@@ -881,6 +885,11 @@ export function FactsTab({
                       <p className="text-xs leading-5 text-slate-500 dark:text-slate-400">同一路径的同类命中已合并展示。下方证据和处置操作仅针对选中的端口记录。</p>
                     </div>
                   )}
+                  {onIncident && detail.incidents?.map(incident=><button type="button" key={incident.id}
+                    className="block break-all text-left text-xs text-cyan-700 hover:underline dark:text-cyan-300"
+                    onClick={()=>onIncident(incident.id)}>
+                    关联事件 · {incident.businessName} · {incident.id.slice(-8)} · {stages[incident.stage]} →
+                  </button>)}
                   {guide&&<AlertExplanation provider={guide.provider} rule={guide.key} watch={detail.rule.code===UTF8_WATCH}/>}
                   {detail.review && (
                     <div className="text-sm leading-6 text-slate-600 dark:text-slate-300">

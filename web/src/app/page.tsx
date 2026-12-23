@@ -274,6 +274,7 @@ export default function HomePage() {
     setRefreshKey((k) => k + 1);
   }, []);
 
+  const openIncident=(id:string)=>{setIncidentScope(undefined);setIncidentId(id);setActiveTab("incidents");};
   if (authLoading) {
     return (
       <main className="flex min-h-screen flex-col items-center justify-center bg-slate-50 px-6 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -370,11 +371,12 @@ export default function HomePage() {
       {activeTab === "ip-guard" && !role && <IpGuardTab/>}
       {activeTab === "external-alerts" && !role && <ThirdPartyAlertsTab onFact={handleSelectFact}/>}
       {activeTab==="attack-attempts" && !role &&
-        <FactsTab key={"attempts-"+refreshKey} attemptsOnly onNavigateTab={handleSidebarTabChange}/>}
+        <FactsTab key={"attempts-"+refreshKey} attemptsOnly onIncident={openIncident} onNavigateTab={handleSidebarTabChange}/>}
       {activeTab === "facts" && (
         <FactsTab
           key={`facts-${factNavigation.factId ?? "first"}-${factNavigation.ruleCode ?? ""}-${factNavigation.focusFromGraph ? "graph" : "default"}-${refreshKey}`}
           onNavigateTab={handleNavigateTab}
+          onIncident={openIncident}
           initialConfirmed={priorityView && !factNavigation.factId && !factNavigation.ruleCode}
           initialFactId={factNavigation.factId}
           externalAlertId={factNavigation.externalAlertId}
@@ -397,7 +399,7 @@ export default function HomePage() {
       {activeTab === "network" && <NetworkTab key={refreshKey} username={username}
         onConfigure={configureSessions} />}
       {activeTab === "attack-events" && <AttackEventsTab initialImpact={priorityView} key={refreshKey} onFact={handleSelectFact}
-        onIncident={id=>{setIncidentScope(undefined);setIncidentId(id);setActiveTab("incidents");}}/>}
+        onIncident={openIncident}/>}
       {activeTab === "scans" && (
         <ActiveScanTab
           key={`scans-${refreshKey}`}

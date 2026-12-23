@@ -1,3 +1,5 @@
+export const STATIC_EXTENSION = /\.(?:[cm]?js|css|png|jpe?g|webp|avif|svg|gif|ico|bmp|woff2?|ttf|otf|eot|wasm)$/i;
+
 export const resourceLabels = {
   api:"API 接口", static:"静态资源", page:"网页", file:"文件", missing:"未证实路径",
 };
@@ -35,7 +37,7 @@ export function classify(row:{
   if (signal==="api" || signal==="page" || signal==="file" || signal==="static") return signal;
   // Legacy records merge keys from success and error responses.
   if (Array.isArray(row.responseKeysJson) && row.responseKeysJson.length && codes.every(code=>/^2\d\d$|^304$/.test(code))) return "api";
-  if (/\.(?:[cm]?js|css|png|jpe?g|webp|avif|svg|gif|ico|bmp|woff2?|ttf|otf|eot|wasm)$/i.test(path)) return "static";
+  if (STATIC_EXTENSION.test(path)) return "static";
   if (/\.x?html?$/i.test(path)) return "page";
   if (/\.(?:pdf|zip|gz|tgz|tar|rar|7z|docx?|xlsx?|pptx?|mp[34]|webm|mov|wav|avi|apk|dmg)$/i.test(path)) return "file";
   return "api";

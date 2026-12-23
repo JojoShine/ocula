@@ -1,3 +1,4 @@
+import { STATIC_EXTENSION } from "./endpoint-kind";
 import type {
   AuthType,
   FindingDirection,
@@ -193,8 +194,18 @@ const CMD_INJECTION_OR_SSRF_PATTERNS: RegExp[] = [
 
 const SENSITIVE_DEBUG_PATH_PATTERNS: RegExp[] = [
   /(?:^|\/)(?:\.env(?:\.[a-z0-9_-]+)?|\.git(?:\/(?:config|head|index|logs\/head))?|\.svn\/entries|\.hg\/|\.ds_store|\.htaccess|\.htpasswd)(?:$|\/)/i,
-  /(?:^|\/)(?:actuator(?:\/[a-z0-9_-]+)*|swagger(?:-ui(?:\.html)?|\.json|\.yaml|\/.*)?|v[23]\/api-docs|openapi\.(?:json|yaml)|api-docs|phpinfo(?:\.php)?|druid(?:\/(?:index|login|sql)\.html)?|debug\/pprof(?:\/.*)?|__debug__|elmah\.axd|server-status|wp-config\.php(?:\.bak)?|config\.php\.bak|backup\.(?:sql|zip|tar\.gz))(?:$|\/)/i,
+  /(?:^|\/)(?:actuator(?:\/[a-z0-9_-]+)*|phpinfo(?:\.php)?|druid(?:\/(?:index|login|sql)\.html)?|debug\/pprof(?:\/.*)?|__debug__|elmah\.axd|server-status|wp-config\.php(?:\.bak)?|config\.php\.bak|backup\.(?:sql|zip|tar\.gz))(?:$|\/)/i,
 ];
+
+const DOCS_PATH = /(?:^|\/)(?:swagger(?:-ui(?:\.html)?|\.(?:json|ya?ml))?|(?:v[23]\/)?api-docs|openapi\.(?:json|ya?ml))(?:$|\/)/i;
+
+// A more specific debug path (e.g. a hidden config file) takes precedence over its parent.
+export function apiDocsPath(rawPath:string): "asset" | "docs" | undefined {
+  const path = safeDecode(extractPathname(rawPath));
+  if (!DOCS_PATH.test(path) || matchFirstPattern(path, SENSITIVE_DEBUG_PATH_PATTERNS)) return;
+  if (/\/swagger(?:-ui)?\//i.test(path) && !path.includes("/.") && STATIC_EXTENSION.test(path)) return "asset";
+  return "docs";
+}
 
 const STACK_TRACE_PATTERNS: RegExp[] = [
   /Traceback \(most recent call last\):/i,
@@ -397,7 +408,7 @@ export function detectWebSecuritySignals(input: WebSecurityDetectInput): Securit
     const debugMatch =
       matchFirstPattern(pathname, SENSITIVE_DEBUG_PATH_PATTERNS) ??
       matchFirstPattern(decodedPathname, SENSITIVE_DEBUG_PATH_PATTERNS);
-    if (debugMatch) {
+    if (debugMatch || apiDocsPath(pathname) === "docs") {
       addSignal("sensitive_debug_path", "response_body", pathname, `${input.method.toUpperCase()} ${pathname} -> 200`);
     }
   }

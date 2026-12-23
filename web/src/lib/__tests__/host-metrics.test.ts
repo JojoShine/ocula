@@ -1,6 +1,14 @@
 import { expect, it } from "vitest";
 import { hostSnapshot, usage, stampHost, freshHost } from "../host-metrics";
 
+it("accepts local mount capacities and keeps host readings if the optional list is invalid", () => {
+  const host = {interface:"",disk:"",values:{cores:8},mounts:[{path:"/data",total:2 ** 40}]};
+  expect(hostSnapshot({host})?.mounts).toEqual(host.mounts);
+  const invalid = hostSnapshot({host:{...host,mounts:[{path:"/",total:-1}]}});
+  expect(invalid?.mounts).toBeUndefined();
+  expect(invalid?.values.cores).toBe(8);
+});
+
 it("handles older and malformed heartbeats", () => {
   expect(hostSnapshot({ queued: 1 })).toBeNull();
   expect(hostSnapshot({ host: { values: { cpuPct: "50" } } })).toBeNull();

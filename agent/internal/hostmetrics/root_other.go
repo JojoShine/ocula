@@ -2,4 +2,4 @@
 
 package hostmetrics
 
-func rootUsage(map[string]float64) {}
+func filesystemUsage(*Snapshot) {}

@@ -51,10 +51,17 @@ export function startHostMonitor() {
         nextAnalysis=Date.now()+60000;
         try {
           await analyzeObservations();
-          await runBaselines();
-          await replayBaselines();
         } catch(e) {
-          console.warn("[ocula] observation or baseline analysis unavailable",e instanceof Error?e.name:"unknown");
+          console.warn("[ocula] observation analysis unavailable",e instanceof Error?e.name:"unknown");
+          return;
+        }
+        // A failed window must not starve corrections for previously committed windows.
+        for(const [task,runTask] of [["baseline",runBaselines],["baseline replay",replayBaselines]] as const){
+          try {
+            await runTask();
+          } catch(e) {
+            console.warn("[ocula] "+task+" unavailable",e instanceof Error?e.name:"unknown");
+          }
         }
       }
     }

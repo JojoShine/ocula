@@ -20,6 +20,12 @@ type Config struct {
 type Snapshot struct {
 	Config
 	Values map[string]float64 `json:"values"`
+	Mounts []Mount            `json:"mounts,omitempty"`
+}
+
+type Mount struct {
+	Path  string `json:"path"`
+	Total uint64 `json:"total"`
 }
 
 type sampler struct {
@@ -46,7 +52,7 @@ func New(config *Config) func() *Snapshot {
 	s := sampler{fs: os.DirFS("/"), config: c}
 	return func() *Snapshot {
 		result := s.sample(time.Now())
-		rootUsage(result.Values)
+		filesystemUsage(result)
 		return result
 	}
 }

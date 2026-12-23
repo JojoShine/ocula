@@ -14,6 +14,7 @@ const { mockPrisma, mockIngestEvents } = vi.hoisted(() => ({
     asset: { findUnique: vi.fn(), update: vi.fn(), findUniqueOrThrow: vi.fn() },
     apiEndpoint: { findMany: vi.fn(), updateMany: vi.fn() },
     factEvidence: { findFirst: vi.fn() },
+    incident: { findMany: vi.fn() },
     knowledgeLink: { findUnique: vi.fn() },
     evidenceVault: { findUnique: vi.fn(), findMany: vi.fn(), deleteMany: vi.fn() },
     sensitiveField: { findMany: vi.fn() },
@@ -205,6 +206,7 @@ describe("Ocula /api/v1 Route Handlers", () => {
     });
     mockPrisma.evidenceVault.findMany.mockResolvedValue([{evidenceId:"ev_raw_1",expiresAt:null}]);
 
+    mockPrisma.incident.findMany.mockResolvedValue([{id:"case",stage:"working",businessName:"测试"}]);
     const res = await factDetailGet(
       new Request("https://console.example.test/api/v1/facts/fact_raw_1", {
         headers: { cookie: `${SESSION_COOKIE_NAME}=${session}` },
@@ -216,6 +218,7 @@ describe("Ocula /api/v1 Route Handlers", () => {
     expect(res.headers.get("cache-control")).toBe("no-store");
     const body = await res.json();
     expect(body.fact.knowledge).toBeNull();
+    expect(body.fact.incidents).toEqual([{id:"case",stage:"working",businessName:"测试"}]);
     expect(body.fact.evidences).toHaveLength(2);
     expect(mockPrisma.riskFact.findUnique.mock.calls[0][0].include.evidences.select).not.toHaveProperty("maskedRequestJson");
     expect(mockPrisma.riskFact.findUnique.mock.calls[0][0].include.evidences.select).not.toHaveProperty("maskedResponseSnippet");

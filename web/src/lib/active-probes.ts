@@ -285,6 +285,20 @@ interface ExposureProbeDef {
   match: (body: string, headers: Headers) => boolean;
 }
 
+// Only downgrade an existing probe hit. A version string alone can also occur in an error page.
+function hasApiOperations(body: string): boolean {
+  let spec: unknown;
+  try { spec = JSON.parse(body); } catch { return false; }
+  if (!spec || typeof spec !== "object" || !("paths" in spec) ||
+    !spec.paths || typeof spec.paths !== "object" || Array.isArray(spec.paths)) return false;
+  const version = ("openapi" in spec && typeof spec.openapi === "string" && spec.openapi.startsWith("3.")) ||
+    ("swagger" in spec && typeof spec.swagger === "string" && spec.swagger.startsWith("2."));
+  return version && Object.entries(spec.paths).some(([path, item]) =>
+    path.startsWith("/") && item && typeof item === "object" &&
+    Object.entries(item).some(([method, operation]) => /^(get|put|post|delete|options|head|patch|trace)$/.test(method) &&
+      operation && typeof operation === "object" && !Array.isArray(operation)));
+}
+
 const EXPOSURE_PROBES: ExposureProbeDef[] = [
   { path: "/.git/config", label: "Git 仓库配置暴露", severity: "critical", match: (b) => /\[core\]|\[remote\s+"/i.test(b) },
   { path: "/.env", label: "环境变量文件 (.env) 暴露", severity: "critical", match: (b) => /^[A-Z0-9_]{3,}\s*=/m.test(b) },
@@ -328,14 +342,19 @@ export async function runExposureProbes(
     if (!res || res.status !== 200) continue;
     if (matchesBaseline(baseline, res.status, res.body, res.byteLength)) continue;
     if (!probe.match(res.body, res.headers)) continue;
+    const ui = probe.path.startsWith("/swagger-ui");
+    const spec = probe.path.endsWith("/api-docs");
+    const review = ui || (spec && !hasApiOperations(res.body));
 
     findings.push(
       attachRawSnapshot(
         {
-          ruleCode: "ACTIVE_SENSITIVE_EXPOSURE",
-          severity: probe.severity,
-          title: `${probe.label} (${probe.path})`,
-          summary: `只读探测命中 ${probe.path}（HTTP 200），已排除 SPA 假 200 基线且内容特征匹配。`,
+          ruleCode: review ? "API_DOCS_REVIEW" : "ACTIVE_SENSITIVE_EXPOSURE",
+          severity: review ? "low" : probe.severity,
+          title: `${review ? "API 文档访问范围待核实" : spec ? "未携带凭据可读取 API 定义，公开范围待核实" : probe.label} (${probe.path})`,
+          summary: review ? (ui ? "仅识别到 Swagger UI 页面，无法证明接口定义泄露。" : "仅匹配到文档特征，未能核实接口定义或响应不完整。")
+            : spec ? "本次请求未携带凭据，响应包含 API 路径与操作。请确认是否允许公开访问。"
+            : `只读探测命中 ${probe.path}（HTTP 200），已排除 SPA 假 200 基线且内容特征匹配。`,
           path: probe.path,
           method: "GET",
           statusCode: res.status,

@@ -1,9 +1,14 @@
 import { z } from "zod";
 
 const metric = z.number().finite().nonnegative().optional();
+export const hostMount = z.object({
+  path: z.string().min(2).max(256).regex(/^\/[^\x00-\x1f\x7f]+$/),
+  total: z.number().int().positive().safe(),
+});
 const snapshot = z.object({
   interface: z.string().max(63),
   disk: z.string().max(63),
+  mounts: z.array(hostMount).max(32).optional().catch(undefined),
   values: z.object({
     cores: metric, cpuPct: z.number().min(0).max(100).optional(),
     load1: metric, load5: metric, load15: metric,

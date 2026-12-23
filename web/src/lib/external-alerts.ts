@@ -10,6 +10,8 @@ export class AlertError extends Error {
   constructor(message:string,readonly status=400){super(message);}
 }
 export const digest=(v:string)=>createHash("sha256").update(v).digest("hex");
+export const externalRuleCode=(a:{provider:string;ruleKey:string})=>
+  "EXT_FEED_"+a.provider.toUpperCase()+"_"+digest(a.ruleKey).slice(0,24).toUpperCase();
 const scalar=z.union([z.string().max(256),z.number().finite()]).transform(String);
 const code=scalar.pipe(z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,95}$/))
   .refine(s=>!s.includes("://")&&!/[a-zA-Z0-9]{40,}/.test(s));

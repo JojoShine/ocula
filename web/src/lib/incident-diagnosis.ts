@@ -86,12 +86,13 @@ async function networkEvidence(businessId:string,at:number,monitorIds:string[]) 
 
 export async function incidentDiagnosis(item:Incident & {signals:ReviewedSignal[]},scope?:string[]) {
   const {businessId,signals}=item;
+  const gatewayTips=signals.some(s=>s.kind==="gateway")?["对照网关错误日志，检查上游服务监听端口、连接拒绝及超时。没有新请求时无法确认恢复。"]:[];
   const riskCodes=signals.flatMap(s=>s.kind==="external"?["EXT_FEED_"]:s.kind==="risk"?[s.review?.code??"unknown"]:[]);
   const peak=signals.filter(s=>s.kind==="traffic").sort((a,b)=>(b.failures??0)-(a.failures??0))[0];
   const end=peak?.observedAt??item.lastSeenAt;
   if (businessId.startsWith("unassigned:")) return {
     at:+end,since:+end-windowMs,current:null,before:null,network:[],paths:[],versions:[],changes:[],
-    tips:[...riskGuidance(riskCodes),"暂未确定业务归属，请从事件时间线核对告警或风险证据。确认接口归属后，可在业务系统中配置匹配规则。"],
+    tips:[...gatewayTips,...riskGuidance(riskCodes),"暂未确定业务归属，请从事件时间线核对告警或风险证据。确认接口归属后，可在业务系统中配置匹配规则。"],
   };
   const start=new Date(+end-windowMs);
   const [trend,changes,allEdges]=await Promise.all([
@@ -129,5 +130,5 @@ export async function incidentDiagnosis(item:Incident & {signals:ReviewedSignal[
     downstream:[...new Set(downstream.map(o=>o.receiver))],
     sensitiveGrowth:!!before && !!current && current.sensitive>=Math.max(20,3*before.sensitive),
   });
-  return {at:+end,since:+since,...trend,network,paths,versions:cohorts,tips,changes:changes.map(c=>({...c,at:c.at.toISOString()}))};
+  return {at:+end,since:+since,...trend,network,paths,versions:cohorts,tips:[...gatewayTips,...tips],changes:changes.map(c=>({...c,at:c.at.toISOString()}))};
 }

@@ -50,8 +50,10 @@ export function pairErrors(rows:ErrorObservation[]){
     const used=new Set<string>();
     // Prefer an exact size before allowing the framing of one HTTP chunk.
     // Nginx logs the size line and trailing CRLFs, while the parser reads decoded bytes.
-    for(const offset of [0,1,-1]){
-      for(const second of seconds){
+    // Reserve same-second matches first. Then consume the oldest eligible log
+    // before it expires, leaving later logs available for the next burst.
+    for(const offsets of [[0],[-1,1]]){
+      for(const second of seconds)for(const offset of offsets){
         const wire=group.get(second)!.wire, logs=group.get(second+offset)?.logs;
         if(!wire.length || !logs?.length || new Set(logs.map(l=>l.source)).size!==1)continue;
         const peers=new Set(wire.map(w=>w.ip).filter(Boolean));

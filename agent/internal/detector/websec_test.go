@@ -324,6 +324,11 @@ func TestAllTenWebSecuritySignals(t *testing.T) {
 
 	// 9. sensitive_debug_path
 	t.Run("sensitive_debug_path", func(t *testing.T) {
+		for _, file := range []string{"springfox.css", "springfox.js", "swagger-ui-standalone-preset.js", "assets/icon.png", "fonts/ui.WOFF2", "bundle%2Ejs?v=2"} {
+			if _, ok := matchSensitiveDebugPath("/app/swagger-ui/" + file); ok {
+				t.Errorf("unexpected debug path hit for %q", file)
+			}
+		}
 		paths := []string{
 			"/.env",
 			"/.git/config",

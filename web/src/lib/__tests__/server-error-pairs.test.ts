@@ -28,3 +28,15 @@ it("keeps incompatible observations, ambiguous peers and independent streams sep
   expect(pairErrors([row("w",1000),row("w2",1200,{ip:"192.0.2.2"}),row("l",1000)]).size).toBe(0);
   expect(pairErrors([row("w",1000),row("l",1000),row("l2",1000,{source:"log:two"})]).size).toBe(0);
 });
+
+it("reserves later masked access logs for retries with no earlier match",()=>{
+  const img={method:"GET",bytes:173,httpStatus:502};
+  const wire={...img,resourceKind:"static",normalizedPath:"/icons/aaa012345678901234567.png"};
+  const log={...img,normalizedPath:"/icons/{redacted}"};
+  const burst=(n:number,ms:number,network:boolean)=>Array.from({length:n},(_,i)=>
+    row((network?"w":"l")+ms+"-"+i,ms,network?wire:log));
+  const rows=[...burst(10,53000,false),...burst(5,55000,false),...burst(2,53395,true),
+    ...burst(6,54108,true),...burst(1,55693,true),...burst(3,56403,true)];
+  expect(pairErrors(rows).size).toBe(12);
+  expect(new Set(pairErrors(rows.reverse()).values()).size).toBe(12);
+});

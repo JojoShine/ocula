@@ -1,3 +1,4 @@
+import { isGateway } from "./alert-providers";
 import { externalName } from "./external-guidance";
 import { flushAlertMail } from "./alert-mail";
 import { flushMail, flushDiscoveryMail } from "./incident-mail";
@@ -8,7 +9,8 @@ import { externalSignal, reconcileAlerts } from "./external-triage";
 import { getAdminCredentials } from "./auth";
 import type { Incident, Prisma } from "@prisma/client";
 import { assignEndpoint, businessRule } from "./business";
-import { aggregateTraffic, thresholds, type HealthEndpoint } from "./business-health";
+import { ATTACK_RULES } from "./risk-review";
+import { aggregateTraffic, windowMs, thresholds, type HealthEndpoint } from "./business-health";
 import { businessEndpoints, visitBuckets } from "./business-traffic";
 import { ACTIONABLE_FACT_WHERE } from "./fact-eligibility";
 import { active as activeAlerts } from "./alert-scope";
@@ -45,8 +47,10 @@ async function observations(tx:Prisma.TransactionClient, at:Date) {
     return id;
   };
   for (const g of await reconcileAlerts(tx,at)) {
-    signals.push({...noTraffic,businessId:unassigned(g.host,g.key),kind:"external",sourceId:g.key,fingerprint:"external:"+g.key,
-      reopenCount:null,resource:null,endpoints:[],openedAt:g.first,lastSeenAt:g.last,...externalSignal(g)});
+    const gateway=isGateway(g);
+    const targets=gateway&&g.endpointId?[g.method+" "+g.host+(g.port?":"+g.port:"")+g.path]:[];
+    signals.push({...noTraffic,businessId:unassigned(g.host,g.key),kind:gateway?"gateway":"external",sourceId:g.key,fingerprint:"external:"+g.key,
+      reopenCount:null,resource:null,endpoints:targets,openedAt:g.first,lastSeenAt:g.last,...externalSignal(g)});
   }
   for (const {system,current,previousRate,abnormalWindows,paths} of rows) {
     if (current.known<thresholds.known) pending.add(system.id);
@@ -63,9 +67,25 @@ async function observations(tx:Prisma.TransactionClient, at:Date) {
   const facts = await tx.riskFact.findMany({where:ACTIONABLE_FACT_WHERE,select:{
     id:true,title:true,endpointId:true,severity:true,firstSeenAt:true,lastSeenAt:true,source:true,
     endpoint:{select:{method:true,normalizedPath:true,observedPort:true,asset:{select:{host:true}}}},
-    occurrenceCount:true,reopenCount:true,rule:{select:{name:true}},
+    status:true,occurrenceCount:true,reopenCount:true,rule:{select:{name:true,code:true}},
   }});
+  // Silence is meaningful only when this endpoint still has complete traffic samples.
+  const attempts=facts.filter(f=>f.status!=="confirmed"&&ATTACK_RULES.includes(f.rule.code)&& +f.lastSeenAt<=+at-2*windowMs);
+  const sampled=async(end:number)=>new Set((await tx.apiVisit.groupBy({by:["endpointId"],where:{
+    endpointId:{in:attempts.map(f=>f.endpointId)},incomplete:false,httpStatus:{not:null},
+    occurredAt:{gt:new Date(end-windowMs),lte:new Date(end)}}})).map(v=>v.endpointId));
+  const quiet=new Set<string>();
+  if(attempts.length){
+    const recent=await sampled(+at),previous=await sampled(+at-windowMs);
+    for(const f of attempts)if(recent.has(f.endpointId)&&previous.has(f.endpointId))quiet.add(f.id);
+    if(quiet.size){
+      await tx.riskFact.updateMany({where:{id:{in:[...quiet]},status:{in:["open","reopened"]}},data:{status:"observing"}});
+      await tx.auditLog.createMany({data:attempts.filter(f=>quiet.has(f.id)).map(f=>({actor:"系统",action:"fact.attackQuiet",
+        targetType:"risk_fact",targetId:f.id,detailJson:{previousStatus:f.status,cycle:f.reopenCount,occurrenceCount:f.occurrenceCount,nextStatus:"observing"}}))});
+    }
+  }
   for (const f of facts) {
+    if(quiet.has(f.id))continue;
     const endpoint = endpoints.get(f.endpointId);
     const host=f.endpoint.asset.host;
     const guide=f.source==="external"&&externalName(f.rule.name);
@@ -127,6 +147,7 @@ export async function syncIncidents(now=Date.now()) {
     // Manually closed incidents still consume their ongoing signals until the episode ends.
     const open = await tx.incident.findMany({where:{endedAt:null},include:{signals:{where:{endedAt:null}}}});
     const remaining = [];
+    const recurring=new Map<string,string>();
     for (let incident of open) {
       // Start the response clock for active incidents carried over from before workflow support.
       if (incident.stage==="pending" && !incident.dueAt && !incident.assignee) {
@@ -138,11 +159,16 @@ export async function syncIncidents(now=Date.now()) {
       let active = false;
       let latest = incident.lastSeenAt;
       for (const old of incident.signals) {
-        const key = identity(incident.businessId,old.kind,old.sourceId);
+        // Keep the original case and its dispositions when reclassifying a live Sigma signal.
+        const gatewayKey=identity(incident.businessId,"gateway",old.sourceId);
+        const key = old.kind==="external" && incoming.has(gatewayKey)?gatewayKey:identity(incident.businessId,old.kind,old.sourceId);
         const next = incoming.get(key);
         const update = signalUpdate(old,next,pending.has(incident.businessId),at);
         if (update) await tx.incidentSignal.update({where:{id:old.id},data:update});
-        if (update && "endedAt" in update) continue;
+        if (update && "endedAt" in update) {
+          if(next&&next.kind==="risk")recurring.set(key,incident.id);
+          continue;
+        }
         incoming.delete(key);
         active=true;
         if (next && next.lastSeenAt>latest) latest=next.lastSeenAt;
@@ -150,10 +176,13 @@ export async function syncIncidents(now=Date.now()) {
       if (!active || latest>incident.lastSeenAt) await tx.incident.update({
         where:{id:incident.id},data:{lastSeenAt:latest,endedAt:active?null:at,...(!active && {revision:{increment:1}})},
       });
-      if (!active) await record(tx,incident,"inactive",incident.stage==="closed"?"手动结案后，所有信号已结束":"所有信号已结束，请核实修复并开始恢复观察",at);
+      if (!active) await record(tx,incident,"inactive",incident.stage==="closed"?"手动结案后，所有信号已结束":"所有信号已结束，将核对关联风险和恢复条件",at);
       if (active && incident.stage!=="closed") remaining.push({...incident,lastSeenAt:latest});
     }
-    for (const batch of correlate([...incoming.values()],remaining)) {
+    const fresh:Observation[]=[],reopened:Observation[]=[];
+    for(const [key,s] of incoming)(recurring.has(key)?reopened:fresh).push(s);
+    // Never attach a recurrence to the still-active case that contains its prior cycle.
+    for (const batch of [...correlate(fresh,remaining),...correlate(reopened,[])]) {
       const business = systems.find(s=>s.id===batch.businessId)!;
       const rows = batch.signals.map(({businessId:_,...s})=>({...s,observedAt:s.lastSeenAt}));
       const existing = remaining.find(i=>i.id===batch.incidentId);
@@ -172,7 +201,7 @@ export async function syncIncidents(now=Date.now()) {
         });
         const dispatch=await initialDispatch(tx,business.id,business.owner,rows,at);
         const item=await tx.incident.create({data:{...data,...dispatch.fields,businessId:business.id,businessName:business.name,
-          owner:business.owner,importance:business.importance,openedAt:batch.openedAt,previousId:previous?.incidentId}});
+          owner:business.owner,importance:business.importance,openedAt:batch.openedAt,previousId:recurring.get(identity(business.id,rows[0].kind,rows[0].sourceId))??previous?.incidentId}});
         await dispatch.notify(item);
       }
     }

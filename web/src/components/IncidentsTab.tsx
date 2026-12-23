@@ -8,7 +8,7 @@ import { apiFetch, FACT_STATUS_LABEL, formatDateTime, SEVERITY_LABEL } from "@/l
 import { PendingExternal } from "./ExternalAlertsPanel";
 import { IncidentDiagnosis } from "./IncidentDiagnosis";
 import { changeKinds } from "@/lib/diagnosis";
-import { actions, roleLabel, stages } from "@/lib/incident-workflow";
+import { actions, resolutions, roleLabel, stages } from "@/lib/incident-workflow";
 import { Checkbox, Input, Textarea } from "./ui/Input";
 import { Pagination, PageViewport } from "./ui/Pagination";
 import { Select } from "./ui/Select";
@@ -17,7 +17,7 @@ const panel = "rounded-xl border border-slate-200 bg-white dark:border-slate-800
 const muted = "text-xs leading-5 text-slate-500 dark:text-slate-400";
 const button = "inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 hover:border-cyan-500 dark:border-slate-700";
 const link = "inline-flex items-center gap-1 text-cyan-700 hover:underline dark:text-cyan-300";
-const kinds:Record<string,string> = {observation:"流量研判",traffic:"5xx 异常",risk:"接口风险",external:"第三方告警",host:"主机告警",service:"服务监控"};
+const kinds:Record<string,string> = {observation:"流量研判",traffic:"5xx 异常",risk:"接口风险",external:"第三方告警",gateway:"服务可用性",host:"主机告警",service:"服务监控"};
 const levels:Record<string,string> = {critical:"严重",high:"高",medium:"中",low:"低"};
 const statuses = {open:"未结案",mine:"我负责的",active:"信号活跃",ended:"信号已结束",closed:"已结案",feedback:"误报反馈",all:"全部"};
 type Props = {onAttempts?:()=>void;initialScope?:{id:string;name:string};initialId?:string;onFact?:(id:string)=>void};
@@ -73,12 +73,12 @@ function Timeline({item,onFact,refresh}:{item:IncidentDetail;onFact:Props["onFac
             {s.uncertain && " · 当前样本不足，无法确认恢复"}
           </p>
           {s.endpoints.length>0 && <details open={s.endpoints.length<=3}>
-            <summary className={link+" cursor-pointer text-xs"}>相关接口 · {s.endpoints.length}</summary>
+            <summary className={link+" cursor-pointer text-xs"}>{s.kind==="gateway"?"关联资源":"相关接口"} · {s.endpoints.length}</summary>
             <div className="mt-1 max-h-48 space-y-1 overflow-auto">
               {s.endpoints.map(path=><code key={path} className="block break-all text-xs">{path}</code>)}
             </div>
           </details>}
-          {onFact && s.kind==="external" && !s.endedAt && <PendingExternal group={s.sourceId} refresh={refresh}/>}
+          {onFact && (s.kind==="external"||s.kind==="gateway") && !s.endedAt && <PendingExternal group={s.sourceId} refresh={refresh}/>}
           {onFact && s.kind==="risk" && (s.review?.canOpen??!s.endedAt) && <button className={link} onClick={()=>onFact(s.sourceId)}>查看风险事实<ArrowRight size={14}/></button>}
         </>}
       </li>;})}
@@ -87,13 +87,31 @@ function Timeline({item,onFact,refresh}:{item:IncidentDetail;onFact:Props["onFac
 }
 
 const deliveries:Record<string,string>={pending:"等待推送",retry:"等待重试",failed:"推送失败",sent:"已推送",skipped:"权限或邮箱已变更"};
+function RiskProgress({item}:{item:IncidentRow}){
+  const p=item.riskProgress;
+  if(!p?.total)return null;
+  return <p className="text-xs leading-5 text-cyan-700 dark:text-cyan-300">
+    关联风险 {p.total} · 已处置 {p.resolved} · 待处理 {p.total-p.resolved-p.unknown-p.observing}
+    {!!p.observing && " · 观察中 "+p.observing}
+    {!!p.unknown && " · 历史或不可核对 "+p.unknown}
+  </p>;
+}
+
+const choices=[{value:"",label:"继续跟踪"},...Object.entries(resolutions).map(([value,label])=>({value,label}))];
+
 function Workflow({item,refresh}:{item:IncidentDetail;refresh:()=>void}) {
   const [busy,save]=useState(false);
   const [error,warn]=useState("");
   const [assignee,choose]=useState("");
   const [falsePositive,mark]=useState(false);
-  const [closing,setClosing]=useState<number|null>(null);
+  const [closing,setClosing]=useState<string|null>(null);
   const [reason,setReason]=useState("");
+  const [selected,setSelected]=useState<Record<string,string>>({});
+  const eligible=item.signals.filter(s=>!s.endedAt&&s.review?.canOpen&&s.review.occurrenceCount!==undefined&&
+    ["open","confirmed","reopened"].includes(s.review.status));
+  const snapshot=JSON.stringify([item.revision,eligible.map(s=>[s.id,s.review?.status,s.review?.occurrenceCount])]);
+  const decisions=eligible.filter(s=>selected[s.id]).map(s=>({signalId:s.id,status:s.review!.status,
+    occurrenceCount:s.review!.occurrenceCount,resolution:selected[s.id]}));
   const can=(action:string)=>item.allowed.includes(action);
   const primary="rounded-lg bg-cyan-700 px-3 py-2 text-white hover:bg-cyan-600 disabled:opacity-50";
   async function submit(action:string,data:Record<string,unknown>={},form?:HTMLFormElement) {
@@ -114,22 +132,42 @@ function Workflow({item,refresh}:{item:IncidentDetail;refresh:()=>void}) {
         item.dueAt && <span className={muted}>提醒时间 {formatDateTime(item.dueAt)}</span>}
       {item.closedAt && <span className={muted}>{formatDateTime(item.closedAt)} {item.falsePositive && " · 误报"}</span>}
       {can("manualClose") && closing===null && <button className={button+" ml-auto"} disabled={busy}
-        onClick={()=>{warn("");setClosing(item.revision);}}>手动结案</button>}
+        onClick={()=>{warn("");setSelected({});setClosing(snapshot);}}>{eligible.length?"处置并结案":"手动结案"}</button>}
     </div>
     {item.closureHint && closing===null && <p className="rounded-lg bg-cyan-500/10 p-3 text-sm text-cyan-800 dark:text-cyan-200">
       所有信号均已结束，关联风险中有转为观察或判为误报的记录。请核对时间线中的最新研判，{can("manualClose")?"确认无需继续跟进后可手动结案。":"如无需继续跟进，可联系管理员手动结案。"}
     </p>}
     {can("manualClose") && closing!==null && <form className="space-y-3 rounded-lg bg-slate-400/10 p-3" onSubmit={e=>{
       e.preventDefault();
-      if (closing===item.revision && reason.trim()) void submit("manualClose",{body:reason.trim()});
+      if (closing===snapshot && reason.trim()) void submit("manualClose",{body:reason.trim(),...(decisions.length&&{decisions})});
     }}>
-      <p className="font-medium">{item.endedAt?"信号已结束":"仍有未结束信号，结案后继续监测"} · 仅结束本次事件，不标记为已恢复</p>
+      {!!eligible.length && <>
+        <div className="flex flex-wrap items-center gap-2">
+          <strong>同步处置 {decisions.length} / {eligible.length} 项</strong>
+          {eligible.length>1&&<Select ariaLabel="批量设置处置结论" size="sm" className="ml-auto w-44" disabled={busy||eligible.length>100}
+            value="batch" placeholder="批量设置结论" options={choices}
+            onChange={v=>setSelected(Object.fromEntries(eligible.map(s=>[s.id,v])))}/>}
+        </div>
+        <div className="max-h-80 divide-y divide-slate-400/20 overflow-auto">
+          {eligible.map(s=><div key={s.id} className="flex flex-wrap items-center gap-3 py-2">
+            <div className="min-w-0 flex-1 basis-48 break-all">
+              <span className={muted}>{FACT_STATUS_LABEL[s.review!.status]} · {s.review!.code}</span>
+              <p>{s.review!.title}</p>
+            </div>
+            <Select ariaLabel={"处置 "+s.review!.title} className="w-36" size="sm" options={choices}
+              disabled={busy} value={selected[s.id]??""} onChange={v=>setSelected(prev=>({...prev,[s.id]:v}))}/>
+          </div>)}
+        </div>
+        <p className={muted}>继续跟踪的风险仍需处理。误报将排除此风险，不新增白名单。已修复后再次命中会重新建单。</p>
+        {decisions.length>100&&<p role="alert">一次最多同步 100 项，请减少选择。</p>}
+      </>}
+      <p className="font-medium">{item.endedAt?"信号已结束":"仍有未结束信号，结案后继续监测"} · {decisions.length?"同步所选结论，未验证业务恢复":"仅结束本次事件，不标记为已恢复"}</p>
       <p className={muted}>保留原告警和风险记录。持续中的同一信号不会重复建单，信号结束后再触发或风险重新打开时会重新进入未结列表。</p>
       <Textarea aria-label="结案原因" placeholder="填写结案原因，将记录操作人和时间。请勿填写敏感信息。" value={reason}
         onChange={e=>setReason(e.target.value)} rows={2} maxLength={1500} required disabled={busy}/>
-      {closing!==item.revision && <p role="status">事件已更新，请取消并核对最新状态后再结案。</p>}
+      {closing!==snapshot && <p role="status">事件已更新，请取消并核对最新状态后再结案。</p>}
       <div className="flex flex-wrap gap-2">
-        <button type="submit" className={primary} disabled={busy || !reason.trim() || closing!==item.revision}>确认手动结案</button>
+        <button type="submit" className={primary} disabled={busy || !reason.trim() || closing!==snapshot || decisions.length>100}>{decisions.length?"同步处置并结案":"仅结束本次事件"}</button>
         <button type="button" className={button} disabled={busy} onClick={()=>{setClosing(null);setReason("");warn("");}}>取消</button>
       </div>
     </form>}
@@ -196,10 +234,11 @@ function Detail({item,onFact,open,refresh}:{refresh:()=>void;item:IncidentDetail
       <p className={muted}>开始 {formatDateTime(item.openedAt)} · 最近命中 {formatDateTime(item.lastSeenAt)}
         {item.endedAt && " · 结束 "+formatDateTime(item.endedAt)}</p>
       <dl className="grid grid-cols-2 gap-3 border-y border-slate-200 py-4 sm:grid-cols-4 dark:border-slate-800">
-        {[["异常信号",item.count],["告警资源",item.resources],["相关接口",item.endpoints],
+        {[["异常信号",item.count],["告警资源",item.resources],[item.kinds.includes("gateway")?"关联目标":"相关接口",item.endpoints],
           ["5xx 次数 / 窗口请求量",item.failures===null?"—":item.failures.toLocaleString()+" / "+item.requests?.toLocaleString()]].map(([name,value])=>
           <div key={name}><dt className={muted}>{name}</dt><dd className="mt-1 text-xl font-semibold">{value}</dd></div>)}
       </dl>
+      <RiskProgress item={item}/>
       {item.related.length>0 && <div className="flex flex-wrap items-center gap-3">
         <span className={muted}>共享同一资源告警的其他业务</span>
         {item.related.map(r=><button key={r.id} className={link+" break-all"} onClick={()=>open(r.id)}>{r.businessName}<ArrowRight size={14}/></button>)}
@@ -276,8 +315,8 @@ export function IncidentsTab({initialScope,initialId,onFact,onAttempts}:Props) {
               {item.ruleFeedback && <p className="break-words text-xs">规则建议 · {item.ruleFeedback}</p>}
               <p className={muted+" break-all"}>{item.importance} · {item.owner||"未指定负责人"} · 最高级别 {levels[item.severity]}</p>
             </div>
-            <div><p>{item.kinds.map(k=>kinds[k]).join(" · ")}</p>
-              <p className={muted+" mt-1"}>{item.activeCount<item.count&&"活跃 "+item.activeCount+" / 共 "}{item.count} 条信号 · {item.resources} 项资源 · {item.endpoints} 个接口
+            <div><RiskProgress item={item}/><p>{item.kinds.map(k=>kinds[k]).join(" · ")}</p>
+              <p className={muted+" mt-1"}>{item.activeCount<item.count&&"活跃 "+item.activeCount+" / 共 "}{item.count} 条信号 · {item.resources} 项资源 · {item.endpoints} 个{item.kinds.includes("gateway")?"目标":"接口"}
                 {item.failures!==null && " · 5xx 峰值 "+item.failures+" 次"}</p></div>
             <div className={muted+" xl:text-right"}><p>开始 {formatDateTime(item.openedAt)}</p>
               <p>{item.endedAt?"结束":"最近命中"} {formatDateTime(item.endedAt??item.lastSeenAt)}</p></div>

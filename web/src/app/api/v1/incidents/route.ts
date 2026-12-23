@@ -4,7 +4,8 @@ import { trafficSnapshot } from "@/lib/incident-scheduler";
 import type { Incident, IncidentSignal, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { incidentAccess, incidentBody } from "@/lib/incident-access";
-import { command, incidentLink, permissions } from "@/lib/incident-workflow";
+import { resolveSelected, DecisionConflict } from "@/lib/incident-decisions";
+import { command, incidentLink, permissions, resolvedStatuses } from "@/lib/incident-workflow";
 import { record, team } from "@/lib/incident-notifications";
 import { getAdminCredentials } from "@/lib/auth";
 import { jsonError } from "@/lib/api-auth";
@@ -19,7 +20,7 @@ const id = z.string().min(1).max(100);
 const filters = z.object({
   id:id.optional(),businessId:id.optional(),
   status:z.enum(["active","ended","all","open","mine","closed","feedback"]).default("active"),
-  kind:z.enum(["all","host","service","traffic","risk","external","observation"]).default("all"),
+  kind:z.enum(["all","host","service","traffic","risk","external","gateway","observation"]).default("all"),
   q:z.string().trim().max(100).default(""),
 });
 const options = {headers:{"Cache-Control":"no-store"}};
@@ -28,7 +29,7 @@ async function reviewed(items:(Incident & {signals:IncidentSignal[]})[],scope:st
   const ids=[...new Set(items.flatMap(i=>i.signals.filter(s=>s.kind==="risk").map(s=>s.sourceId)))];
   const facts=ids.length?await prisma.riskFact.findMany({where:{id:{in:ids},supersededByFactId:null,
     asset:{inventoryExcluded:false},OR:[{excludedAt:null},{status:"false_positive"}]},
-    select:{id:true,title:true,status:true,severity:true,reopenCount:true,source:true,rule:{select:{code:true,name:true}},
+    select:{id:true,title:true,status:true,severity:true,occurrenceCount:true,reopenCount:true,source:true,rule:{select:{code:true,name:true}},
       asset:{select:{host:true}},endpoint:{select:{businessId:true,normalizedPath:true,observedPort:true}},
       evidences:detail&&!scope?{where:RISK_EVIDENCE_WHERE,select:{id:true},take:1}:false}}):[];
   const systems=scope&&facts.length?(await prisma.businessSystem.findMany({select:{id:true,rules:true}}))
@@ -49,7 +50,7 @@ async function reviewed(items:(Incident & {signals:IncidentSignal[]})[],scope:st
     const info=f.source==="external"&&externalName(f.rule.name);
     const title=info&&f.title.startsWith(f.rule.name)?info.title+" · "+f.title:f.title;
     const review:RiskReview={title,severity:f.severity,status:f.status,code:f.rule.code,
-      canOpen:detail&&!scope&&f.status!=="false_positive"&&!!f.evidences?.length};
+      ...(!scope&&detail&&{occurrenceCount:f.occurrenceCount}),canOpen:detail&&!scope&&f.status!=="false_positive"&&!!f.evidences?.length};
     const audit=latest.get(f.id);
     if(audit&&audit.createdAt>=s.openedAt) {
       const parsed=z.object({reason:z.string().max(1000),after:z.object({
@@ -66,7 +67,10 @@ function summary({signals,...row}:Incident & {signals:ReviewedSignal[]}) {
     s.review?.status==="observing"||s.review?.status==="false_positive") &&
     signals.every(s=>s.endedAt && s.review && ["observing","false_positive","fixed","accepted","mitigated"].includes(s.review.status));
   const current=signals.map(s=>s.review?{...s,severity:s.review.severity}:s);
-  return {...row,...summarize(current),closureHint,count:signals.length,activeCount:signals.filter(s=>!s.endedAt).length,uncertain:signals.some(s=>s.uncertain && !s.endedAt)};
+  const risks=signals.filter(s=>s.kind==="risk");
+  const riskProgress={total:risks.length,resolved:risks.filter(s=>s.review&&resolvedStatuses.includes(s.review.status)).length,
+    observing:risks.filter(s=>s.review?.status==="observing").length,unknown:risks.filter(s=>!s.review).length};
+  return {...row,riskProgress,...summarize(current),closureHint,count:signals.length,activeCount:signals.filter(s=>!s.endedAt).length,uncertain:signals.some(s=>s.uncertain && !s.endedAt)};
 }
 
 export async function GET(req:Request) {
@@ -123,6 +127,11 @@ export async function POST(req:Request) {
   if (!parsed.success) return jsonError("请填写完整的处置或复盘信息，误报须注明规则调整建议");
   const cmd=parsed.data;
   return prisma.$transaction(async tx=>{
+    if(cmd.action==="manualClose"&&cmd.decisions){
+      if(user.role!=="admin"||user.businessIds)return jsonError("仅限管理员同步处置风险",403);
+      const [lock]=await tx.$queryRaw<{acquired:boolean}[]>`SELECT pg_try_advisory_xact_lock(1868786796, 2) AS acquired`;
+      if(!lock.acquired)return jsonError("事件同步中，请稍后重试",409);
+    }
     const item=await tx.incident.findUnique({where:{id:cmd.id,businessId:user.businessIds?{in:user.businessIds}:undefined}});
     if (!item) return jsonError("事件不存在",404);
     const conflict=()=>jsonError("事件已更新，请刷新后重试",409);
@@ -156,11 +165,20 @@ export async function POST(req:Request) {
         update={stage:"watching",watchAt:now,dueAt:null,escalatedAt:null};
         message=cmd.body;
         break;
-      case "manualClose":
+      case "manualClose": {
         update={stage:"closed",closedAt:now,dueAt:null,escalatedAt:null,verifiedAt:null,
           recovery:"手动结案，结案时未验证业务恢复"};
         message=(item.endedAt?"结案时信号已结束":"结案时仍有未结束信号，继续监测")+"。结案原因 · "+cmd.body;
+        if(cmd.decisions){
+          const {active,summary}=await resolveSelected(tx,item.id,cmd.decisions,user.username,cmd.body,now);
+          if(!active)update.endedAt=now;
+          const allFalse=!active && cmd.decisions.every(d=>d.resolution==="false_positive") &&
+            await tx.incidentSignal.count({where:{incidentId:item.id}})===cmd.decisions.length;
+          update.falsePositive=allFalse;
+          message="同步处置 · "+summary+" · 仍活跃 "+active+" 项。结案原因 · "+cmd.body;
+        }
         break;
+      }
       case "close": {
         const signals=await tx.incidentSignal.findMany({where:{incidentId:item.id}});
         const traffic=new Map<string,{known:number;failures:number}[]>();
@@ -178,12 +196,15 @@ export async function POST(req:Request) {
       }
     }
     const result=await tx.incident.updateMany({where:{id:item.id,revision:cmd.revision},data:{...update,revision:{increment:1}}});
-    if (!result.count) return conflict();
+    if (!result.count) throw new DecisionConflict();
     const activity=await record(tx,item,cmd.action,message,now,user.username,extra);
     if (cmd.action==="manualClose") {
       await tx.auditLog.create({data:{actor:user.username,action:"incidents.manualClose",targetType:"incident",targetId:item.id,
         detailJson:{stage:item.stage,signalsEnded:!!item.endedAt,revision:item.revision,activityId:activity.id}}});
     }
     return Response.json({ok:true});
+  },{timeout:15000}).catch((error:unknown)=>{
+    if(error instanceof DecisionConflict)return jsonError("事件或关联风险已更新，请刷新核对后重试",409);
+    throw error;
   });
 }

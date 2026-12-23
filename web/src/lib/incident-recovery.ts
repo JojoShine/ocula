@@ -1,6 +1,7 @@
 import type { Incident, IncidentSignal, Prisma } from "@prisma/client";
+import { ATTACK_RULES } from "./risk-review";
 import { windowMs } from "./business-health";
-import { continuous, trafficRecovered } from "./incident-workflow";
+import { continuous, trafficRecovered, resolvedStatuses } from "./incident-workflow";
 import { record, team } from "./incident-notifications";
 
 type Tx=Prisma.TransactionClient;
@@ -47,14 +48,14 @@ export async function recovery(tx:Tx,item:Watched,at:Date,traffic:Traffic) {
     }
     evidence.push("观察期内采集有数据，未再记录同一对象的异常，需人工复核");
   }
-  const external=item.signals.filter(s=>s.kind==="external").length;
+  const external=item.signals.filter(s=>(s.kind==="external"||s.kind==="gateway")).length;
   if (external && await tx.incidentActivity.count({where:{incidentId:item.id,action:"externalDismiss"}})!==external)
     return {ok:false,message:"外部告警缺少可自动核验的恢复依据，请管理员回查来源后手动结案"};
   const facts=item.signals.filter(s=>s.kind==="risk");
   if (facts.length) {
-    const count=await tx.riskFact.count({where:{id:{in:facts.map(s=>s.sourceId)},status:{in:["fixed","false_positive","accepted","mitigated"]}}});
-    if (count!==facts.length) return {ok:false,message:"风险尚无明确处置结论"};
-    evidence.push(count+" 项风险已处置");
+    const verdicts=await riskVerdicts(tx,facts);
+    if (verdicts.some(v=>!v)) return {ok:false,message:"风险尚无明确处置结论"};
+    evidence.push(facts.length+" 项风险已处置");
   }
   const resources=item.signals.filter(s=>s.kind==="host" || s.kind==="service");
   if (resources.length) {
@@ -78,16 +79,86 @@ export async function recovery(tx:Tx,item:Watched,at:Date,traffic:Traffic) {
   return {ok:evidence.length>0,message:evidence.join(" · ")||"缺少恢复证据"};
 }
 
+// A decision is only valid for the exact occurrence that opened this signal.
+async function riskVerdicts(tx:Tx,signals:IncidentSignal[]){
+  const rows=await tx.riskFact.findMany({where:{id:{in:signals.map(s=>s.sourceId)},supersededByFactId:null,
+    asset:{inventoryExcluded:false},OR:[{excludedAt:null},{status:"false_positive"}]},
+    select:{id:true,reopenCount:true,occurrenceCount:true,status:true,rule:{select:{code:true}}}});
+  const attempts=rows.filter(f=>f.status==="observing"&&ATTACK_RULES.includes(f.rule.code));
+  const quiet=attempts.length?await tx.auditLog.findMany({where:{targetType:"risk_fact",action:"fact.attackQuiet",
+    targetId:{in:attempts.map(f=>f.id)}},select:{targetId:true,detailJson:true},orderBy:{createdAt:"desc"},distinct:["targetId"]}):[];
+  const byId=new Map(rows.map(f=>[f.id,f]));
+  return signals.map(s=>{
+    const f=byId.get(s.sourceId);
+    if(!f||f.reopenCount!==(s.reopenCount??0))return null;
+    const proof=quiet.find(a=>a.targetId===f.id)?.detailJson;
+    if(f.status==="observing"&&proof&&typeof proof==="object"&&!Array.isArray(proof)&&
+      proof.cycle===f.reopenCount&&proof.occurrenceCount===f.occurrenceCount)return "quiet";
+    return resolvedStatuses.includes(f.status)?f.status:null;
+  });
+}
+
+async function autoClose(tx:Tx,item:Incident,at:Date,message:string,verified:boolean,falsePositive=false){
+  await tx.incident.update({where:{id:item.id,revision:item.revision},data:{stage:"closed",closedAt:at,
+    recovery:message,falsePositive,verifiedAt:verified?at:null,dueAt:null,escalatedAt:null,revision:{increment:1}}});
+  await record(tx,item,"autoClose",message,at);
+  await tx.auditLog.create({data:{actor:"系统",action:"incidents.autoClose",targetType:"incident",targetId:item.id,
+    detailJson:{message,revision:item.revision,verified}}});
+}
+
+async function reconcileEnded(tx:Tx,at:Date){
+  const ended=await tx.incident.findMany({where:{stage:{in:["pending","working","watching"]},endedAt:{not:null},
+    signals:{some:{kind:"risk"},none:{OR:[{endedAt:null},{uncertain:true},{kind:"observation"}]}},
+    activities:{none:{action:{in:["resume","watch"]}}}},include:{signals:true}});
+  if(!ended.length)return;
+  const risks=ended.flatMap(i=>i.signals.filter(s=>s.kind==="risk"));
+  const verdicts=await riskVerdicts(tx,risks);
+  const bySignal=new Map(risks.map((s,i)=>[s.id,verdicts[i]]));
+  for(const item of ended){
+    const statuses=item.signals.filter(s=>s.kind==="risk").map(s=>bySignal.get(s.id));
+    if(statuses.some(v=>!v)){
+      // A later cycle can take over pending work, never count it as proof of recovery.
+      const unresolved=item.signals.filter(s=>s.kind==="risk"&&!bySignal.get(s.id));
+      if(statuses.length===item.signals.length && statuses.every(v=>!v||v==="accepted"||v==="false_positive"||v==="quiet")){
+        const next=await tx.incidentSignal.findMany({where:{kind:"risk",incidentId:{not:item.id},
+          incident:{businessId:item.businessId},sourceId:{in:unresolved.map(s=>s.sourceId)}},
+          select:{sourceId:true,reopenCount:true}});
+        if(unresolved.every(s=>next.some(n=>n.sourceId===s.sourceId&&(n.reopenCount??0)>(s.reopenCount??0))))
+          await autoClose(tx,item,at,"风险已复发，转入新一轮事件跟踪，未验证业务恢复",false);
+      }
+      continue;
+    }
+    if(item.stage==="watching")continue;
+    if(statuses.length===item.signals.length && statuses.every(s=>s==="false_positive"||s==="accepted"||s==="quiet")){
+      const message=["误报 "+statuses.filter(s=>s==="false_positive").length+" 项","接受风险 "+statuses.filter(s=>s==="accepted").length+" 项",
+        "攻击停止 "+statuses.filter(s=>s==="quiet").length+" 项"].join(" · ")+"。按处置结果结案，未验证业务恢复";
+      await autoClose(tx,item,at,message,false,statuses.every(s=>s==="false_positive"));
+      continue;
+    }
+    const external=item.signals.filter(s=>(s.kind==="external"||s.kind==="gateway")).length;
+    if(external && await tx.incidentActivity.count({where:{incidentId:item.id,action:"externalDismiss"}})!==external)continue;
+    await tx.incident.update({where:{id:item.id,revision:item.revision},data:{stage:"watching",watchAt:at,verifiedAt:null,
+      recovery:null,dueAt:null,escalatedAt:null,revision:{increment:1}}});
+    await record(tx,item,"autoWatch","风险已有处置结论，观察 10 分钟。全部检查通过后自动结案。",at);
+  }
+}
+
 export async function advanceWorkflows(tx:Tx,at:Date,traffic:Traffic) {
+  await reconcileEnded(tx,at);
   const overdue=await tx.incident.findMany({where:{stage:{in:["pending","working"]},dueAt:{lte:at},escalatedAt:null}});
   for (const item of overdue) {
     await tx.incident.update({where:{id:item.id},data:{escalatedAt:at,revision:{increment:1}}});
     const owners=(await team(tx,item.businessId)).filter(m=>m.role==="owner").map(m=>m.username);
     await record(tx,item,"escalate",item.stage==="pending"?"超过 15 分钟未接手":"处置超过 60 分钟",at,"系统",owners);
   }
-  const watching=await tx.incident.findMany({where:{stage:"watching"},include:{signals:true}});
+  const watching=await tx.incident.findMany({where:{stage:"watching"},include:{signals:true,
+    activities:{where:{action:{in:["autoWatch","watch","resume","assign"]}},orderBy:{at:"desc"},take:1,select:{action:true}}}});
   for (const item of watching) {
     const {ok,message}=await recovery(tx,item,at,traffic);
+    if(ok && item.activities[0]?.action==="autoWatch"){
+      await autoClose(tx,item,at,message,true);
+      continue;
+    }
     const changed=ok!==!!item.verifiedAt;
     if (!ok && !changed && message===item.recovery) continue;
     await tx.incident.update({where:{id:item.id},data:{verifiedAt:ok?at:null,recovery:message,

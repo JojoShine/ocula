@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { hostMount } from "./host-metrics";
 
 const device = z.string().max(63).regex(/^([a-zA-Z0-9_][a-zA-Z0-9_.-]*)?$/).default("");
 export const address = z.object({
@@ -15,7 +16,7 @@ export const deviceInput = address.extend({
 export type DeviceInput = z.infer<typeof deviceInput>;
 export type DeviceRow = DeviceInput & {
   id: string; paused: boolean; lastError: string | null; sampledAt: string; fresh: boolean;
-  snapshot: { interface: string; disk: string; values: Record<string, number> };
+  snapshot: { interface: string; disk: string; values: Record<string, number>; mounts?: z.infer<typeof hostMount>[] };
 };
 export type Devices = { devices: DeviceRow[]; publicKey: string | null };
 
@@ -31,6 +32,11 @@ export const READ_METRICS = [
   `awk '{print "load",$1,$2,$3}' /proc/loadavg`,
   `awk '/^MemTotal:/{print "mem",$2} /^MemAvailable:/{print "avail",$2}' /proc/meminfo`,
   `df -B1 -P / | awk 'NR==2{print "root",$2,$3,$4}'`,
+  `df -l -B1 -P -t ext2 -t ext3 -t ext4 -t xfs -t btrfs -t vfat -t exfat -t f2fs -t ntfs3 | awk '
+    index($1,"/dev/")==1 && !index($1,"/dev/loop") && $6!="/" && !seen[$1]++ {
+      size=$2; for(i=1;i<=5;i++) sub(/^[^[:space:]]+[[:space:]]+/,"")
+      if(length($0)<=256){print "mount",size,$0; if(++n>=32) exit}
+    }'`,
   `awk '/^Tcp:/{if(!n++){for(i=2;i<=NF;i++)a[$i]=i}else if(a["CurrEstab"]&&a["RetransSegs"])print "tcp",$a["CurrEstab"],$a["RetransSegs"]}' /proc/net/snmp`,
   `awk '$2=="00000000"{print "default",$1;exit}' /proc/net/route`,
   `awk 'NR>2{sub(/:$/,"",$1); print "net",$1,$2,$10}' /proc/net/dev`,
@@ -39,11 +45,17 @@ export const READ_METRICS = [
 
 type Numbers = Record<string, number>;
 export function parseSample(text: string, config: Pick<DeviceInput, "iface" | "disk">, previous?: Numbers) {
-  const lines = text.trim().split("\n").map(l => l.trim().split(/\s+/));
+  const lines = text.trim().split("\n").map(l => l.startsWith("mount ") ? l.split(" ") : l.trim().split(/\s+/));
   const iface = config.iface || lines.find(l => l[0] === "default" && /^[\w.-]{1,63}$/.test(l[1]))?.[1] || "";
   const disk = config.disk;
   const values: Numbers = {}, counters: Numbers = {};
+  const mounts: z.infer<typeof hostMount>[] = [];
   for (const [key,...fields] of lines) {
+    if (key === "mount") {
+      const mount = hostMount.safeParse({total:Number(fields[0]),path:fields.slice(1).join(" ")});
+      if (mount.success && mounts.length < 32 && !mounts.some(m=>m.path===mount.data.path)) mounts.push(mount.data);
+      continue;
+    }
     if (key === "net" || key === "disk") {
       if (fields.shift() !== (key === "net" ? iface : disk)) continue;
     }
@@ -79,5 +91,5 @@ export function parseSample(text: string, config: Pick<DeviceInput, "iface" | "d
       }
     }
   }
-  return { host: { interface: iface, disk, values }, counters };
+  return { host: { interface: iface, disk, values, ...(mounts.length ? {mounts} : {}) }, counters };
 }

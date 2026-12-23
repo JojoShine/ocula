@@ -10,6 +10,7 @@ type Task = {
 export type Brief = {
   categories?:import("@/lib/risk-review").CategoryCounts;
   attackHours?:{at:number;attempts:number;blocked:number;impacts:number}[];
+  pendingTotal?:number; outsideExternal?:number;
   risks?:number; urgent?:number; pendingExternal?:number;
   confirmed?:number; tasks:Task[]; total:number; unlinked:number; newApis:number; attacks:number; blocked:number; impacts:number;
 };
@@ -30,6 +31,7 @@ export function WorkbenchTasks({data,open,go}:{data:Brief;open:(id:string)=>void
     <div className="flex items-center justify-between gap-3 px-4 py-3.5 sm:px-5">
       {data.total ? <h2 className="font-semibold">{live?"优先处理":"待跟进"} <span className={muted+" ml-1 font-normal"}>{data.total} 件未结案</span></h2> :
         <h2 className="flex items-center gap-2 font-medium"><CheckCircle2 size={17} className="text-teal-600 dark:text-teal-400"/>暂无未结业务事件</h2>}
+      {data.pendingTotal!==undefined&&<span className={muted}>去重待办 {data.pendingTotal} 项</span>}
       <button className={link} onClick={()=>go("incidents")}>全部事件<ArrowRight size={14}/></button>
     </div>
     {data.confirmed!==undefined && <div className="flex flex-wrap gap-x-6 gap-y-2 border-t border-slate-100 px-4 py-3 text-sm dark:border-slate-800 sm:px-5">

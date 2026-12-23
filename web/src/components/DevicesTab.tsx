@@ -11,6 +11,8 @@ import { Select } from "./ui/Select";
 import { ConfirmButton } from "@/components/ui/ConfirmDialog";
 import { apiFetch, type NavTabId } from "@/lib/ui-types";
 import { sealCredential } from "@/lib/device-seal";
+import { HostInventory } from "./HostInventory";
+import type { HostEntry } from "@/lib/host-inventory";
 import { HostHistory } from "./HostHistory";
 import { HostMetrics, monitoredHosts, type HostPage } from "./HostMetrics";
 import type { DeviceRow, DeviceInput } from "@/lib/ssh-device";
@@ -22,10 +24,10 @@ const primary = "inline-flex items-center justify-center gap-2 rounded-lg bg-cya
 const blank: DeviceInput = {name:"",host:"",port:22,username:"",authType:"password",fingerprint:"",iface:"",disk:""};
 const post = (body: unknown) => apiFetch<{fingerprint?:string}>("/api/v1/devices",{method:"POST",body:JSON.stringify(body)});
 
-function DeviceForm({item,publicKey,close}: {item: DeviceRow | null; publicKey:string; close:(saved:boolean)=>void}) {
+function DeviceForm({item,pending,publicKey,close}: {pending?:HostEntry; item: DeviceRow | null; publicKey:string; close:(saved:boolean)=>void}) {
   const [d,set] = useState<DeviceInput>(()=>item ? {
     name:item.name,host:item.host,port:item.port,username:item.username,authType:item.authType,iface:item.iface,disk:item.disk,fingerprint:"",
-  } : blank);
+  } : pending ? {...blank,host:pending.host,name:pending.name,port:pending.port,username:"ocula",authType:"privateKey"} : blank);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
   async function submit(e:FormEvent<HTMLFormElement>) {
@@ -47,7 +49,7 @@ function DeviceForm({item,publicKey,close}: {item: DeviceRow | null; publicKey:s
     finally { setBusy(false); }
   }
   return <form onSubmit={submit} className={panel+" space-y-4 text-sm"}>
-    <h3 className="font-semibold">{item?"更新 SSH 设备":"添加 SSH 设备"}</h3>
+    <h3 className="font-semibold">{item?"更新 SSH 设备":pending?"配置 SSH 监控":"添加 SSH 设备"}</h3>
     <p className={muted}>由 Ocula 控制台直接连接 Linux 主机，每 60 秒读取一次系统指标。目标机无需安装探针。</p>
     <fieldset disabled={busy} className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
       <label>设备名称<Input required maxLength={100} className="mt-1.5 block" value={d.name} onChange={e=>set({...d,name:e.target.value})}/></label>
@@ -73,13 +75,13 @@ function DeviceForm({item,publicKey,close}: {item: DeviceRow | null; publicKey:s
     </fieldset>}
     {error && <p role="alert" className="text-rose-500">{error}</p>}
     <div className="flex flex-wrap gap-3">
-      <button disabled={busy} className={primary}><Fingerprint size={16}/>{busy?"正在连接…":d.fingerprint?"测试并保存":"读取主机指纹"}</button>
+      <button disabled={busy} className={primary}><Fingerprint size={16}/>{busy?(d.fingerprint?"正在验证并采集，认证最多等待 30 秒…":"正在读取主机指纹…"):d.fingerprint?"测试并保存":"读取主机指纹"}</button>
       <button type="button" disabled={busy} className={button} onClick={()=>close(false)}>取消</button>
     </div>
   </form>;
 }
 
-export interface DeviceView { fromBusiness?: boolean; fromAlerts?: boolean; id?: string; form?: boolean }
+export interface DeviceView { pending?: HostEntry; fromBusiness?: boolean; fromAlerts?: boolean; id?: string; form?: boolean }
 
 interface DevicesProps {
   view: DeviceView;
@@ -87,8 +89,9 @@ interface DevicesProps {
 }
 
 export function DevicesTab({ view, navigate }: DevicesProps) {
+  const [inventory,setInventory]=useState(false);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [pageSize, setPageSize] = useState(15);
   const [result, setResult] = useState<{query: string; data: HostPage}>();
   const [refresh, change] = useState(0);
   const [error, setError] = useState("");
@@ -163,9 +166,12 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
 
   return <div ref={root} className="space-y-4 tabular-nums">
     <div className="sticky -top-5 z-10 flex flex-wrap items-center justify-between gap-3 bg-slate-50 py-2 dark:bg-slate-950">
-      {inList ? <span className="flex items-center gap-4 text-sm">
+      {inList ? <span className="flex flex-wrap items-center gap-2 text-sm">
+        <button className={inventory?button:primary} aria-pressed={!inventory} onClick={()=>setInventory(false)}>监控概览</button>
+        <button className={inventory?primary:button} aria-pressed={inventory} onClick={()=>setInventory(true)}>主机台账 / Excel 导入</button>
+        {!inventory && <>
         <span>SSH 接入 <b>{data ? sshCount : "—"}</b></span>
-        <span>探针接入 <b>{data ? data.pagination.total - sshCount : "—"}</b></span>
+        <span>探针接入 <b>{data ? data.pagination.total - sshCount : "—"}</b></span></>}
       </span> : <button type="button" data-back className={button+" inline-flex items-center gap-2"} onClick={back}>
         <ArrowLeft size={16}/>{form && id ? "返回设备详情" : view.fromBusiness ? "返回业务详情" : view.fromAlerts ? "返回告警明细" : "返回设备列表"}
       </button>}
@@ -187,7 +193,7 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
     {data && !data.publicKey && <p className="text-amber-500">请先为控制台配置设备加密密钥 OCULA_DEVICE_KEY_FILE。</p>}
     {!data ? !error && <p className={panel}>正在读取设备…</p> :
       id && !selected ? <p className={panel}>找不到这台设备，请返回列表查看其他设备。</p> :
-      form ? data.publicKey && <DeviceForm item={ssh ?? null} publicKey={data.publicKey} close={saved=>{
+      form ? data.publicKey && <DeviceForm pending={view.pending} item={ssh ?? null} publicKey={data.publicKey} close={saved=>{
         if (saved) change(n=>n+1);
         if (window.history.state?.oculaDeviceView?.device?.form) back();
       }}/> :
@@ -199,14 +205,16 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
         <HostMetrics item={selected}/>
         <HostHistory key={selected.id} id={selected.id} received={selected.received}/>
       </> :
+      inventory ? <HostInventory refresh={refresh} canConnect={!!data.publicKey}
+        connect={pending=>open({form:true,pending},"")} detail={id=>open({id},"")}/> :
       !hosts.length ? <p className={panel}>暂无设备。可添加 SSH 设备，或在 Linux 探针启用主机采集。</p> :
       <>
         <PageViewport {...data.pagination} loading={result?.query!==query}>
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,20.5rem),1fr))] gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
             {hosts.map(item=><HostMetrics key={item.id} item={item} onSelect={()=>open({id:item.id},item.id)}/>)}
           </div>
         </PageViewport>
-        <Pagination label="设备分页" page={current} pageSize={pageSize} total={data.pagination.total}
+        <Pagination label="设备分页" page={current} pageSize={pageSize} pageSizeOptions={[10,15,20,50]} total={data.pagination.total}
           onPageChange={turnPage} onPageSizeChange={size=>{setPageSize(size);turnPage(1);}}/>
       </>}
   </div>;

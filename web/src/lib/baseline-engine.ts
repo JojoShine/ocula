@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import prisma from "./prisma";
 import { collect } from "./baseline-collect";
-import { activeMode,controlSchema,day,decisions,deviations,localDay,periodAt,referencePlan,summarize,step,valuesSchema,type History } from "./baseline-rules";
+import { activeMode,controlSchema,day,decisions,deviations,periodAt,referencePlan,summarize,step,valuesSchema,type History } from "./baseline-rules";
 
 type DB=Prisma.TransactionClient;
 export const baselineLock=48151727;
@@ -55,18 +55,24 @@ export async function analyzeBaselineWindow(db:DB,start:number,replay?:Replay){
       return !c.frozen&&activeMode(c,start)!=="watch"&&g.blocks.size===1&&g.blocks.has("流量用途待核实");
     }).map(g=>g.id);
     const activity=ids.filter(id=>activeMode(controls.get(id)!,start)==="activity");
+    // Keep the recheck exclusion local to one object. Expanding the queue across
+    // every object on the same agent makes the anti-join grow with the entire inventory.
     const dates=await db.$queryRaw<{objectId:string;times:number[]}[]>`
-      SELECT "objectId",array_agg((extract(epoch FROM at)*1000)::float8 ORDER BY at) AS times FROM "BaselineSample"
-      WHERE "objectId"=ANY(${ids}::text[]) AND NOT EXISTS (
-        SELECT FROM "BaselineRecheck" q JOIN "BaselineObject" b ON b."agentId"=q."agentId"
-        WHERE q.at="BaselineSample".at AND b.id="BaselineSample"."objectId"
-          AND q.scope=CASE WHEN b.kind IN ('network','process') THEN 'network' WHEN b.kind<>'host' THEN 'api' END)
-        AND at<${at} AND at>=${new Date(start-30*day)}
-        AND (period LIKE '活动%')=("objectId"=ANY(${activity}::text[]))
-        AND CASE WHEN "objectId"=ANY(${observing}::text[]) THEN
-          decision='blocked' AND blockers=ARRAY['流量用途待核实']::text[] AND reference->>'observationOnly'='true'
-          ELSE decision IN ('ready','normal') END
-      GROUP BY "objectId"`;
+      SELECT b.id AS "objectId", h.times
+      FROM "BaselineObject" b
+      CROSS JOIN LATERAL (
+        SELECT array_agg((extract(epoch FROM s.at)*1000)::float8 ORDER BY s.at) AS times
+        FROM "BaselineSample" s
+        WHERE s."objectId"=b.id AND s.at<${at} AND s.at>=${new Date(start-30*day)}
+          AND NOT EXISTS (
+            SELECT FROM "BaselineRecheck" q WHERE q.at=s.at AND q."agentId"=b."agentId"
+              AND q.scope=CASE WHEN b.kind IN ('network','process') THEN 'network' WHEN b.kind<>'host' THEN 'api' END)
+          AND (s.period LIKE '活动%')=(b.id=ANY(${activity}::text[]))
+          AND CASE WHEN b.id=ANY(${observing}::text[]) THEN
+            s.decision='blocked' AND s.blockers=ARRAY['流量用途待核实']::text[] AND s.reference->>'observationOnly'='true'
+            ELSE s.decision IN ('ready','normal') END
+      ) h
+      WHERE b.id=ANY(${ids}::text[]) AND h.times IS NOT NULL`;
     const times=new Map(dates.map(d=>[d.objectId,d.times]));
     const plans=new Map(ids.map(id=>[id,referencePlan(times.get(id)??[],start,controls.get(id)!,30,observing.includes(id))]));
     const selected=[...plans].filter(([,plan])=>plan.times.length).map(([id,plan])=>({id,dates:plan.times.map(t=>new Date(t))}));
@@ -138,17 +144,29 @@ export async function analyzeBaselineWindow(db:DB,start:number,replay?:Replay){
 export async function runBaselines(now=Date.now()){
   // Allow two minutes for late heartbeats and observation analysis. Catch up in small slices.
   const end=Math.floor((now-120000)/step)*step;
-  return prisma.$transaction(async db=>{
-    const [lock]=await db.$queryRaw<{ok:boolean}[]>`SELECT pg_try_advisory_xact_lock(${baselineLock}::bigint) AS ok`;
-    if(!lock.ok)return;
-    const last=(await db.baselineSample.aggregate({_max:{at:true}}))._max.at;
-    let start=Math.max(last?+last+step:end-6*step,end-24*step);
-    for(let i=0;i<3&&start<end;i++,start+=step)await analyzeBaselineWindow(db,start);
-    if(!last||localDay(+last)!==localDay(now)||+last<end-step){
-      await db.baselineSample.deleteMany({where:{incidentId:null,at:{lt:new Date(now-30*day)}}});
-      await db.baselineObject.deleteMany({where:{latest:{lt:new Date(now-7*day)},samples:{none:{}},revision:0}});
-    }
-  },{timeout:20000});
+  // Commit each window separately. Re-read the watermark under the same lock
+  // as replays and manual reviews, in case another worker advanced it between windows.
+  let cursor=end-24*step;
+  let populated=0;
+  while(populated<3&&cursor<end){
+    const result=await prisma.$transaction(async db=>{
+      const [lock]=await db.$queryRaw<{ok:boolean}[]>`SELECT pg_try_advisory_xact_lock(${baselineLock}::bigint) AS ok`;
+      if(!lock.ok)return null;
+      const last=(await db.baselineSample.aggregate({_max:{at:true}}))._max.at;
+      const start=Math.max(last?+last+step:end-6*step,cursor);
+      if(start>=end)return null;
+      const count=await analyzeBaselineWindow(db,start);
+      if(cursor===end-24*step){
+        await db.baselineSample.deleteMany({where:{incidentId:null,at:{lt:new Date(now-30*day)}}});
+        await db.baselineObject.deleteMany({where:{latest:{lt:new Date(now-7*day)},samples:{none:{}},revision:0}});
+      }
+      return {next:start+step,count};
+    },{timeout:20000});
+    if(!result)break;
+    // Empty windows have no persisted watermark. Skip gaps within the bounded catch-up range.
+    cursor=result.next;
+    if(result.count)populated++;
+  }
 }
 
 

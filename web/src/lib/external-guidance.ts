@@ -1,4 +1,4 @@
-import {feedNames, providers} from "./alert-providers";
+import {feedNames, providers, gatewayRule} from "./alert-providers";
 
 type Guide={title:string;signal:string;check:string;action:string;priority?:"low"|"medium"|"high"};
 export const UTF8_WATCH="EXT_FEED_CRS_941310_UTF8";
@@ -21,10 +21,10 @@ const xss:Guide={
   action:"按输出位置编码，对允许的富文本做白名单净化。",
 };
 const gateway:Guide={
-  title:"同一接口反复出现网关错误",priority:"low",
-  signal:"内置 Sigma 规则在一批访问中统计到同一接口至少 10 次 502、503 或 504。告警条数与失败请求数分别统计。",
+  title:"服务可用性 · 网关连续报错",priority:"low",
+  signal:"内置 Sigma 按目标统计 5 分钟内的 502、503、504，合计达到 10 次触发。仅跟踪服务可用性。",
   check:"对照发布、维护窗口与网关重试记录，核对真实受影响请求量。",
-  action:"结合上游日志核查连接、超时和服务可用性。",
+  action:"检查网关错误日志、上游监听端口与超时。用同一资源后续成功访问验证恢复。",
 };
 const debug:Guide={
   title:"响应疑似包含调试信息",priority:"medium",
@@ -37,7 +37,7 @@ const catalog=new Map<string,Guide>([
   ["crowdsec:crowdsecurity/http-generic-bf",{title:"疑似集中认证失败",priority:"medium",
     signal:"同一来源集中触发认证失败，可能在尝试多个凭据。",
     check:"排除过期会话、自动重试及共享出口，核对后续是否登录成功。",action:"核实异常后启用分级限速与多因素认证。"}],
-  ["sigma:ffbcb82a-8319-44eb-a1fd-5111a5ac05f2",gateway],
+  ["sigma:"+gatewayRule,gateway],
   ["sigma:5411a969-0afd-4abe-9799-11a9f96e3de1",{title:"诊断或隧道方法返回成功",priority:"medium",
     signal:"TRACE 或 CONNECT 请求返回 200、204 或 206。",check:"核对是否为预期代理业务或通用成功页。",
     action:"限制入口允许的 HTTP 方法及代理权限。"}],

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"path"
 	"sort"
 	"strings"
 	"unicode"
@@ -328,6 +329,24 @@ func matchStackTrace(respBody string) (string, bool) {
 	return "", false
 }
 
+func swaggerAsset(rawPath string) bool {
+	name, _, _ := strings.Cut(rawPath, "?")
+	name, _, _ = strings.Cut(name, "#")
+	decoded, err := url.PathUnescape(name)
+	if err != nil {
+		return false
+	}
+	name = strings.ToLower(decoded)
+	if !strings.Contains(name, "/swagger-ui/") || strings.Contains(name, "/.") {
+		return false
+	}
+	switch path.Ext(name) {
+	case ".css", ".js", ".mjs", ".cjs", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".webp", ".avif", ".bmp", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".wasm":
+		return true
+	}
+	return false
+}
+
 func matchSensitiveDebugPath(rawPath string) (string, bool) {
 	if rawPath == "" {
 		return "", false
@@ -337,6 +356,10 @@ func matchSensitiveDebugPath(rawPath string) (string, bool) {
 		switch dp {
 		case "/.env":
 			if lower == "/.env" || strings.HasPrefix(lower, "/.env.") || strings.HasSuffix(lower, "/.env") {
+				return dp, true
+			}
+		case "/swagger-ui":
+			if strings.Contains(lower, dp) && !swaggerAsset(lower) {
 				return dp, true
 			}
 		case "/druid/":

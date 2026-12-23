@@ -303,7 +303,7 @@ export async function executeScanJob(jobId: string): Promise<void> {
     ).filter((p): p is ScanProfile => VALID_PROFILE_SET.has(p));
 
     const rules = await prisma.riskRule.findMany({
-      where: { enabled: true, code: { startsWith: "ACTIVE_" } },
+      where: { enabled: true, OR: [{code: {startsWith: "ACTIVE_"}}, {code: "API_DOCS_REVIEW"}] },
       select: { id: true, code: true, severity: true, inTheWild: true, mode: true, remediation: true },
     });
     const ruleMap = new Map(rules.map((r) => [r.code, r]));

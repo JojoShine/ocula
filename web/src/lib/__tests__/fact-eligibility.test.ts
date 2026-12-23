@@ -109,6 +109,7 @@ function makeEvent(overrides: Partial<IngestEvent> = {}): IngestEvent {
 describe("fact-eligibility", () => {
   it("always enforces ELIGIBLE_FACT_WHERE across status filters and attaches factId", () => {
     expect(ELIGIBLE_FACT_WHERE).toEqual({
+      AND:{NOT:{source:"external",status:{in:["open","reopened","observing"]},rule:{code:"EXT_FEED_SIGMA_079E9C1C59FEEA0C9A483F2A"}}},
       excludedAt: null,
       status: { not: "false_positive" },
       asset: { inventoryExcluded: false },

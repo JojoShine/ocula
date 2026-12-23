@@ -7,6 +7,7 @@ import prisma from "@/lib/prisma";
 import { jsonError, parseJsonBody, requireAdminSession, writeAuditLog } from "@/lib/api-auth";
 import { deviceInput, address } from "@/lib/ssh-device";
 import { readSSH, devicePublicKey, MonitorError, collect } from "@/lib/ssh-monitor";
+import { describeDuration } from "@/lib/ssh-diagnostic";
 import { PERIOD } from "@/lib/device-scheduler";
 import { freshHost } from "@/lib/host-metrics";
 
@@ -71,10 +72,27 @@ export async function POST(req: Request) {
   const result = actionSchema.safeParse(body.data);
   if (!result.success) return jsonError("请检查主机、端口、用户名、设备名和指纹。");
   const input = result.data;
-  const audit = (targetId:string, status:string) => writeAuditLog({
-    actor:auth.username,action:"device."+input.action,targetType:"sshDevice",targetId,detailJson:{status},
+  const started=Date.now();
+  const endpoint=input.action==="save"?input.device:input.action==="fingerprint"?input:null;
+  const audit = (targetId:string, status:string, failure?:MonitorError,durationMs=Date.now()-started) => writeAuditLog({
+    actor:auth.username,action:"device."+input.action,targetType:"sshDevice",targetId,
+    detailJson:{status,...(endpoint?{host:endpoint.host,port:endpoint.port,durationMs}:{}),
+      ...(failure?{stage:failure.stage,code:failure.code}:{})},
   });
+  const failed=async(failure:MonitorError,status=422)=>{
+    const durationMs=Date.now()-started;
+    let targetId=input.action==="save"?input.id:undefined;
+    if(endpoint && !targetId && !(failure.stage==="config" && failure.code==="failed")){
+      const {host,port}=endpoint;
+      const pending=await prisma.pendingHost.findUnique({where:{host},select:{id:true}});
+      targetId=pending?.id??(await prisma.sshDevice.findUnique({where:{host_port:{host,port}},select:{id:true}}))?.id;
+    }
+    await audit(targetId??endpoint?.host??"new","failed",failure,durationMs);
+    return jsonError(failure.message+"（耗时 "+describeDuration(durationMs)+"）",status,
+      {stage:failure.stage,code:failure.code,durationMs});
+  };
   const missing = () => jsonError("设备不存在。",404);
+  let saving=false;
   try {
     if (input.action==="fingerprint") {
       const fingerprint = await readSSH(input);
@@ -83,16 +101,18 @@ export async function POST(req: Request) {
     }
     if (input.action==="save") {
       const {device,sealed,id} = input;
-      if (!devicePublicKey()) return jsonError("控制台未配置设备加密密钥。",503);
-      if (id && !await prisma.sshDevice.findUnique({where:{id},select:{id:true}})) return missing();
+      if (!devicePublicKey()) return failed(new MonitorError("config","key"),503);
+      if (id && !await prisma.sshDevice.findUnique({where:{id},select:{id:true}})) return failed(new MonitorError("config","missing"),404);
       const duplicate = await prisma.sshDevice.findUnique({where:{host_port:{host:device.host,port:device.port}},select:{id:true}});
-      if (duplicate && duplicate.id!==id) return jsonError("该 SSH 地址和端口已经接入。",409);
+      if (duplicate && duplicate.id!==id) return failed(new MonitorError("config","duplicate"),409);
       const sample = await collect(device,sealed);
       const data = {...device,sealed,...sample,paused:false,nextPollAt:new Date(Date.now()+PERIOD)};
+      saving=true;
       const saved = await prisma.$transaction(async tx => {
         const row = id
           ? await tx.sshDevice.update({where:{id},data,select:{id:true}})
           : await tx.sshDevice.create({data,select:{id:true}});
+        await tx.pendingHost.deleteMany({where:{host:device.host}});
         await recordHost(tx,{sshId:row.id},sample.sampledAt,sample.snapshot);
         return row;
       });
@@ -107,8 +127,9 @@ export async function POST(req: Request) {
     await audit(input.id,"ok");
     return NextResponse.json({ok:true});
   } catch (e) {
-    await audit(input.action==="fingerprint" ? input.host : input.id ?? "new","failed");
-    if (e instanceof MonitorError) return jsonError(e.message,422);
+    if (e instanceof MonitorError) return failed(e);
+    if (endpoint) return failed(new MonitorError(saving?"save":"config","failed"),500);
+    if ("id" in input) await audit(input.id??"new","failed");
     return jsonError("设备操作失败，请检查设备状态。",500);
   }
 }

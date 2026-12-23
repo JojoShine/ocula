@@ -17,11 +17,16 @@ export function correlate(incoming:Observation[], open:Anchor[]):Batch[] {
   return batches.filter(b=>b.signals.length);
 }
 
-type ActiveSignal = Pick<IncidentSignal,"kind"|"lastSeenAt"|"failures"|"uncertain"|"reopenCount"> & Partial<Pick<IncidentSignal,"detail"|"severity">>;
+type ActiveSignal = Pick<IncidentSignal,"kind"|"lastSeenAt"|"failures"|"uncertain"|"reopenCount"> & Partial<Pick<IncidentSignal,"detail"|"severity"|"endpoints">>;
 export function signalUpdate(old:ActiveSignal,next:Observation|undefined,missing:boolean,at:Date) {
   if (!next && old.kind==="traffic" && missing) return old.uncertain ? null : {uncertain:true};
   // A fact can be fixed and reopened between two polls without ever appearing inactive.
   if (!next || next.reopenCount!==old.reopenCount) return {endedAt:at,uncertain:false};
+  if(next.kind==="gateway" && (old.kind!==next.kind || old.detail!==next.detail ||
+      old.severity!==next.severity || old.endpoints?.[0]!==next.endpoints[0] || next.lastSeenAt>old.lastSeenAt)){
+    return {kind:next.kind,title:next.title,detail:next.detail,severity:next.severity,endpoints:next.endpoints,
+      lastSeenAt:next.lastSeenAt,observedAt:next.lastSeenAt,uncertain:false};
+  }
   if (next.lastSeenAt<=old.lastSeenAt && !old.uncertain) {
     // Dismissing one record or merging late evidence can change a group without a newer timestamp.
     if ((old.kind==="external"||old.kind==="risk") && (old.detail!==next.detail||old.severity!==next.severity))
@@ -51,10 +56,10 @@ export function summarize(signals:Evidence[]) {
 type Serialized<T> = { [K in keyof T]: T[K] extends Date ? string : T[K] extends Date|null ? string|null : T[K] };
 export type RiskReview = {
   title:string; status:string; severity:string; code:string; canOpen:boolean;
-  reason?:string; reviewedAt?:string;
+  reason?:string; reviewedAt?:string; occurrenceCount?:number;
 };
 export type ReviewedSignal = IncidentSignal & {review?:RiskReview};
-export type IncidentRow = Serialized<Incident> & ReturnType<typeof summarize> & { count:number; activeCount:number; uncertain:boolean; closureHint:boolean };
+export type IncidentRow = Serialized<Incident> & ReturnType<typeof summarize> & { count:number; activeCount:number; uncertain:boolean; closureHint:boolean; riskProgress?:{total:number;resolved:number;observing:number;unknown:number} };
 export type IncidentDetail = IncidentRow & {
   wecom?:{configured:boolean;link:boolean};
   allowed:string[];

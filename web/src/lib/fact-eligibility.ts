@@ -1,3 +1,5 @@
+import {gatewayRule} from "./alert-providers";
+import {externalRuleCode} from "./external-alerts";
 import type { Prisma } from "@prisma/client";
 import { ACTIVE_FACT_STATUSES } from "./governance";
 import { QUERY_RULE, HEADER_RULE, SHADOW_FLOW, PRACTICE_RULES, DATA_RULES, ATTACK_RULES, WEAK_RULE, codeLoginPath, codeBindingPath } from "./risk-review";
@@ -18,6 +20,8 @@ export const RISK_EVIDENCE_WHERE: Prisma.FactEvidenceWhereInput = {
 };
 
 export const ELIGIBLE_FACT_WHERE: Prisma.RiskFactWhereInput = {
+  // Older releases linked the Sigma availability rule as an external risk.
+  AND: {NOT:{source:"external",status:{in:["open","reopened","observing"]},rule:{code:externalRuleCode({provider:"sigma",ruleKey:gatewayRule})}}},
   excludedAt: null,
   status: { not: "false_positive" },
   asset: { inventoryExcluded: false },

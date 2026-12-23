@@ -1,3 +1,5 @@
+import type { SshDevice } from "@prisma/client";
+import { describeDuration } from "./ssh-diagnostic";
 import { recordHost } from "./host-history";
 import prisma from "./prisma";
 import { collect, MonitorError } from "./ssh-monitor";
@@ -6,11 +8,20 @@ import { deviceInput } from "./ssh-device";
 const state = globalThis as typeof globalThis & { oculaDeviceTimer?: NodeJS.Timeout };
 export const PERIOD = 60000;
 
+// Slow SSH authentication must not block every free sampling slot.
+const active = new Set<string>();
 async function tick() {
+  if(active.size>=5) return;
   const due = await prisma.sshDevice.findMany({
-    where:{paused:false,nextPollAt:{lte:new Date()}}, orderBy:{nextPollAt:"asc"}, take:5,
+    where:{paused:false,nextPollAt:{lte:new Date()},id:{notIn:[...active]}}, orderBy:{nextPollAt:"asc"}, take:5-active.size,
   });
-  await Promise.all(due.map(async row => {
+  for(const row of due){
+    active.add(row.id);
+    void sample(row).catch(()=>console.warn("[ocula] device sampling unavailable")).finally(()=>active.delete(row.id));
+  }
+}
+
+async function sample(row:SshDevice){
     const nextPollAt = new Date(Date.now()+PERIOD);
     const claim = await prisma.sshDevice.updateMany({
       where:{id:row.id,paused:false,nextPollAt:row.nextPollAt}, data:{nextPollAt},
@@ -18,6 +29,7 @@ async function tick() {
     if (!claim.count) return;
     const where = {id:row.id,paused:false,nextPollAt};
     const {name, host, port, username, authType, fingerprint, iface, disk} = row;
+    const started=Date.now();
     let data;
     try {
       const device = deviceInput.parse({name,host,port,username,authType,fingerprint,iface,disk});
@@ -30,14 +42,13 @@ async function tick() {
       }
       data = result;
     } catch (e) {
-      data = e instanceof MonitorError ? { lastError:e.message, paused:e.pause } : {lastError:"设备配置异常。",paused:true};
+      data = e instanceof MonitorError ? { lastError:e.message+"（耗时 "+describeDuration(Date.now()-started)+"）", paused:e.pause } : {lastError:"设备配置异常。",paused:true};
     }
     const update = data;
     await prisma.$transaction(async tx => {
       const changed = await tx.sshDevice.updateMany({where,data:update});
       if (changed.count && "snapshot" in update) await recordHost(tx,{sshId:row.id},update.sampledAt,update.snapshot);
     });
-  }));
 }
 
 export function startDeviceMonitor() {

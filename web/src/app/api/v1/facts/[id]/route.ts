@@ -1,3 +1,4 @@
+import { recheckBaseline, exclusion } from "@/lib/incident-decisions";
 import {visitEvidence} from "@/lib/visit-evidence";
 import {externalName} from "@/lib/external-guidance";
 import { isBulkRule, phoneStatsSchema } from "@/lib/bulk-evidence";
@@ -108,11 +109,14 @@ export async function GET(
   void _factCount;
 
   const ids = factData.evidences.map(ev => ev.id);
-  const [summaries, snapshotStatus, verifications, knowledge] = await Promise.all([
+  const [summaries, snapshotStatus, verifications, knowledge, incidents] = await Promise.all([
     evidenceSummaries(ids),
     getBatchPersistentRawEvidenceStatus(ids),
     ["confirmed", "fixed"].includes(fact.status) ? verificationHistory(prisma, id, fact.reopenCount) : [],
     factKnowledge(prisma,id,fact.reopenCount),
+    prisma.incident.findMany({where:{signals:{some:{kind:"risk",sourceId:id,
+      OR:[{reopenCount:fact.reopenCount},...(fact.reopenCount===0?[{reopenCount:null}]:[])]}}},
+      select:{id:true,stage:true,businessName:true},orderBy:[{closedAt:{sort:"desc",nulls:"first"}},{openedAt:"desc"}],take:5}),
   ]);
 
   const timeline = factData.evidences.map(ev => ({
@@ -149,7 +153,7 @@ export async function GET(
     disputedEvidence:timeline.filter(ev=>disputed.some(f=>affectsEvidence(f,ev))).map(ev=>ev.id),
     ...factData,
     reviewFields:fact.endpoint.sensitiveFields.filter(f=>timeline.some(ev=>matchesField(f,ev))),
-    verifications,
+    verifications,incidents,
     knowledge,
     review,
     evidences: timeline.map(ev => {
@@ -298,12 +302,7 @@ export async function PATCH(
             occurrenceCount:existing.occurrenceCount,reopenCount:existing.reopenCount,
           })}),
           ...(data.status !== undefined ? { status: data.status } : {}),
-          ...(markingFalsePositive
-            ? {
-                excludedAt: new Date(),
-                excludedReason: "false_positive_marked",
-              }
-            : {}),
+          ...(markingFalsePositive ? exclusion(new Date()) : {}),
           ...(data.assignee !== undefined ? { assignee: data.assignee } : {}),
           ...(data.resolutionNote !== undefined
             ? { resolutionNote: data.resolutionNote }
@@ -316,11 +315,7 @@ export async function PATCH(
         },
       });
 
-      if(markingFalsePositive)await tx.$executeRaw`INSERT INTO "BaselineRecheck" ("agentId",at,scope)
-        SELECT DISTINCT f."agentId",date_bin('5 minutes',f."occurredAt",timestamp '2000-01-01'),'api'
-        FROM "FactEvidence" f WHERE f."factId"=${id} AND f."agentId" IS NOT NULL
-          AND f."occurredAt">now()-interval '30 days' AND f."occurredAt"<(SELECT max(at)+interval '5 minutes' FROM "BaselineSample")
-        ON CONFLICT DO NOTHING`;
+      if(markingFalsePositive)await recheckBaseline(tx,id);
       let whitelist = null;
       if (data.addWhitelist) {
         const scope = data.whitelistScope ?? "endpoint";

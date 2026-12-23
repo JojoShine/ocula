@@ -12,11 +12,11 @@ type Task = {
 };
 
 async function outsideIncidents() {
-  const {hosts,facts}=await unlinkedAlerts();
+  const {hosts,facts,external}=await unlinkedAlerts();
   const [resources,risks]=await Promise.all([
     prisma.hostAlert.count({where:hosts}),prisma.riskFact.count({where:facts}),
   ]);
-  return resources+risks;
+  return {count:resources+risks,external};
 }
 
 export async function GET(req:Request) {
@@ -66,7 +66,9 @@ export async function GET(req:Request) {
   const confirmed=facts.reduce((n,f)=>f.status==="confirmed"?n+f._count:n,0);
   const risks=external.length+facts.reduce((n,f)=>n+f._count,0);
   const urgent=external.filter(g=>g.rank>=2).length+facts.reduce((n,f)=>["critical","high"].includes(f.severity)?n+f._count:n,0);
-  return Response.json({categories,confirmed,risks,urgent,pendingExternal:external.length,tasks,total:tasks[0]?.total??0,unlinked,newApis,
+  const outsideExternal=external.filter(g=>!unlinked.external.has(g.key)).length;
+  const pendingTotal=(tasks[0]?.total??0)+unlinked.count+outsideExternal;
+  return Response.json({pendingTotal,outsideExternal,categories,confirmed,risks,urgent,pendingExternal:external.length,tasks,total:tasks[0]?.total??0,unlinked:unlinked.count,newApis,
     attacks:hours.reduce((n,h)=>n+h.attempts,blocked+impacts),attackHours,blocked,impacts,
   },{headers:{"Cache-Control":"no-store"}});
 }

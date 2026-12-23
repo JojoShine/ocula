@@ -134,6 +134,15 @@
 .bar {display:block;background:var(--rail);height:7px;border-radius:3px;overflow:hidden}
 .bar i {display:block;height:100%;background:var(--accent);border-radius:inherit;min-width:2px}
 .bars i {background:linear-gradient(90deg,color-mix(in srgb,var(--accent) 62%,var(--rail)),var(--accent))}
+.tasks header,.taskLinks {flex-wrap:wrap;white-space:nowrap;font-variant-numeric:tabular-nums}
+.tasks h2 {display:flex;align-items:center;gap:.55em}
+.tasks h2 span {font-size:var(--caption);padding:.1em .55em;border-radius:6px;background:var(--rail)}
+.tasks header button {color:var(--accent);flex:none}
+.tasks header button:hover {text-decoration:underline}
+.taskLinks {display:flex;gap:.35em 1.25em;margin-top:.55em;color:var(--muted);font-size:var(--caption)}
+.taskLinks b {margin-left:.15em;color:var(--ink)}
+.taskLinks button:hover b {color:inherit}
+.taskLinks + .events {margin-top:.25em}
 .events {grid-auto-rows:1fr;margin-top:.55em}
 .events button {min-width:0}
 .events button+button {border-top:1px solid var(--border)}

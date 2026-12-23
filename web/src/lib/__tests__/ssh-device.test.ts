@@ -15,6 +15,12 @@ disk vda 5 8`;
 const second = first.replace("1000.5","1060.5").replace("100 0 20 180","140 0 40 340").replace("340 0","340 20")
   .replace("eth0 1024","eth0 1084").replace("vda 5","vda 65").replace("tcp 8 10","tcp 9 22");
 const config = { iface:"eth0", disk:"vda" };
+it("keeps distinct local mount totals without changing root metrics or requiring mount data", () => {
+  const sample = parseSample(first + "\nmount 500 /\nmount 1073741824 /data  one\nmount 33 /data  one\nmount NaN /bad\nmount 42 /backup",config);
+  expect(sample.host.mounts).toEqual([{path:"/data  one",total:1073741824},{path:"/backup",total:42}]);
+  expect(sample.host.values.rootTotal).toBe(500000);
+  expect(parseSample(first,config).host.mounts).toBeUndefined();
+});
 it("derives Linux rates only from continuous samples", () => {
   const a = parseSample(first,config);
   expect(a.host.values.cpuPct).toBeUndefined();

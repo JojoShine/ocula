@@ -271,8 +271,15 @@ export function WorkbenchBoard({data,brief,go,filter,open,task,demo,onFact,onErr
     </section>
     <AttackChart brief={brief} go={go}/>
     <section className={styles.tasks}>
-      <header><h2>优先处理</h2><button onClick={()=>go("incidents")}>全部事件<ArrowUpRight/></button></header>
-      {!brief?.tasks.length ? <div className={styles.empty}>{brief?<><CheckCircle2 size={22}/>暂无未结事件</>:"暂无事件数据"}</div> :
+      <header>
+        <h2 title="每个未结事件计一次，另计未关联的告警和第三方告警组">优先处理{brief?.pendingTotal!==undefined&&<span>{format(brief.pendingTotal)} 项</span>}</h2>
+        <button onClick={()=>go("incidents")}>全部事件<ArrowUpRight/></button>
+      </header>
+      {(!!brief?.unlinked||!!brief?.outsideExternal)&&<div className={styles.taskLinks}>
+        {!!brief.unlinked&&<button onClick={()=>go("alerts")}>独立告警 <b>{format(brief.unlinked)}</b></button>}
+        {!!brief.outsideExternal&&<button onClick={()=>go("external-alerts")}>第三方告警 <b>{format(brief.outsideExternal)}</b></button>}
+      </div>}
+      {!brief?.tasks.length ? <div className={styles.empty}>{brief?<><CheckCircle2 size={22}/>{brief.pendingTotal?"请核对未关联告警":"暂无未结事件"}</>:"暂无事件数据"}</div> :
         <div className={styles.events}>{brief.tasks.slice(0,3).map(t=><button key={t.id} onClick={()=>task(t.id)} title={t.title}>
           <i style={{background:t.endedAt?"var(--gap-color)":t.severity==="critical"?"var(--bad)":t.severity==="high"?"var(--warn)":"var(--blue)"}}/>
           <span className="min-w-0"><b className="block truncate">{t.title}</b>

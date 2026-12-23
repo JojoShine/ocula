@@ -4,6 +4,7 @@ import {useEffect,useRef,useState} from "react";
 import {ChevronDown,CircleAlert,X} from "lucide-react";
 import type {ErrorReport,ErrorVisits} from "@/app/api/v1/workbench/errors/route";
 import {apiFetch} from "@/lib/ui-types";
+import {Select} from "./ui/Select";
 import {Pagination} from "./ui/Pagination";
 import {EndpointSnapshot} from "./EndpointPackets";
 
@@ -80,11 +81,11 @@ export function ServerErrors({scope,close}:{scope:ErrorWindow;close:()=>void}){
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <span className={muted}>{stamp(at-minutes*60000)} – {stamp(at)}</span>
-        <select aria-label="查看时段" className={"ml-auto bg-white dark:bg-slate-950 "+pill} value={minutes}
-          onChange={e=>{period(Number(e.target.value));code(undefined);reset();}}>
-          {[...new Set([scope.minutes,5,60,1440,10080])].sort((a,b)=>a-b).map(n=><option key={n} value={n}>
-            {n===10080?"7 天":n>=60?n/60+" 小时":n+" 分钟"}</option>)}
-        </select>
+        <Select ariaLabel="查看时段" className="ml-auto w-28" size="sm" value={String(minutes)}
+          onChange={value=>{period(Number(value));code(undefined);reset();}}
+          options={[...new Set([scope.minutes,5,60,1440,10080])].sort((a,b)=>a-b).map(n=>({
+            value:String(n),label:n===10080?"7 天":n>=60?n/60+" 小时":n+" 分钟",
+          }))}/>
       </div>
     </div>
     <div className="space-y-4 p-4">
@@ -108,10 +109,9 @@ export function ServerErrors({scope,close}:{scope:ErrorWindow;close:()=>void}){
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <b>{data.failures.toLocaleString()} {raw?"条观测":"次错误"} · {data.total.toLocaleString()} 个{group==="static"?"资源":"接口"}</b>
-          <select aria-label="错误排序" className={"ml-auto bg-white dark:bg-slate-950 "+pill} value={sort}
-            onChange={e=>{order(e.target.value);reset();}}>
-            <option value="count">错误次数最多</option><option value="rate">错误率最高</option><option value="last">最近发生</option>
-          </select>
+          <Select ariaLabel="错误排序" className="ml-auto w-36" size="sm" value={sort}
+            onChange={value=>{order(value);reset();}}
+            options={[{value:"count",label:"错误次数最多"},{value:"rate",label:"错误率最高"},{value:"last",label:"最近发生"}]}/>
         </div>
         <details className={muted+" leading-5"}>
           <summary className="cursor-pointer">如何去重？</summary>

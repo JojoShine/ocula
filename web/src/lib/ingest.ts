@@ -39,7 +39,7 @@ import {
   sanitizeJsonValue,
   sanitizeText,
 } from "./detector";
-import { BASIC_AUTH_MASK, WEAK_PASSWORD_MASK } from "./websec";
+import { apiDocsPath, BASIC_AUTH_MASK, WEAK_PASSWORD_MASK } from "./websec";
 import { reserveSamples, sampleKey, type SampleCandidate } from "./endpoint-samples";
 import { CLEARTEXT_PASSWORD_RULE, isCredentialSubmission } from "./credential-evidence";
 import { sanitizeRequestBodyPreview } from "./request-packet";
@@ -81,6 +81,7 @@ export type BuiltinRuleCode =
   | "SQL_ERROR_RESPONSE_LEAK"
   | "PATH_TRAVERSAL_OR_LFI"
   | "CMD_INJECTION_OR_SSRF"
+  | "API_DOCS_REVIEW"
   | "SENSITIVE_DEBUG_PATH_EXPOSED"
   | "STACK_TRACE_LEAK";
 
@@ -850,7 +851,7 @@ function evaluateBuiltinRules(
     }
   }
 
-  // 9..18. SecuritySignal-driven rules (10 rules mapped 1:1 from SecuritySignalType)
+  // Group security signals before mapping them to built-in rules.
   const groupedSignals = new Map<SecuritySignalType, SecuritySignal[]>();
   for (const sig of signals) {
     const list = groupedSignals.get(sig.signalType) ?? [];
@@ -868,7 +869,10 @@ function evaluateBuiltinRules(
     ]);
   }
   for (const [signalType, sigList] of groupedSignals.entries()) {
-    const ruleCode = SIGNAL_TO_RULE_CODE[signalType];
+    // Older Agents also flag ordinary Swagger scripts and stylesheets.
+    const docs = signalType === "sensitive_debug_path" ? apiDocsPath(event.rawPath) : undefined;
+    if (docs === "asset") continue;
+    const ruleCode = docs === "docs" ? "API_DOCS_REVIEW" : SIGNAL_TO_RULE_CODE[signalType];
     if (!ruleCode || !enabled.has(ruleCode)) continue;
     hits.push({
       code: ruleCode,

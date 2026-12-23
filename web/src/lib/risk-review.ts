@@ -1,3 +1,4 @@
+import { apiDocsPath } from "./websec";
 import type { IngestEvent, IngestFinding } from "./protocol";
 import { KeyEvidenceSchema, type KeyEvidence } from "./protocol";
 
@@ -99,7 +100,7 @@ export const VERIFIED_IMPACT = {
   credential:"有效凭证被未授权方获取", unauthorized:"未授权访问敏感数据",
   bulk:"批量数据泄露", cross_account:"越权获取他人数据",
 };
-export const PRACTICE_RULES = [HEADER_RULE, SHADOW_FLOW, "ACTIVE_DANGEROUS_HTTP_METHOD", "ACTIVE_TLS_CERT_RISK"];
+export const PRACTICE_RULES = ["API_DOCS_REVIEW", HEADER_RULE, SHADOW_FLOW, "ACTIVE_DANGEROUS_HTTP_METHOD", "ACTIVE_TLS_CERT_RISK"];
 export const DATA_RULES = [QUERY_RULE, "BULK_SENSITIVE_EXPORT", "EXCESSIVE_PII_EXPOSURE", "UNAUTH_SENSITIVE_PLAINTEXT",
   "BEHAVIOR_PAGED", "BEHAVIOR_DISTINCT", "BEHAVIOR_ANON"];
 export const WEAK_RULE = "WEAK_PASSWORD_LOGIN";
@@ -275,6 +276,12 @@ export const LOGIN_REVIEW_TITLE="登录会话令牌签发待观察";
 export function factReview(fact:{status:string;title?:string;severity?:string;rule:{code:string};endpoint?:{normalizedPath:string}}, latest?:{
   occurredAt?:Date|string; httpStatus?:number; maskedRequestJson:unknown; matchedDataTypes:string[];matchedPaths:string[]; matchedCount:number;
 }): RiskReview {
+  if (fact.rule.code === "SENSITIVE_DEBUG_PATH_EXPOSED" && fact.endpoint && apiDocsPath(fact.endpoint.normalizedPath)==="asset") {
+    return {confidence:"watch",reason:"历史规则命中了 Swagger UI 静态资源。仅凭路径和 HTTP 200 无法证明配置泄露，请复核原处置和独立的敏感内容证据。"};
+  }
+  if (fact.rule.code === "API_DOCS_REVIEW" && fact.status !== "confirmed") {
+    return {confidence:"suspected",reason:"文档路径返回成功，尚未证实未授权访问。请核对文档是否应公开、访问权限和实际返回的接口定义。"};
+  }
   if (fact.status === "confirmed") return {confidence:"high",reason:"风险已由管理员确认。"};
   if (fact.rule.code === "CLEARTEXT_PASSWORD_TRANSPORT" && latest?.matchedDataTypes.includes("password")) {
     const summary = latest.maskedRequestJson;

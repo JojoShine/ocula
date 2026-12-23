@@ -52,6 +52,17 @@ describe("active-scanner & active-probes", () => {
         return;
       }
 
+      if (pathname === "/swagger-ui/index.html") {
+        res.end('<html><div id="swagger-ui"></div></html>');
+        return;
+      }
+      if (pathname === "/v2/api-docs" || pathname === "/v3/api-docs") {
+        res.setHeader("Content-Type","application/json");
+        res.end(JSON.stringify(pathname.startsWith("/v2")
+          ? {swagger:"2.0",paths:{}} : {openapi:"3.0.1",paths:{"/demo":{get:{summary:"demo"}}}}));
+        return;
+      }
+
       if (pathname === "/api/v1/customers") {
         res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
         res.end(
@@ -125,10 +136,14 @@ describe("active-scanner & active-probes", () => {
       expect(hitPaths).toContain("/.git/config");
       expect(hitPaths).not.toContain("/actuator/env");
       expect(hitPaths).not.toContain("/phpinfo.php");
-      expect(findings).toHaveLength(2);
+      expect(findings.filter(f=>f.ruleCode==="API_DOCS_REVIEW").map(f=>[f.path,f.severity])).toEqual([
+        ["/swagger-ui/index.html","low"],["/v2/api-docs","low"],
+      ]);
+      expect(findings.filter(f=>f.ruleCode==="ACTIVE_SENSITIVE_EXPOSURE").map(f=>f.path).sort()).toEqual([
+        "/.env","/.git/config","/v3/api-docs",
+      ]);
 
       for (const f of findings) {
-        expect(f.ruleCode).toBe("ACTIVE_SENSITIVE_EXPOSURE");
         const serialized = JSON.stringify(f);
         expect(serialized).not.toContain("SuperSecret123");
         expect(serialized).not.toContain("LTAI5tTestKey000111222");

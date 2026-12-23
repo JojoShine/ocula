@@ -11,6 +11,9 @@ dependencies:
   '@prisma/client':
     specifier: ^6.6.0
     version: 6.19.3(prisma@6.19.3)(typescript@5.9.3)
+  fflate:
+    specifier: 0.8.4
+    version: 0.8.4
   ip2region:
     specifier: 4.0.1
     version: 4.0.1
