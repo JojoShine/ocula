@@ -365,6 +365,7 @@ model GraphEdge {
 }
 
 model AgentNode {
+  hostTags String[] @default([])
   guardBindings GuardBinding[]
   proxyRoutes ProxyRoute[]
   samplePackets Boolean @default(false)
@@ -581,6 +582,7 @@ model ScanSchedule {
 
 // Inventory only. No credential or scheduling fields.
 model PendingHost {
+  hostTags String[] @default([])
   id    String @id @default(cuid())
   host  String @unique
   name  String
@@ -588,6 +590,7 @@ model PendingHost {
 }
 
 model SshDevice {
+  hostTags String[] @default([])
   id          String   @id @default(cuid())
   name        String
   host        String
@@ -713,6 +716,7 @@ model ProxyRoute {
 }
 
 model BusinessSystem {
+  defaultAssigneeId String?
   proxyRoutes ProxyRoute[]
   accessUrl    String?
   id          String @id @default(cuid())
@@ -733,6 +737,8 @@ model BusinessSystem {
 
 // Snapshot ownership so reassigning or removing a business cannot rewrite incident history.
 model Incident {
+  assigneeMemberId String?
+  @@index([assigneeMemberId, stage])
   id           String @id @default(cuid())
   businessId   String
   businessName String
@@ -763,6 +769,10 @@ model Incident {
 }
 
 model IncidentMember {
+  displayName        String @default("")
+  accountType        String @default("collaborator")
+  allBusinesses      Boolean @default(false)
+  mustChangePassword Boolean @default(false)
   id           String @id @default(cuid())
   username     String @unique
   passwordHash String

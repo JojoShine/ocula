@@ -24,6 +24,7 @@ const ActiveScanTab = dynamic(() => import("@/components/ActiveScanTab").then(m 
 const AlertsTab = dynamic(() => import("@/components/AlertsTab").then(m => m.AlertsTab), { loading: TabLoading });
 const BusinessTab = dynamic(() => import("@/components/BusinessTab").then(m => m.BusinessTab), { loading: TabLoading });
 const IncidentInbox = dynamic(() => import("@/components/IncidentTeam").then(m => m.IncidentInbox), { loading: TabLoading });
+const MemberWorkspace = dynamic(()=>import("@/components/MemberWorkspace"),{loading:TabLoading});
 const IncidentMembers = dynamic(() => import("@/components/IncidentTeam").then(m => m.IncidentMembers), { loading: TabLoading });
 const IncidentsTab = dynamic(() => import("@/components/IncidentsTab").then(m => m.IncidentsTab), { loading: TabLoading });
 const AssetsTab = dynamic(() => import("@/components/AssetsTab").then(m => m.AssetsTab), { loading: TabLoading });
@@ -87,7 +88,7 @@ export default function HomePage() {
         setAuthenticated(true);
         setUsername(me.username);
         setRole(me.role);
-        if (me.role) setActiveTab("incidents");
+        if (me.role) setActiveTab(me.role==="viewer"||me.role==="reset"?"health":"incidents");
       } else {
         setAuthenticated(false);
         setUsername("");
@@ -122,7 +123,21 @@ export default function HomePage() {
   const viewingInbox = activeTab === "inbox";
   const updateUnread=useCallback((unread:number)=>setBadges(prev=>({...prev,inbox:unread})),[]);
   useEffect(()=>{
-    if (!authenticated || viewingInbox) return;
+    if(!authenticated)return;
+    if(role){
+      const verify=async()=>{
+        try{
+          const me=await apiFetch<AuthMeResponse>("/api/v1/auth/me",{cache:"no-store"});
+          if(!me.authenticated || me.username!==username || me.role!==role)window.location.reload();
+        } catch {setAuthenticated(false);}
+      };
+      const timer=setInterval(verify,30000);
+      window.addEventListener("focus",verify);
+      return ()=>{clearInterval(timer);window.removeEventListener("focus",verify);};
+    }
+  },[authenticated,username,role]);
+  useEffect(()=>{
+    if (!authenticated || viewingInbox || role==="viewer" || role==="reset") return;
     const c=new AbortController();
     const load=async ()=>{
       try {
@@ -135,7 +150,7 @@ export default function HomePage() {
     void load();
     const timer=setInterval(load,30000);
     return ()=>{c.abort();clearInterval(timer);};
-  },[authenticated,viewingInbox,updateUnread]);
+  },[authenticated,viewingInbox,updateUnread,role]);
 
   const handleLoginSuccess = useCallback((loggedInUser: string,memberRole?:string) => {
     setRole(memberRole);
@@ -143,7 +158,8 @@ export default function HomePage() {
     setIncidentScope(undefined);
     setUsername(loggedInUser);
     setAuthenticated(true);
-    setActiveTab(memberRole?"incidents":"health");
+    setActiveTab(memberRole && memberRole!=="viewer" && memberRole!=="reset"?"incidents":"health");
+    setBadges({});
     setRefreshKey((k) => k + 1);
   }, []);
 
@@ -292,6 +308,12 @@ export default function HomePage() {
   if (!authenticated) {
     return <LoginView onLoginSuccess={handleLoginSuccess} />;
   }
+
+  if(role)return <AppShell username={username} role={role} badges={badges} activeTab={activeTab} onLogout={handleLogout}
+    onTabChange={tab=>{setIncidentId("");setActiveTab(tab);}}>
+    {activeTab==="inbox" && role!=="viewer" && role!=="reset" ? <IncidentInbox onUnread={updateUnread} onOpen={openIncident}/> :
+      <MemberWorkspace key={activeTab+incidentId+username} role={role} tab={activeTab} initialId={incidentId}/>}
+  </AppShell>;
 
   return (
     <AppShell

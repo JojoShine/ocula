@@ -5,6 +5,7 @@ import { FileSpreadsheet, Search } from "lucide-react";
 import { apiFetch } from "@/lib/ui-types";
 import { describeFailure, describeDuration } from "@/lib/ssh-diagnostic";
 import { inventoryStatus, type HostEntry, type InventoryItem, type InventoryStatus } from "@/lib/host-inventory";
+import { HostTagEditor, HostTagList, HostTagSelect } from "./HostTags";
 import { Input } from "./ui/Input";
 import { ConfirmButton } from "./ui/ConfirmDialog";
 import { Pagination } from "./ui/Pagination";
@@ -19,6 +20,10 @@ const colors:Record<InventoryStatus,string>={
 };
 type Preview={entries:HostEntry[];skipped:number;issues:string[]};
 
+function tagsFor(item:InventoryItem) {
+  return item.pending?.hostTags??[...new Set(item.sources.flatMap(s=>s.hostTags))];
+}
+
 export function HostInventory({refresh,canConnect,connect,detail}:{
   refresh:number;canConnect:boolean;connect:(entry:HostEntry)=>void;detail:(id:string)=>void;
 }){
@@ -28,6 +33,7 @@ export function HostInventory({refresh,canConnect,connect,detail}:{
   const [busy,setBusy]=useState(false);
   const [loadError,setLoadError]=useState(false);
   const [error,setError]=useState(""),[message,setMessage]=useState("");
+  const [tag,setTag]=useState("");
   const [search,setSearch]=useState(""),[status,setStatus]=useState("");
   const [page,setPage]=useState(1),[size,setSize]=useState(10);
   useEffect(()=>{
@@ -58,13 +64,15 @@ export function HostInventory({refresh,canConnect,connect,detail}:{
       const result=await apiFetch<{added:number;skipped:number}>(endpoint,{method:"POST",
         body:JSON.stringify(id?{action:"remove",id}:{action:"register",entries:additions})});
       setMessage(id?"已移除待接入记录。":"已登记 "+result.added+" 台，跳过已存在 "+result.skipped+" 台。未发起 SSH 连接。");
-      if(!id){setPreview(undefined);setStatus("待接入");setSearch("");setPage(1);}
+      if(!id){setPreview(undefined);setStatus("待接入");setTag("");setSearch("");setPage(1);}
       reload(n=>n+1);
     }catch(e){setError(e instanceof Error?e.message:"操作失败，请刷新。");}
     finally{setBusy(false);}
   }
+  const tags=[...new Set(items?.flatMap(tagsFor))].sort((a,b)=>a.localeCompare(b,"zh-CN"));
   const rows=(items??[]).filter(i=>(!status||inventoryStatus(i)===status) &&
-    (i.host+" "+i.name).toLowerCase().includes(search.trim().toLowerCase()));
+    (!tag || (tag==="-" ? !tagsFor(i).length : tagsFor(i).includes(tag.slice(1)))) &&
+    [i.host,i.name,...i.sources.map(s=>s.address)].join(" ").toLowerCase().includes(search.trim().toLowerCase()));
   const current=Math.min(page,Math.max(1,Math.ceil(rows.length/size)));
   const options=["",...Object.keys(colors)].map(value=>({value,label:(value||"全部状态")+" · "+
     (items?.filter(i=>!value||inventoryStatus(i)===value).length??"—")}));
@@ -97,6 +105,7 @@ export function HostInventory({refresh,canConnect,connect,detail}:{
     <div className="flex flex-wrap items-center gap-3">
       <Input containerClassName="min-w-0 flex-1 basis-52" leftIcon={<Search size={16}/>} aria-label="搜索主机" placeholder="搜索设备名称或 IP"
         value={search} onChange={e=>{setSearch(e.target.value);setPage(1);}}/>
+      <HostTagSelect value={tag} options={tags} onChange={t=>{setTag(t);setPage(1);}}/>
       <Select className="w-44" ariaLabel="监控状态" value={status} options={options} onChange={s=>{setStatus(s);setPage(1);}}/>
     </div>
     <div className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
@@ -105,7 +114,8 @@ export function HostInventory({refresh,canConnect,connect,detail}:{
         const state=inventoryStatus(item),p=item.pending,f=item.lastFailure;
         return <div key={item.host||item.sources[0].id} className="grid items-center gap-3 p-4 md:grid-cols-[minmax(0,1fr)_8rem_minmax(14rem,auto)]">
           <div className="min-w-0"><strong className="break-all">{item.name}</strong>
-            <p className={muted+" mt-1 break-all font-mono"}>{item.host||"未关联 IP"}{p?" · SSH "+p.port:""}</p></div>
+            <p className={muted+" mt-1 break-all font-mono"}>{[item.host,...item.sources.map(s=>s.address)].filter(Boolean).join(" · ")||"未关联 IP"}{p?" · SSH "+p.port:""}</p>
+            {!p && <HostTagList tags={tagsFor(item)}/>}</div>
           <span className={colors[state]}>{state}</span>
           <div className="flex flex-wrap items-center gap-3 md:justify-end">
             {p?<><button className={primary} disabled={!canConnect||busy} onClick={()=>connect(p)}>配置 SSH</button>
@@ -114,6 +124,9 @@ export function HostInventory({refresh,canConnect,connect,detail}:{
               item.sources.map(s=><button key={s.id} className="rounded-lg border border-slate-300 px-3 py-2 hover:border-cyan-500 dark:border-slate-700"
                 onClick={()=>detail(s.id)}>{s.label} <span className={"text-xs "+colors[s.status]}>{s.status}</span></button>)}
           </div>
+          {p && <div className="min-w-0 md:col-span-3">
+            <HostTagEditor id={"pending-"+p.id} tags={p.hostTags} options={tags} saved={()=>reload(n=>n+1)}/>
+          </div>}
           {f && <p className="break-words text-xs leading-5 text-amber-700 dark:text-amber-300 md:col-span-3">
             <strong>最近接入失败</strong> · {new Date(f.at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai"})} · 端口 {f.port} · 耗时 {describeDuration(f.durationMs)}
             <span className="ml-2">{describeFailure(f.stage,f.code)}</span>

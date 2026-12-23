@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ChevronRight, Inbox, Mail, MailOpen } from "lucide-react";
+import { ChevronRight, Inbox, Mail, MailOpen, Search, UsersRound } from "lucide-react";
 import { actions, roles, roleLabel } from "@/lib/incident-workflow";
 import { apiFetch, formatDateTime, type PaginationMeta } from "@/lib/ui-types";
 import { Checkbox, Input } from "./ui/Input";
@@ -12,9 +12,46 @@ const panel="rounded-xl border border-slate-200 bg-white dark:border-slate-800 d
 const muted="text-xs leading-5 text-slate-500 dark:text-slate-400";
 const primary="rounded-lg bg-cyan-700 px-4 py-2 text-white hover:bg-cyan-600 disabled:opacity-50";
 const membersUrl="/api/v1/incidents/members";
-type Member={username:string;email?:string|null;role:string;businessIds:string[];enabled:boolean;revision?:number};
-type Team={pagination:PaginationMeta;mailEnabled:boolean;adminEmailSet:boolean;members:Member[];businesses:{id:string;name:string}[]};
-const empty:Member={username:"",role:"ops",businessIds:[],enabled:true};
+type Member={displayName:string;accountType:"viewer"|"collaborator";allBusinesses:boolean;open?:number;mustChangePassword?:boolean;username:string;email?:string|null;role:string;businessIds:string[];enabled:boolean;revision?:number};
+type Team={audit:{action:string;targetId:string;actor:string;createdAt:string}[];pagination:PaginationMeta;mailEnabled:boolean;adminEmailSet:boolean;members:Member[];businesses:{id:string;name:string}[]};
+const empty:Member={displayName:"",accountType:"collaborator",allBusinesses:false,username:"",role:"ops",businessIds:[],enabled:true};
+
+function auditLabel(key:string){
+  const labels:Record<string,string>={"member.create":"创建账号","member.update":"修改账号","member.password":"修改密码","auth.login":"登录","access.denied":"拒绝操作"};
+  return labels[key]??actions[key.replace(/^incidents[.]/,"")]??key;
+}
+
+const field="flex min-w-0 flex-col gap-1.5";
+function BusinessChoices({businesses,selected,onChange}:{
+  businesses:Team["businesses"];selected:string[];onChange:(ids:string[])=>void;
+}) {
+  const [query,search]=useState("");
+  const term=query.trim().toLowerCase();
+  const visible=businesses.filter(b=>b.name.toLowerCase().includes(term));
+  return <fieldset className="min-w-0">
+    <legend className="sr-only">授权业务</legend>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex items-center gap-2">
+        <span className="font-medium">授权业务</span>
+        <span className={muted} aria-live="polite">已选 {selected.length} / {businesses.length}</span>
+      </div>
+      {!!businesses.length && <Input type="search" aria-label="搜索业务名称" placeholder="搜索业务名称" size="sm"
+        leftIcon={<Search size={14}/>} containerClassName="w-full sm:w-52" value={query} onChange={e=>search(e.target.value)}
+        onKeyDown={e=>{if(e.key==="Enter") e.preventDefault();}}/>}
+    </div>
+    <div className="mt-2 grid max-h-56 grid-cols-[repeat(auto-fill,minmax(min(100%,11rem),1fr))] gap-1 overflow-y-auto rounded-lg border border-slate-200 p-2 dark:border-slate-800">
+      {!visible.length && <p className={muted+" col-span-full p-2 text-center"}>{businesses.length?"没有匹配的业务":"请先添加业务"}</p>}
+      {visible.map(b=>{
+        const checked=selected.includes(b.id);
+        return <label key={b.id} className={"flex min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 [overflow-wrap:anywhere] "+
+          (checked?"bg-cyan-50 text-cyan-800 dark:bg-cyan-950/50 dark:text-cyan-200":"hover:bg-slate-100 dark:hover:bg-slate-800/70")}>
+          <Checkbox checked={checked} onChange={e=>onChange(e.target.checked?[...selected,b.id]:selected.filter(id=>id!==b.id))}/>
+          <span>{b.name}</span>
+        </label>;
+      })}
+    </div>
+  </fieldset>;
+}
 
 export function IncidentMembers() {
   const [data,setData]=useState<Team>();
@@ -32,8 +69,8 @@ export function IncidentMembers() {
   },[refresh,page,size]);
   return <div className="space-y-4 text-sm">
     {error && <p role="alert" className="text-rose-500">{error}</p>}
-    {data && <div className="grid items-start gap-4 xl:grid-cols-2">
-      <form key={draft.revision===undefined?"new":draft.username} className={panel+" space-y-4 p-5"} onSubmit={async e=>{
+    {data && <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+      <form key={draft.revision===undefined?"new":draft.username} className={panel+" min-w-0 space-y-4 p-4 sm:p-5"} onSubmit={async e=>{
         e.preventDefault();
         if (busy) return;
         const form=e.currentTarget;
@@ -45,47 +82,69 @@ export function IncidentMembers() {
         } catch(e) { warn(e instanceof Error?e.message:"保存失败"); }
         finally {save(false);}
       }}>
-        <h2 className="font-semibold">{editing?"编辑成员":"新增成员"}</h2>
-        <label className="block space-y-1">登录账号<Input required maxLength={64} autoComplete="off" disabled={editing}
-          value={draft.username} onChange={e=>edit({...draft,username:e.target.value})}/></label>
-        <label className="block space-y-1">{editing?"重设密码（留空保留原密码）":"初始密码"}
-          <Input name="password" type="password" autoComplete="new-password" minLength={12} maxLength={256}
-            placeholder="至少 12 位" required={!editing}/></label>
-        <label className="block space-y-1">通知邮箱（可选）
-          <Input type="email" autoComplete="off" value={draft.email??""} maxLength={254} placeholder="接收授权业务的事件通知"
-            onChange={e=>edit({...draft,email:e.target.value})}/></label>
-        <p className={muted}>{data.mailEnabled?"已配置 SMTP · "+(data.adminEmailSet?"管理员邮箱已设置":"管理员收件邮箱未设置"):"SMTP 未配置或参数不完整，当前只保留站内通知及已配置的群推送。"}</p>
-        <Select ariaLabel="协作角色" value={draft.role} onChange={role=>edit({...draft,role})}
-          options={Object.entries(roles).map(([value,label])=>({value,label}))}/>
-        <p className={muted}>所有成员可查看授权业务的事件并参与处置。业务负责人可分派，安全和运维人员分别接收风险与运行告警。业务档案的负责人填写登录账号即可自动分派新事件。</p>
-        <fieldset><legend>授权业务</legend>
-          <div className="-mx-2 mt-2 grid max-h-52 gap-1 overflow-auto sm:grid-cols-2">
-            {!data.businesses.length && <span className={muted}>请先添加业务</span>}
-            {data.businesses.map(b=><label key={b.id} className="flex cursor-pointer items-center gap-2 break-all rounded-lg px-2 py-1.5 hover:bg-slate-100 dark:hover:bg-slate-800/70">
-              <Checkbox checked={draft.businessIds.includes(b.id)} onChange={e=>edit({...draft,businessIds:e.target.checked?
-                [...draft.businessIds,b.id]:draft.businessIds.filter(id=>id!==b.id)})}/>{b.name}</label>)}
+        <h2 className="font-semibold">{editing?"编辑账号":"新增账号"}</h2>
+        <div className="grid items-end gap-x-4 gap-y-3 sm:grid-cols-2">
+          <div className={field}>账号类型<Select<Member["accountType"]> ariaLabel="账号类型" value={draft.accountType}
+            onChange={accountType=>edit({...draft,accountType,allBusinesses:false})}
+            options={[{value:"collaborator",label:"事件协作员"},{value:"viewer",label:"只读用户"}]}/></div>
+          <label className={field}>姓名<Input value={draft.displayName} maxLength={80}
+            onChange={e=>edit({...draft,displayName:e.target.value})}/></label>
+          <label className={field}>登录账号<Input required maxLength={64} autoComplete="off" disabled={editing}
+            value={draft.username} onChange={e=>edit({...draft,username:e.target.value})}/></label>
+          <label className={field}>{editing?"重设密码（留空保留原密码）":"初始密码"}
+            <Input name="password" type="password" autoComplete="new-password" minLength={12} maxLength={256}
+              placeholder="至少 12 位" required={!editing}/></label>
+          <label className={field}>通知邮箱（可选）
+            <Input type="email" autoComplete="off" value={draft.email??""} maxLength={254} placeholder="接收授权业务的事件通知"
+              onChange={e=>edit({...draft,email:e.target.value})}/></label>
+          <div className={field}>岗位<Select ariaLabel="岗位" value={draft.role} onChange={role=>edit({...draft,role})}
+            options={Object.entries(roles).map(([value,label])=>({value,label}))}/></div>
+        </div>
+        <div className={muted+" space-y-1"}>
+          <p>{data.mailEnabled?"已配置 SMTP · "+(data.adminEmailSet?"管理员邮箱已设置":"管理员收件邮箱未设置"):"SMTP 未配置或参数不完整，当前只保留站内通知及已配置的群推送。"}</p>
+          <p>{draft.accountType==="viewer"?"仅可查询授权业务的脱敏数据，不能分派、处置、导出或修改配置。":
+            "仅可查看授权业务内分派给本人的事件，可接手、记录进展和提交复核。岗位不扩大权限。"} 新建或重置密码后首次登录须改密。</p>
+        </div>
+        <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800">
+          {draft.accountType==="viewer" && <label className="flex cursor-pointer items-center gap-2">
+            <Checkbox checked={draft.allBusinesses} onChange={e=>edit({...draft,allBusinesses:e.target.checked,businessIds:[]})}/>
+            全部业务（包含以后新增的业务）</label>}
+          {!draft.allBusinesses && <BusinessChoices key={refresh} businesses={data.businesses} selected={draft.businessIds}
+            onChange={businessIds=>edit({...draft,businessIds})}/>}
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <label className="flex cursor-pointer items-center gap-2"><Checkbox checked={draft.enabled}
+            onChange={e=>edit({...draft,enabled:e.target.checked})}/>启用账号</label>
+          <div className="flex items-center gap-4">
+            {editing && <button type="button" onClick={()=>{edit(empty);warn("");}}>取消</button>}
+            <button className={primary} disabled={busy}>{editing?"保存变更":"创建账号"}</button>
           </div>
-        </fieldset>
-        <label className="flex cursor-pointer items-center gap-2"><Checkbox checked={draft.enabled}
-          onChange={e=>edit({...draft,enabled:e.target.checked})}/>启用账号</label>
-        <div className="flex items-center gap-4"><button className={primary} disabled={busy}>{editing?"保存变更":"创建账号"}</button>
-          {editing && <button type="button" onClick={()=>{edit(empty);warn("");}}>取消</button>}</div>
-        {editing && <p className={muted}>保存后成员需重新登录。收回权限前，请先转派该成员的未结事件。</p>}
+        </div>
+        {editing && <p className={muted}>保存后需重新登录。收回授权时，受影响的未结事件将退回管理员待分派队列。</p>}
       </form>
-      <section className={panel+" divide-y divide-slate-200 dark:divide-slate-800"}>
-        <h2 className="p-4 font-semibold">协作成员 · {data.pagination.total}</h2>
+      <section className={panel+" min-w-0 divide-y divide-slate-200 dark:divide-slate-800"}>
+        <h2 className="p-4 font-semibold">账号列表 · {data.pagination.total}</h2>
         <PageViewport compact {...data.pagination} className="divide-y divide-slate-200 dark:divide-slate-800">
+          {!data.pagination.total && <div className="flex flex-col items-center gap-2 px-4 py-10 text-center">
+            <UsersRound size={24} className="text-slate-400" aria-hidden/>
+            <p className="font-medium">暂无账号</p>
+            <p className={muted}>创建账号后，可在这里编辑账号和调整业务授权。</p>
+          </div>}
           {data.members.map(m=><button key={m.username} className="flex w-full items-center justify-between gap-3 p-4 text-left hover:bg-slate-400/10"
           disabled={busy} onClick={()=>{edit({...m,businessIds:m.businessIds.filter(id=>data.businesses.some(b=>b.id===id))});warn("");}}>
-          <span className="min-w-0 break-all">{m.username} · {roleLabel(m.role)}{!m.enabled && " · 已停用"}
-            <span className={muted+" mt-1 block"}>{m.email && m.email+" · "}{data.businesses.filter(b=>m.businessIds.includes(b.id)).map(b=>b.name).join("、")||"无授权业务"}</span>
+          <span className="min-w-0 break-all">{m.displayName && m.displayName+" · "}{m.username} · {m.accountType==="viewer"?"只读用户":"事件协作员"} · {roleLabel(m.role)}{m.mustChangePassword && " · 待改密"}{!m.enabled && " · 已停用"}
+            <span className={muted+" mt-1 block"}>{m.open??0} 条未结 · {m.email && m.email+" · "}{m.allBusinesses?"全部业务":data.businesses.filter(b=>m.businessIds.includes(b.id)).map(b=>b.name).join("、")||"无授权业务"}</span>
           </span><span className="shrink-0 text-cyan-600 dark:text-cyan-300">编辑</span>
         </button>)}
         </PageViewport>
-        <Pagination label="协作成员分页" compact className="px-4" page={data.pagination.page} pageSize={size}
+        <Pagination label="账号分页" compact className="px-4" page={data.pagination.page} pageSize={size}
           total={data.pagination.total} onPageChange={turn} onPageSizeChange={n=>{resize(n);turn(1);}} />
       </section>
     </div>}
+    {data && <details className={panel+" p-4"}><summary className="cursor-pointer font-medium">账号与分派审计 · 最近 30 条</summary>
+      {data.audit.map((a,i)=><div key={i} className="mt-3 flex flex-wrap gap-3 break-all">
+        <span className={muted}>{formatDateTime(a.createdAt)}</span>{a.actor} · {auditLabel(a.action)} · {a.targetId}</div>)}
+      {!data.audit.length && <p className={muted+" mt-3"}>暂无记录</p>}</details>}
   </div>;
 }
 

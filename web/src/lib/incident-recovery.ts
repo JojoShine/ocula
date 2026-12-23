@@ -2,7 +2,7 @@ import type { Incident, IncidentSignal, Prisma } from "@prisma/client";
 import { ATTACK_RULES } from "./risk-review";
 import { windowMs } from "./business-health";
 import { continuous, trafficRecovered, resolvedStatuses } from "./incident-workflow";
-import { record, team } from "./incident-notifications";
+import { record } from "./incident-notifications";
 
 type Tx=Prisma.TransactionClient;
 type Traffic=Map<string,{known:number;failures:number}[]>;
@@ -107,7 +107,7 @@ async function autoClose(tx:Tx,item:Incident,at:Date,message:string,verified:boo
 }
 
 async function reconcileEnded(tx:Tx,at:Date){
-  const ended=await tx.incident.findMany({where:{stage:{in:["pending","working","watching"]},endedAt:{not:null},
+  const ended=await tx.incident.findMany({where:{stage:{in:["pending","working","review","watching"]},endedAt:{not:null},
     signals:{some:{kind:"risk"},none:{OR:[{endedAt:null},{uncertain:true},{kind:"observation"}]}},
     activities:{none:{action:{in:["resume","watch"]}}}},include:{signals:true}});
   if(!ended.length)return;
@@ -148,8 +148,7 @@ export async function advanceWorkflows(tx:Tx,at:Date,traffic:Traffic) {
   const overdue=await tx.incident.findMany({where:{stage:{in:["pending","working"]},dueAt:{lte:at},escalatedAt:null}});
   for (const item of overdue) {
     await tx.incident.update({where:{id:item.id},data:{escalatedAt:at,revision:{increment:1}}});
-    const owners=(await team(tx,item.businessId)).filter(m=>m.role==="owner").map(m=>m.username);
-    await record(tx,item,"escalate",item.stage==="pending"?"超过 15 分钟未接手":"处置超过 60 分钟",at,"系统",owners);
+    await record(tx,item,"escalate",item.stage==="pending"?"超过 15 分钟未接手":"处置超过 60 分钟",at,"系统");
   }
   const watching=await tx.incident.findMany({where:{stage:"watching"},include:{signals:true,
     activities:{where:{action:{in:["autoWatch","watch","resume","assign"]}},orderBy:{at:"desc"},take:1,select:{action:true}}}});

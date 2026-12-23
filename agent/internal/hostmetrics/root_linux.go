@@ -2,13 +2,43 @@ package hostmetrics
 
 import (
 	"bufio"
+	"context"
 	"io"
 	"os"
+	"os/exec"
 	"strings"
 	"syscall"
+	"time"
 )
 
+// Keep the same bounded, read-only columns as SSH. Partial output could
+// incorrectly turn a partitioned disk into an apparently unused disk.
+func blockLayout() string {
+	const limit = 16 * 1024
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	path := "/usr/bin/lsblk"
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		path = "/bin/lsblk"
+	}
+	cmd := exec.CommandContext(ctx, path, "-bnP", "-e", "1,7,11", "-o", "NAME,KNAME,PKNAME,TYPE,SIZE,FSTYPE,MOUNTPOINT")
+	cmd.Env = []string{"LC_ALL=C"}
+	out, err := cmd.StdoutPipe()
+	if err != nil || cmd.Start() != nil {
+		return ""
+	}
+	data, err := io.ReadAll(io.LimitReader(out, limit+1))
+	if err != nil || len(data) > limit {
+		cancel()
+	}
+	if cmd.Wait() != nil || ctx.Err() != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
 func filesystemUsage(snapshot *Snapshot) {
+	snapshot.BlockLayout = blockLayout()
 	values := snapshot.Values
 	var st syscall.Statfs_t
 	if syscall.Statfs("/", &st) == nil && st.Blocks > 0 && st.Bfree <= st.Blocks {
@@ -47,11 +77,17 @@ func localMounts(r io.Reader, statfs func(string, *syscall.Statfs_t) error) []Mo
 			continue
 		}
 		var st syscall.Statfs_t
-		if statfs(path, &st) != nil || st.Blocks == 0 || st.Bsize <= 0 {
+		if statfs(path, &st) != nil || st.Blocks == 0 || st.Bsize <= 0 || st.Bfree > st.Blocks || st.Bavail > st.Bfree {
 			continue
 		}
 		seen[fields[2]], seen[path] = true, true
-		mounts = append(mounts, Mount{Path: path, Total: st.Blocks * uint64(st.Bsize)})
+		size := uint64(st.Bsize)
+		mounts = append(mounts, Mount{
+			Path:      path,
+			Total:     st.Blocks * size,
+			Used:      (st.Blocks - st.Bfree) * size,
+			Available: st.Bavail * size,
+		})
 	}
 	if scanner.Err() != nil {
 		return nil

@@ -10,15 +10,19 @@ import { readSSH, devicePublicKey, MonitorError, collect } from "@/lib/ssh-monit
 import { describeDuration } from "@/lib/ssh-diagnostic";
 import { PERIOD } from "@/lib/device-scheduler";
 import { freshHost } from "@/lib/host-metrics";
+import { hostFilters, hostTags } from "@/lib/host-filters";
+import { activeHost, hostQuery, monitoredOptions } from "./host-query";
 
 export const runtime = "nodejs";
 const id = z.string().min(1).max(64);
 const actionSchema = z.discriminatedUnion("action",[
   address.extend({action:z.literal("fingerprint")}),
   z.object({action:z.literal("save"),id:id.optional(),device:deviceInput,sealed:z.string().min(1).max(50000)}).strict(),
+  z.object({action:z.literal("rename"),id,name:deviceInput.shape.name}).strict(),
   z.object({action:z.literal("pause"),id}).strict(),
   z.object({action:z.literal("resume"),id}).strict(),
   z.object({action:z.literal("remove"),id}).strict(),
+  z.object({action:z.literal("tags"),id:z.string().regex(/^(ssh|agent|pending)-[\w-]{1,64}$/),tags:hostTags}).strict(),
 ]);
 
 export async function GET(req: Request) {
@@ -28,28 +32,29 @@ export async function GET(req: Request) {
   const hosts = params.get("view") === "hosts";
   const selected = hosts ? params.get("id") : null;
   const { page, pageSize } = parsePaginationParams(params, { defaultPageSize: 10, maxPageSize: 50 });
-  const hostWhere = {
-    status: "active", statsJson: { path: ["host", "values"], not: Prisma.AnyNull },
-  } satisfies Prisma.AgentNodeWhereInput;
+  const filters = hostFilters.safeParse(hosts && !selected ? Object.fromEntries(params) : {});
+  if (!filters.success) return jsonError("请检查主机筛选范围和标签。");
+  const { ssh, agents: hostWhere } = hostQuery(filters.data);
   const [sshCount, agentCount] = hosts && !selected
-    ? await Promise.all([prisma.sshDevice.count(), prisma.agentNode.count({ where: hostWhere })])
+    ? await Promise.all([prisma.sshDevice.count({where:ssh}), prisma.agentNode.count({ where: hostWhere })])
     : [0, 0];
   const pagination = buildPaginationMeta(sshCount + agentCount, page, pageSize);
   const start = (pagination.page - 1) * pageSize;
   const sshTake = Math.min(pageSize, Math.max(0, sshCount - start));
-  const [rows, nodes] = await Promise.all([
+  const [rows, nodes, options] = await Promise.all([
     hosts && (selected ? !selected.startsWith("ssh-") : !sshTake) ? [] : prisma.sshDevice.findMany({
-      ...(selected ? { where: { id: selected.slice(4) } } : hosts ? { skip: start, take: sshTake } : {}),
+      ...(selected ? { where: { id: selected.slice(4) } } : hosts ? { where:ssh, skip: start, take: sshTake } : {}),
       orderBy: [{ name: "asc" }, { id: "asc" }],
       select:{id:true,name:true,host:true,port:true,username:true,authType:true,fingerprint:true,
-        iface:true,disk:true,paused:true,sampledAt:true,lastError:true,snapshot:true},
+        iface:true,disk:true,paused:true,sampledAt:true,lastError:true,snapshot:true,hostTags:hosts},
     }),
     !hosts || (selected ? !selected.startsWith("agent-") : sshTake === pageSize || !agentCount) ? [] : prisma.agentNode.findMany({
       where: { ...hostWhere, ...(selected ? { id: selected.slice(6) } : {}) },
       orderBy: [{ createdAt: "desc" }, { id: "asc" }],
       skip: Math.max(0, start - sshCount), take: pageSize - sshTake,
-      select: { id: true, name: true, version: true, status: true, statsJson: true, lastHeartbeatAt: true },
+      select: { id: true, name: true, version: true, status: true, statsJson: true, lastHeartbeatAt: true, hostTags:true },
     }),
+    hosts && selected!=="new" ? monitoredOptions() : {availableTags:[], availableSystems:[]},
   ]);
   const now = Date.now();
   const agents = nodes.map(({statsJson, lastHeartbeatAt, ...node}) => {
@@ -58,7 +63,7 @@ export async function GET(req: Request) {
       hostFresh: freshHost(stats.hostReceivedAt, now), statsJson: {host: stats.host, hostReceivedAt: stats.hostReceivedAt} };
   });
   const devices = rows.map(row => ({...row, fresh:!row.paused && !row.lastError && freshHost(row.sampledAt.getTime(),Date.now())}));
-  return NextResponse.json({devices, publicKey:devicePublicKey(), ...(hosts ? {agents, sshCount, pagination} : {})},{headers:{"Cache-Control":"no-store"}});
+  return NextResponse.json({devices, publicKey:devicePublicKey(), ...(hosts ? {agents, sshCount, pagination, ...options} : {})},{headers:{"Cache-Control":"no-store"}});
 }
 
 export async function POST(req: Request) {
@@ -70,12 +75,15 @@ export async function POST(req: Request) {
   const body = await parseJsonBody(req);
   if (!body.ok) return body.response;
   const result = actionSchema.safeParse(body.data);
+  if (!result.success && typeof body.data==="object" && body.data && "action" in body.data && body.data.action==="tags") return jsonError("每台主机最多 12 个标签，每个标签限 1 至 32 个字符。");
   if (!result.success) return jsonError("请检查主机、端口、用户名、设备名和指纹。");
   const input = result.data;
   const started=Date.now();
   const endpoint=input.action==="save"?input.device:input.action==="fingerprint"?input:null;
+  const targetType = input.action==="tags" && input.id.startsWith("agent-") ? "agentNode"
+    : input.action==="tags" && input.id.startsWith("pending-") ? "pendingHost" : "sshDevice";
   const audit = (targetId:string, status:string, failure?:MonitorError,durationMs=Date.now()-started) => writeAuditLog({
-    actor:auth.username,action:"device."+input.action,targetType:"sshDevice",targetId,
+    actor:auth.username,action:"device."+input.action,targetType,targetId,
     detailJson:{status,...(endpoint?{host:endpoint.host,port:endpoint.port,durationMs}:{}),
       ...(failure?{stage:failure.stage,code:failure.code}:{})},
   });
@@ -94,6 +102,30 @@ export async function POST(req: Request) {
   const missing = () => jsonError("设备不存在。",404);
   let saving=false;
   try {
+    if (input.action==="rename") {
+      const {id,name}=input;
+      const count=await prisma.$transaction(async tx=>{
+        const changed=await tx.sshDevice.updateMany({where:{id},data:{name}});
+        if(changed.count) await tx.auditLog.create({data:{actor:auth.username,action:"device.rename",targetType,
+          targetId:id,detailJson:{status:"ok"}}});
+        return changed.count;
+      });
+      return count ? NextResponse.json({ok:true}) : missing();
+    }
+    if (input.action==="tags") {
+      const targetId=input.id.slice(input.id.indexOf("-")+1);
+      const data={hostTags:input.tags}, where={id:targetId};
+      const count=await prisma.$transaction(async tx=>{
+        const changed=targetType==="agentNode"
+          ? await tx.agentNode.updateMany({where:{...activeHost,...where},data})
+          : targetType==="pendingHost" ? await tx.pendingHost.updateMany({where,data})
+          : await tx.sshDevice.updateMany({where,data});
+        if(changed.count) await tx.auditLog.create({data:{actor:auth.username,action:"device.tags",targetType,targetId,
+          detailJson:{status:"ok",count:input.tags.length}}});
+        return changed.count;
+      });
+      return count ? NextResponse.json({ok:true}) : missing();
+    }
     if (input.action==="fingerprint") {
       const fingerprint = await readSSH(input);
       await audit(input.host,"ok");
@@ -109,10 +141,10 @@ export async function POST(req: Request) {
       const data = {...device,sealed,...sample,paused:false,nextPollAt:new Date(Date.now()+PERIOD)};
       saving=true;
       const saved = await prisma.$transaction(async tx => {
+        const [pending]=await tx.$queryRaw<{hostTags:string[]}[]>`DELETE FROM "PendingHost" WHERE host=${device.host} RETURNING "hostTags"`;
         const row = id
           ? await tx.sshDevice.update({where:{id},data,select:{id:true}})
-          : await tx.sshDevice.create({data,select:{id:true}});
-        await tx.pendingHost.deleteMany({where:{host:device.host}});
+          : await tx.sshDevice.create({data:{...data,hostTags:pending?.hostTags},select:{id:true}});
         await recordHost(tx,{sshId:row.id},sample.sampledAt,sample.snapshot);
         return row;
       });
@@ -129,7 +161,8 @@ export async function POST(req: Request) {
   } catch (e) {
     if (e instanceof MonitorError) return failed(e);
     if (endpoint) return failed(new MonitorError(saving?"save":"config","failed"),500);
-    if ("id" in input) await audit(input.id??"new","failed");
+    if (input.action==="tags") await audit(input.id.slice(input.id.indexOf("-")+1),"failed");
+    else if ("id" in input) await audit(input.id??"new","failed");
     return jsonError("设备操作失败，请检查设备状态。",500);
   }
 }

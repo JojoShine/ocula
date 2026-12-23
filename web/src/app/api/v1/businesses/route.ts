@@ -190,7 +190,7 @@ const input = z.discriminatedUnion("action",[
     target:z.union([z.object({id}).strict(),z.object({name:z.string().trim().min(1).max(100)}).strict()])}).strict(),
   z.object({action:z.literal("testCheck"),checkUrl}).strict(),
   z.object({action:z.literal("enableCheck"),id,checkUrl}).strict(),
-  z.object({action:z.literal("save"),id:id.optional(),name:z.string().trim().min(1).max(100),
+  z.object({action:z.literal("save"),id:id.optional(),defaultAssigneeId:id.nullable().optional(),name:z.string().trim().min(1).max(100),
     accessUrl:z.string().max(2048).nullable().optional(),createCheck:z.boolean().optional(),checkUrl:checkUrl.optional(),
     owner:z.string().trim().max(100).default(""),unit:z.string().trim().max(100).default(""),
     environment:z.enum(["生产","测试","开发","其他"]),importance:z.enum(["核心","重要","一般"]),
@@ -261,6 +261,11 @@ export async function POST(req:Request) {
       if (check instanceof Response) return check;
       if (check && !check.result.ok) return jsonError("检查未通过，请核对地址后重试（"+check.result.message+"）。");
       const saved = await prisma.$transaction(async tx=>{
+        if(data.action==="save" && data.defaultAssigneeId && data.defaultAssigneeId!=="admin"){
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(1868786796, 2)`;
+          if(!data.id || !await tx.incidentMember.count({where:{id:data.defaultAssigneeId,enabled:true,
+            accountType:"collaborator",businessIds:{has:data.id}}}))return jsonError("默认处理人没有该业务权限，请重新选择。");
+        }
         let monitorId:string|undefined;
         if (check) {
           const business = data.action==="save" ? data : await tx.businessSystem.findUniqueOrThrow({where:{id:data.id},select:{name:true}});
@@ -282,6 +287,7 @@ export async function POST(req:Request) {
         return systemId ? tx.businessSystem.update({where:{id:systemId},data:values,select:{id:true}})
           : tx.businessSystem.create({data:values,select:{id:true}});
       });
+      if(saved instanceof Response)return saved;
       if (!saved) return jsonError("该检查已暂停，请刷新后重试。",409);
       targetId = saved.id;
     } else if (data.action==="assign") {

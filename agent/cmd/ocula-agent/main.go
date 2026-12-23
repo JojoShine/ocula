@@ -26,7 +26,7 @@ import (
 	"ocula/agent/internal/reporter"
 )
 
-const agentVersion = "0.5.13"
+const agentVersion = "0.5.16"
 
 type AgentConfig struct {
 	RiskHTTPPackets    bool                `json:"riskHttpPackets,omitempty"`

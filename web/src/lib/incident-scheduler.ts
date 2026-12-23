@@ -123,16 +123,14 @@ async function observations(tx:Prisma.TransactionClient, at:Date) {
 
 const identity = (businessId:string, kind:string, id:string)=>JSON.stringify([businessId,kind,id]);
 
-export async function initialDispatch(tx:Prisma.TransactionClient,businessId:string,owner:string,signals:{kind:string}[],at:Date) {
-  const members=await team(tx,businessId);
-  const assignee=owner===getAdminCredentials().username || members.some(m=>m.username===owner)?owner:null;
-  const risk=signals.some(s=>s.kind==="risk"||s.kind==="external"||s.kind==="observation");
-  const operational=signals.some(s=>s.kind!=="risk"&&s.kind!=="external");
-  const recipients=members.filter(m=>m.role==="owner" || (risk && m.role==="security") ||
-    (operational && m.role==="ops")).map(m=>m.username);
+export async function initialDispatch(tx:Prisma.TransactionClient,businessId:string,_owner:string,_signals:{kind:string}[],at:Date) {
+  const config=await tx.businessSystem.findUnique({where:{id:businessId},select:{defaultAssigneeId:true}});
+  const id=config?.defaultAssigneeId;
+  const member=id && id!=="admin" ? (await team(tx,businessId)).find(m=>m.id===id):undefined;
+  const assignee=id==="admin"?getAdminCredentials().username:member?.username??null;
   return {
-    fields:{assignee,dueAt:new Date(+at+15*60000)},
-    notify:(item:Incident)=>record(tx,item,"create",assignee?"自动分派给 "+assignee:"等待分派或认领",at,"系统",recipients),
+    fields:{assignee,assigneeMemberId:member?.id??null,dueAt:new Date(+at+15*60000)},
+    notify:(item:Incident)=>record(tx,item,"create",assignee?"自动分派给 "+assignee:"等待分派或认领",at,"系统"),
   };
 }
 
@@ -190,9 +188,7 @@ export async function syncIncidents(now=Date.now()) {
       const data = {lastSeenAt,signals:{createMany:{data:rows}}};
       if (existing) {
         await tx.incident.update({where:{id:existing.id},data:{...data,revision:{increment:1}}});
-        const members=await team(tx,existing.businessId);
-        const extra=members.filter(m=>rows.some(s=>m.role===(s.kind==="risk"||s.kind==="external"?"security":"ops"))).map(m=>m.username);
-        await record(tx,existing,"attached","新增 "+rows.length+" 条异常信号",at,"系统",extra);
+        await record(tx,existing,"attached","新增 "+rows.length+" 条异常信号",at,"系统");
       } else {
         const previous = await tx.incidentSignal.findFirst({
           where:{endedAt:{not:null},fingerprint:{in:rows.map(s=>s.fingerprint)},

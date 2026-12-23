@@ -37,7 +37,7 @@ export function mailRecipients(names:string[],admin:Address,members:Address[]) {
 
 export async function addressesFor(tx:Prisma.TransactionClient,businessId:string,names:string[]) {
   const members=await tx.incidentMember.findMany({
-    where:{enabled:true,username:{in:names},businessIds:{has:businessId},email:{not:null}},
+    where:{enabled:true,accountType:"collaborator",username:{in:names},businessIds:{has:businessId},email:{not:null}},
     select:{username:true,email:true},
   });
   return mailRecipients(names,{username:getAdminCredentials().username,email:process.env.OCULA_ADMIN_EMAIL},members);
@@ -61,7 +61,9 @@ export async function flushMail() {
       if (!lease.count) continue;
       // Recheck authorization after claiming the job. No addresses or credentials are stored in the queue.
       const {businessName,businessId}=activity.incident;
-      const to=(await addressesFor(prisma,businessId,[recipient])).get(recipient);
+      const assigned=recipient===getAdminCredentials().username || await prisma.incident.count({
+        where:{id:activity.incidentId,assignee:recipient,assigneeMemberId:{not:null}}});
+      const to=assigned && (await addressesFor(prisma,businessId,[recipient])).get(recipient);
       let delivery="skipped";
       if (to) {
         const subject=["Ocula",businessName.replace(/[\r\n]/g," "),actions[activity.action]].join(" · ");

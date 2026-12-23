@@ -1,9 +1,12 @@
 "use client";
 
-import type { Devices } from "@/lib/ssh-device";
+import { HostTagList } from "./HostTags";
+import type { DeviceRow } from "@/lib/ssh-device";
 import { ArrowDown, ArrowUp, ChevronRight, Cpu, HardDrive, MemoryStick, Server, type LucideIcon } from "lucide-react";
 import type { AgentNodeDTO, PaginationMeta } from "@/lib/ui-types";
-import { hostSnapshot, usage } from "@/lib/host-metrics";
+import { hostSnapshot, systemLabel, usage, type HostSystem } from "@/lib/host-metrics";
+import { appPath } from "@/lib/app-path";
+import { storageRows } from "@/lib/host-storage";
 
 const panel = "rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900";
 const muted = "text-xs text-slate-500 dark:text-slate-400";
@@ -56,8 +59,12 @@ function SummaryMeter({ title, pct, color, total }: { title: string; pct?: numbe
   </span>;
 }
 
-export type HostPage = Devices & {
-  agents: Pick<AgentNodeDTO, "id" | "name" | "status" | "version" | "online" | "hostFresh" | "statsJson">[];
+export type HostPage = {
+  publicKey: string | null;
+  availableTags: string[];
+  availableSystems: string[];
+  devices: (DeviceRow & {hostTags:string[]})[];
+  agents: (Pick<AgentNodeDTO, "id" | "name" | "status" | "version" | "online" | "hostFresh" | "statsJson"> & {hostTags:string[]})[];
   sshCount: number;
   pagination: PaginationMeta;
 };
@@ -65,14 +72,14 @@ export type HostPage = Devices & {
 export function monitoredHosts(data: HostPage) {
   return [
     ...data.devices.map(d => ({
-      device:d, id:"ssh-"+d.id, name:d.name, source:"SSH · " + d.host, received:Date.parse(d.sampledAt),
+      device:d, tags:d.hostTags, id:"ssh-"+d.id, name:d.name, source:"SSH · " + d.host, received:Date.parse(d.sampledAt),
       host:d.snapshot, fresh:d.fresh, status:d.lastError?(d.paused?"连接异常 · 已暂停":"连接异常 · 上次快照"):d.paused?"监控已暂停":d.fresh?"SSH 采集正常":"快照已过期",
     })),
     ...data.agents.flatMap(agent => {
       const host = hostSnapshot(agent.statsJson);
       const fresh = agent.online && agent.hostFresh;
       return host && agent.status === "active" ? [{
-        device:undefined, id:"agent-"+agent.id, name:agent.name, source:"探针 v"+agent.version, received:agent.statsJson?.hostReceivedAt,
+        device:undefined, tags:agent.hostTags, id:"agent-"+agent.id, name:agent.name, source:"探针 v"+agent.version+(host.interfaceIp?" · "+host.interfaceIp:""), received:agent.statsJson?.hostReceivedAt,
         host, fresh, status:fresh?"探针在线":agent.online?"主机指标已过期":"心跳超时 · 上次快照",
       }] : [];
     }),
@@ -81,13 +88,95 @@ export function monitoredHosts(data: HostPage) {
 
 type Item = ReturnType<typeof monitoredHosts>[number];
 
+type Filesystem = { path:string; total?:number; used?:number; available?:number };
+
+function StorageUsage({fs,mounted}:{fs?:Filesystem;mounted:boolean}) {
+  const pct = usage(fs?.used,fs?.total);
+  if (!mounted) return <td colSpan={4} className={muted+" text-center"}>—</td>;
+  return <>
+    <td className="whitespace-nowrap pr-4 text-right">{shortCapacity(fs?.total)}</td>
+    <td className="whitespace-nowrap pr-4 text-right">{shortCapacity(fs?.used)}</td>
+    <td className="whitespace-nowrap pr-4 text-right">{shortCapacity(fs?.available)}</td>
+    <td className="min-w-28">
+      {pct === undefined ? <span className={muted}>未采集</span> : <>
+        <div className="text-right font-medium">{value(pct,"%")}</div>
+        <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+          <div className={"h-full rounded-full "+(pct>=90?"bg-rose-500":pct>=80?"bg-amber-500":"bg-teal-500")}
+            style={{width:pct+"%"}}/>
+        </div>
+      </>}
+    </td>
+  </>;
+}
+
+function StorageDetail({host}:{host:Item["host"]}) {
+  const rows=storageRows(host.blockLayout);
+  const v=host.values;
+  const filesystems=new Map<string,Filesystem>();
+  if (v.rootTotal) filesystems.set("/",{path:"/",total:v.rootTotal,used:v.rootUsed,available:v.rootAvailable});
+  for (const m of host.mounts??[]) filesystems.set(m.path,m);
+  const unlinked=[...filesystems.values()].filter(m=>!rows.some(row=>row.mount===m.path));
+  const line="border-t border-slate-200 dark:border-slate-800";
+  return <section className={panel}>
+    <h3 className="flex items-center gap-2 font-medium"><HardDrive size={16}/>磁盘与挂载</h3>
+    {!rows.length && <p className={muted+" mt-2"}>本次快照未包含磁盘与分区信息，无法判断设备的分区状态。</p>}
+    {(rows.length>0 || unlinked.length>0) && <div className="mt-3 overflow-x-auto">
+      <table aria-label="磁盘、分区与挂载目录" className="w-full text-left text-sm tabular-nums">
+        <thead className={muted}><tr>{["设备","类型","设备容量","文件系统","挂载目录 / 状态","文件系统容量","已用","可用","使用率"].map((label,i)=>
+          <th key={label} className={"whitespace-nowrap py-2 font-normal "+(i===8?"text-right":i>=5?"pr-4 text-right":"pr-4")}>{label}</th>)}</tr></thead>
+        <tbody>
+          {rows.map(r=><tr key={r.key} className={line}>
+            <td className="min-w-32 py-3 pr-4">
+              <div className={r.depth>1?"pl-8":r.depth?"pl-4":""}>
+                <span className="font-mono [overflow-wrap:anywhere]">{r.depth>0?"└ ":""}{r.name}</span>
+                {r.parentNames.length>1 && <div className={muted}>来自 {r.parentNames.join("、")}</div>}
+              </div>
+            </td>
+            <td className="whitespace-nowrap pr-4">{r.type==="disk"?"磁盘":r.type==="part"?"分区":r.type==="lvm"?"LVM 逻辑卷":r.type}</td>
+            <td className="whitespace-nowrap pr-4">{shortCapacity(r.size)}</td>
+            <td className="pr-4">{r.fs || "—"}</td>
+            <td className="min-w-36 pr-4">{r.mount.startsWith("/")?<span className="font-mono text-cyan-700 [overflow-wrap:anywhere] dark:text-cyan-300">{r.type==="disk"?"整盘 → ":""}{r.mount}</span>:r.state}</td>
+            <StorageUsage fs={filesystems.get(r.mount)} mounted={r.mount.startsWith("/")}/>
+          </tr>)}
+          {unlinked.map(m=><tr key={"mount:"+m.path} className={line}>
+            <td colSpan={4} className={muted+" py-3"}>未关联设备</td>
+            <td className="min-w-36 pr-4 font-mono text-cyan-700 [overflow-wrap:anywhere] dark:text-cyan-300">{m.path}</td>
+            <StorageUsage fs={m} mounted/>
+          </tr>)}
+        </tbody>
+      </table>
+    </div>}
+    <p className={muted+" mt-3"}>使用率按已用空间占文件系统容量的比例计算。可用空间不含系统预留空间。磁盘、分区和逻辑卷的容量不能相加。</p>
+  </section>;
+}
+
+const systemIcons = new Map([
+  ["ubuntu","ubuntu.svg"],["debian","debian.svg"],["centos","centos.svg"],["rocky","rockylinux.svg"],
+  ["kylin","kylin.ico"],["kylinos","kylin.ico"],
+]);
+
+function SystemInfo({host}:{host:HostSystem}) {
+  const icon=systemIcons.get(host.osId ?? "");
+  return <span className="flex w-full min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-slate-700 dark:text-slate-200 [container-type:inline-size]">
+    <span className="inline-flex min-w-0 items-center gap-1.5 text-[13px] leading-5">
+      {icon ? <img src={appPath("/os/"+icon)} alt="" width={18} height={18} className="block h-[18px] w-[18px] shrink-0 object-contain"/> :
+        <Server size={16} className="shrink-0 text-slate-500" aria-hidden/>}
+      <span className="[overflow-wrap:anywhere]">{systemLabel(host)}</span>
+    </span>
+    <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 [@container(max-width:22rem)]:basis-full [@container(min-width:22.01rem)]:border-l [@container(min-width:22.01rem)]:pl-2.5 border-slate-200 dark:border-slate-700">
+      <Cpu size={15} className="shrink-0 text-slate-500 dark:text-slate-400" aria-hidden/>
+      <span className="shrink-0 text-slate-500 dark:text-slate-400">内核</span>
+      <span className="[overflow-wrap:anywhere]">{host.kernel || "未采集"}</span>
+    </span>
+  </span>;
+}
+
 export function HostMetrics({ item, onSelect }: { item: Item; onSelect?: () => void }) {
   const {id, name, source, status, received, host, fresh} = item;
   const v = host.values;
   const memUsed = v.memTotal !== undefined && v.memAvailable !== undefined ? v.memTotal - v.memAvailable : undefined;
   const memory = usage(memUsed, v.memTotal);
   const disk = usage(v.rootUsed, v.rootTotal);
-  const mounts = host.mounts ?? [];
   const time = typeof received === "number" ? new Date(received).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" }) : "未知";
   const badge = <span className={"inline-flex items-center gap-1.5 rounded-full px-2 py-1 text-xs " + (fresh
     ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"
@@ -110,26 +199,20 @@ export function HostMetrics({ item, onSelect }: { item: Item; onSelect?: () => v
         <span className="shrink-0">TCP {value(v.tcp)}</span>
       </span>
     </span>
-    <span className="mt-auto grid grid-cols-3 gap-2 2xl:gap-3">
+    <SystemInfo host={host}/>
+    <span className="grid grid-cols-3 gap-2 2xl:gap-3">
       <SummaryMeter title="CPU" pct={v.cpuPct} color="bg-cyan-500" total={value(v.cores, " 核")}/>
       <SummaryMeter title="内存" pct={memory} color="bg-indigo-400" total={shortCapacity(v.memTotal)}/>
-      <SummaryMeter title="根分区" pct={disk} color="bg-teal-500" total={shortCapacity(v.rootTotal)}/>
+      <SummaryMeter title="根目录 /" pct={disk} color="bg-teal-500" total={shortCapacity(v.rootTotal)}/>
     </span>
-    {mounts.length > 0 && <span className="grid gap-1 text-xs">
-      {mounts.slice(0, 2).map(m=><span key={m.path} className="flex items-start gap-2">
-        <HardDrive size={14} className="shrink-0 text-slate-500"/>
-        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{m.path}</span>
-        <span className="shrink-0">{shortCapacity(m.total)}</span>
-      </span>)}
-      {mounts.length > 2 && <span className={muted}>另有 {mounts.length - 2} 个挂载点，点开查看</span>}
-    </span>}
     <span className="flex flex-wrap items-center justify-between gap-2 text-xs">
       <span className="inline-flex items-center gap-1"><ArrowDown size={14} className="text-cyan-500"/>入站 {rate(v.rxBps,true)}</span>
       <span className="inline-flex items-center gap-1"><ArrowUp size={14} className="text-teal-500"/>出站 {rate(v.txBps,true)}</span>
     </span>
-    <span className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+    <HostTagList tags={item.tags} compact/>
+    <span className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
       <span className={muted}>快照 {time}</span>
-      <span className="inline-flex items-center gap-1 text-cyan-700 dark:text-cyan-300">查看详情<ChevronRight size={15} /></span>
+      <span className="inline-flex items-center gap-1 text-cyan-700 dark:text-cyan-300"><HardDrive size={14}/>磁盘与挂载详情<ChevronRight size={15} /></span>
     </span>
   </button>;
   return <section className="space-y-4 break-words">
@@ -139,15 +222,18 @@ export function HostMetrics({ item, onSelect }: { item: Item; onSelect?: () => v
       </h2>{badge}
       <span className={muted}>{source} · 快照接收时间 {time}（北京时间）</span>
     </div>
+    <SystemInfo host={host}/>
     <div className="grid gap-4 md:grid-cols-3">
       <Meter icon={Cpu} title="CPU 使用率" pct={v.cpuPct} detail={value(v.cores, " 个逻辑核") + " · 不含 I/O 等待"} />
       <Meter icon={MemoryStick} title="内存使用率" pct={memory} detail={capacity(v.memAvailable) + " 可用 / 共 " + capacity(v.memTotal)} />
-      <Meter icon={HardDrive} title="根分区使用率 · /" pct={disk} detail={capacity(v.rootAvailable) + " 可用 / 共 " + capacity(v.rootTotal)} />
+      <Meter icon={HardDrive} title="根文件系统使用率 · /" pct={disk} detail={capacity(v.rootAvailable) + " 可用 / 共 " + capacity(v.rootTotal)} />
+    </div>
+    <StorageDetail host={host}/>
+    <div className="grid gap-4 md:grid-cols-3">
       <Readings title="系统负载" rows={[["1 分钟", value(v.load1)], ["5 分钟", value(v.load5)], ["15 分钟", value(v.load15)]]} />
       <Readings title={"磁盘读写 · " + (host.disk || "未指定")} rows={[["读取", rate(v.readBps)], ["写入", rate(v.writeBps)]]} />
       <Readings title={"网卡收发 · " + (host.interface || "未指定")} rows={[["入站", rate(v.rxBps, true)], ["出站", rate(v.txBps, true)]]} />
     </div>
-    {mounts.length > 0 && <Readings title="其他本地挂载点 · 总容量" rows={mounts.map(m=>[m.path,capacity(m.total)])}/>}
     <Readings title="整机 TCP" rows={[["当前连接（含 CLOSE_WAIT）", value(v.tcp)], ["重传速率", value(v.retransPerSec, " 段/秒")]]} />
     <p className={muted}>{v.intervalSec ? "CPU 使用率和各项速率取最近 " + value(v.intervalSec, " 秒的平均值。") : "等待两次连续采样后计算 CPU 使用率和速率。"}网卡统计包含该接口上的所有流量。</p>
   </section>;

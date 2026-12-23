@@ -61,6 +61,7 @@ COPY --from=web-builder /app/web/next.config.ts ./next.config.ts
 COPY --from=web-builder /app/web/tsconfig.json ./tsconfig.json
 COPY --from=web-builder /app/web/node_modules ./node_modules
 COPY --from=web-builder /app/web/.next ./.next
+COPY --from=web-builder /app/web/public ./public
 COPY --from=web-builder /app/web/prisma ./prisma
 COPY --from=web-builder /app/web/src/lib ./src/lib
 

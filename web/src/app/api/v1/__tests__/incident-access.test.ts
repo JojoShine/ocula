@@ -6,6 +6,7 @@ import { GET as getInbox, POST as readInbox } from "../incidents/inbox/route";
 import { GET as me } from "../auth/me/route";
 
 const db=vi.hoisted(()=>({
+  businessSystem:{findMany:vi.fn()},
   incidentMember:{findUnique:vi.fn()},
   incident:{findUnique:vi.fn(),findMany:vi.fn(),count:vi.fn()},
   incidentActivity:{count:vi.fn(),updateMany:vi.fn()},
@@ -22,7 +23,8 @@ function request(query="",body?:unknown) {
 
 beforeEach(()=>{
   vi.clearAllMocks();
-  db.incidentMember.findUnique.mockResolvedValue({role:"ops",businessIds:["orders"]});
+  db.businessSystem.findMany.mockResolvedValue([{id:"orders"}]);
+  db.incidentMember.findUnique.mockResolvedValue({id:"m1",accountType:"collaborator",role:"ops",businessIds:["orders"]});
 });
 
 it("uses the current member revision, denies privileged routes and drops disabled sessions",async()=>{
@@ -45,7 +47,7 @@ it("marks all pages of the current member's visible unread notifications without
     expect((await readInbox(request("/inbox",body))).status).toBe(400);
   }
   expect(db.incidentActivity.updateMany).not.toHaveBeenCalled();
-  const where={recipients:{has:"worker"},incident:{businessId:{in:["orders"]}},NOT:{readBy:{has:"worker"}}};
+  const where={recipients:{has:"worker"},incident:{assignee:"worker",assigneeMemberId:"m1",businessId:{in:["orders"]}},NOT:{readBy:{has:"worker"}}};
   const data={readBy:{push:"worker"}};
   expect((await readInbox(request("/inbox",{all:true}))).ok).toBe(true);
   expect(db.incidentActivity.updateMany).toHaveBeenCalledWith({where,data});
@@ -59,13 +61,13 @@ it("intersects explicit filters with the member scope for lists, single incident
   db.incident.findUnique.mockResolvedValue(null);
   db.incidentActivity.count.mockResolvedValue(0);
   await GET(request("?businessId=private&status=mine"));
-  const filter=expect.objectContaining({businessId:{equals:"private",in:["orders"]},assignee:"worker"});
+  const filter=expect.objectContaining({businessId:{equals:"private",in:["orders"]},assigneeMemberId:"m1",assignee:"worker"});
   expect(db.incident.count).toHaveBeenCalledWith({where:filter});
   expect(db.incident.findMany).toHaveBeenCalledWith(expect.objectContaining({where:filter}));
   expect((await GET(request("?id=hidden"))).status).toBe(404);
-  expect(db.incident.findUnique).toHaveBeenCalledWith(expect.objectContaining({where:{id:"hidden",businessId:{in:["orders"]}}}));
+  expect(db.incident.findUnique).toHaveBeenCalledWith(expect.objectContaining({where:{id:"hidden",assignee:"worker",assigneeMemberId:"m1",businessId:{in:["orders"]}}}));
   await getInbox(request("?summary=1"));
   expect(db.incidentActivity.count).toHaveBeenCalledWith({where:expect.objectContaining({
-    recipients:{has:"worker"},incident:{businessId:{in:["orders"]}},
+    recipients:{has:"worker"},incident:{assignee:"worker",assigneeMemberId:"m1",businessId:{in:["orders"]}},
   })});
 });

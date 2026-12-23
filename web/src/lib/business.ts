@@ -43,6 +43,7 @@ export type Collector = {
   key:string;name:string;state:string;reason:string;
 };
 export type Business = {
+  defaultAssigneeId?:string|null;
   collectors?:(Collector & {source:string})[];
   activeChecks?:number;
   healthReasons?:string[];

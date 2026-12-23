@@ -19,7 +19,7 @@ const button = "inline-flex items-center gap-1.5 rounded-lg border border-slate-
 const link = "inline-flex items-center gap-1 text-cyan-700 hover:underline dark:text-cyan-300";
 const kinds:Record<string,string> = {observation:"流量研判",traffic:"5xx 异常",risk:"接口风险",external:"第三方告警",gateway:"服务可用性",host:"主机告警",service:"服务监控"};
 const levels:Record<string,string> = {critical:"严重",high:"高",medium:"中",low:"低"};
-const statuses = {open:"未结案",mine:"我负责的",active:"信号活跃",ended:"信号已结束",closed:"已结案",feedback:"误报反馈",all:"全部"};
+const statuses = {open:"未结案",unassigned:"待分派",review:"待复核",mine:"我负责的",active:"信号活跃",ended:"信号已结束",closed:"已结案",feedback:"误报反馈",all:"全部"};
 type Props = {onAttempts?:()=>void;initialScope?:{id:string;name:string};initialId?:string;onFact?:(id:string)=>void};
 
 function stageLabel(item:IncidentRow) {
@@ -179,7 +179,8 @@ function Workflow({item,refresh}:{item:IncidentDetail;refresh:()=>void}) {
         <button className={button+" disabled:opacity-50"} disabled={busy||!assignee} onClick={()=>submit("assign",{assignee})}>分派</button>
       </>}
     </div>}
-    {item.stage==="working" && !item.endedAt && <p className={muted}>仍有活跃信号。全部信号结束后，处理人可填写修复说明并开始观察。</p>}
+    {item.stage==="review" && <p className="rounded-lg bg-cyan-500/10 p-3">等待管理员复核。请核对提交说明与证据。{item.endedAt?"可开始恢复观察。":"仍有活跃信号，可退回补充或手动结案。"}</p>}
+    {item.stage==="working" && !item.endedAt && <p className={muted}>仍有活跃信号。处理人可提交复核，信号结束后管理员可开始观察。</p>}
     {item.stage==="closed" && !item.verifiedAt && <p className={muted}>{item.recovery}{!item.endedAt && "。原信号仍在监测中。"}</p>}
     {item.watchAt && (item.stage!=="closed" || item.verifiedAt) && <div className="space-y-1 rounded-lg bg-slate-400/10 p-3">
       <p>{item.recovery||"等待验证"}{item.verifiedAt && " · 验证于 "+formatDateTime(item.verifiedAt)}</p>
@@ -194,7 +195,8 @@ function Workflow({item,refresh}:{item:IncidentDetail;refresh:()=>void}) {
       <Textarea name="body" aria-label="处置记录" placeholder="记录排查进展、修复说明或重新处置的原因" rows={2} maxLength={1500} required/>
       <div className="flex flex-wrap gap-2">
         <button disabled={busy} value="note" className={button}>添加记录</button>
-        {can("watch") && <button disabled={busy} value="watch" className={primary}>提交修复并开始观察</button>}
+        {can("returnReview") && <button disabled={busy} value="returnReview" className={button}>退回补充</button>}
+        {can("watch") && <button disabled={busy} value="watch" className={primary}>复核通过并开始观察</button>}
         {can("resume") && <button disabled={busy} value="resume" className={button}>重新处置</button>}
       </div>
     </form>}

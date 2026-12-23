@@ -4,6 +4,7 @@ package hostmetrics
 import (
 	"io/fs"
 	"math"
+	"net"
 	"os"
 	"regexp"
 	"runtime"
@@ -19,13 +20,21 @@ type Config struct {
 
 type Snapshot struct {
 	Config
-	Values map[string]float64 `json:"values"`
-	Mounts []Mount            `json:"mounts,omitempty"`
+	OSID        string             `json:"osId,omitempty"`
+	OSName      string             `json:"osName,omitempty"`
+	OSVersion   string             `json:"osVersion,omitempty"`
+	Kernel      string             `json:"kernel,omitempty"`
+	Values      map[string]float64 `json:"values"`
+	Mounts      []Mount            `json:"mounts,omitempty"`
+	InterfaceIP string             `json:"interfaceIp,omitempty"`
+	BlockLayout string             `json:"blockLayout,omitempty"`
 }
 
 type Mount struct {
-	Path  string `json:"path"`
-	Total uint64 `json:"total"`
+	Path      string `json:"path"`
+	Total     uint64 `json:"total"`
+	Used      uint64 `json:"used"`
+	Available uint64 `json:"available"`
 }
 
 type sampler struct {
@@ -52,9 +61,34 @@ func New(config *Config) func() *Snapshot {
 	s := sampler{fs: os.DirFS("/"), config: c}
 	return func() *Snapshot {
 		result := s.sample(time.Now())
+		if c.Interface != "" {
+			if device, err := net.InterfaceByName(c.Interface); err == nil {
+				if addresses, err := device.Addrs(); err == nil {
+					result.InterfaceIP = interfaceIP(addresses)
+				}
+			}
+		}
 		filesystemUsage(result)
 		return result
 	}
+}
+
+// Report only the monitored interface, preferring IPv4 on dual-stack hosts.
+func interfaceIP(addresses []net.Addr) string {
+	var fallback string
+	for _, addr := range addresses {
+		network, ok := addr.(*net.IPNet)
+		if !ok || !network.IP.IsGlobalUnicast() {
+			continue
+		}
+		if network.IP.To4() != nil {
+			return network.IP.String()
+		}
+		if fallback == "" {
+			fallback = network.IP.String()
+		}
+	}
+	return fallback
 }
 
 func (s *sampler) sample(now time.Time) *Snapshot {
@@ -171,5 +205,35 @@ func (s *sampler) sample(now time.Time) *Snapshot {
 		}
 	}
 	s.last, s.previous = now, counters
-	return &Snapshot{Config: s.config, Values: values}
+	result := &Snapshot{Config: s.config, Values: values}
+	release := read("etc/os-release")
+	if release == "" {
+		release = read("usr/lib/os-release")
+	}
+	// Treat release metadata as data only. Do not source the file or report unrelated fields.
+	var name string
+	for _, line := range strings.Split(release, "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok || len(value) > 194 {
+			continue
+		}
+		value = strings.Trim(strings.TrimSpace(value), "\"'")
+		switch key {
+		case "ID":
+			result.OSID = value
+		case "PRETTY_NAME":
+			result.OSName = value
+		case "NAME":
+			name = value
+		case "VERSION_ID":
+			result.OSVersion = value
+		}
+	}
+	if result.OSName == "" {
+		result.OSName = name
+	}
+	if kernel := strings.TrimSpace(read("proc/sys/kernel/osrelease")); len(kernel) <= 128 {
+		result.Kernel = kernel
+	}
+	return result
 }

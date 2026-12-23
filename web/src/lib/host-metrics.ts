@@ -1,14 +1,43 @@
 import { z } from "zod";
 
 const metric = z.number().finite().nonnegative().optional();
-export const hostMount = z.object({
+const mountBytes = z.number().int().nonnegative().safe();
+const mount = z.object({
   path: z.string().min(2).max(256).regex(/^\/[^\x00-\x1f\x7f]+$/),
-  total: z.number().int().positive().safe(),
+  total: mountBytes.positive(),
+  used: mountBytes.optional().catch(undefined),
+  available: mountBytes.optional().catch(undefined),
 });
-const snapshot = z.object({
+export const hostMount = mount.transform<z.infer<typeof mount>>(({path,total,used,available}) => {
+  if (used === undefined || available === undefined || used + available > total) return {path,total};
+  return {path,total,used,available};
+});
+const releaseField = z.string().trim().min(1).max(192).regex(/^[^\x00-\x1f\x7f]+$/).optional().catch(undefined);
+export const systemId = z.string().toLowerCase().regex(/^[a-z0-9._-]{1,48}$/);
+export const hostSystem = z.object({
+  osId: systemId.optional().catch(undefined),
+  osName: releaseField,
+  osVersion: releaseField,
+  kernel: z.string().regex(/^[a-zA-Z0-9._+~-]{1,128}$/).optional().catch(undefined),
+});
+export type HostSystem = z.infer<typeof hostSystem>;
+
+export function systemLabel({osId,osName,osVersion}:HostSystem) {
+  if (osId==="kylin" || osId==="kylinos") {
+    const version = osName?.match(/\bV\d+(?:\.\d+)*(?:\s*SP\d+)?/i)?.[0] || osVersion;
+    return ["银河麒麟",version].filter(Boolean).join(" ");
+  }
+  const name=osName || osId;
+  if (!name) return "系统未识别";
+  return osVersion && !name.includes(osVersion) ? name+" "+osVersion : name;
+}
+
+const snapshot = hostSystem.extend({
   interface: z.string().max(63),
+  interfaceIp: z.string().ip().optional().catch(undefined),
   disk: z.string().max(63),
   mounts: z.array(hostMount).max(32).optional().catch(undefined),
+  blockLayout: z.string().max(16384).optional().catch(undefined),
   values: z.object({
     cores: metric, cpuPct: z.number().min(0).max(100).optional(),
     load1: metric, load5: metric, load15: metric,

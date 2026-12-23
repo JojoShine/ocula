@@ -23,18 +23,21 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("shows sanitized onboarding failu
   const current=async()=> (await inventoryWithDiagnostics()).find(i=>i.host===host);
   const success=()=>vi.mocked(collect).mockResolvedValueOnce({sampledAt:new Date(),snapshot:{interface:"",disk:"",values:{}},counters:{},lastError:null});
   try{
+    expect((await post({action:"tags",id:"pending-"+pending.id,tags:["业务一"]})).status).toBe(200);
+    expect((await current())?.pending?.hostTags).toEqual(["业务一"]);
     vi.mocked(collect).mockRejectedValueOnce(new MonitorError("auth","timeout"));
     const response=await save();
     expect(response.status).toBe(422);
     const {details}=await response.json();
     expect(details).toMatchObject({stage:"auth",code:"timeout",durationMs:expect.any(Number)});
-    const log=await prisma.auditLog.findFirstOrThrow({where:{targetId:pending.id}});
+    const log=await prisma.auditLog.findFirstOrThrow({where:{targetId:pending.id,action:"device.save"}});
     expect(log.detailJson).toEqual({...details,host,port,status:"failed"});
     await post({action:"fingerprint",host,port});
     expect((await current())?.lastFailure).toMatchObject({...details,port});
     success();
     const {id}=await (await save()).json();
     expect(id).toBeTruthy();
+    expect((await current())?.sources[0].hostTags).toEqual(["业务一"]);
     expect((await current())?.lastFailure).toBeUndefined();
     vi.mocked(collect).mockRejectedValueOnce(new MonitorError("network","refused"));
     await save(id);
@@ -42,10 +45,12 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("shows sanitized onboarding failu
     expect((await current())?.sources[0].status).toBe("监控正常");
     success();
     expect((await save(id)).status).toBe(200);
+    expect((await current())?.sources[0].hostTags).toEqual(["业务一"]);
     expect((await current())?.lastFailure).toBeUndefined();
   }finally{
     await prisma.pendingHost.deleteMany({where:{id:pending.id}});
     await prisma.sshDevice.deleteMany({where:{name}});
+    await prisma.auditLog.deleteMany({where:{targetId:pending.id}});
     await prisma.auditLog.deleteMany({where:{targetType:"sshDevice",detailJson:{path:["host"],equals:host}}});
   }
 });

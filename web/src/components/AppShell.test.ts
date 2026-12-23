@@ -54,7 +54,7 @@ describe("console navigation", () => {
   it("keeps the two member pages directly accessible without admin search or badges", () => {
     const nav = navigation({ role: "ops", activeTab: "incidents", badges: { facts: 88, inbox: 9 } });
     expect(nav.match(/<button\b/g)).toHaveLength(2);
-    expect(nav).toContain("事件中心");
+    expect(nav).toContain("我的事件");
     expect(nav).toContain("我的通知");
     expect(shell({role:"ops",activeTab:"incidents"})).not.toContain("告警明细");
     expect(nav).toContain(">9<");
@@ -67,7 +67,7 @@ it("limits the demo menu and marks it read-only without granting extra member ac
   const html = shell({demoTabs});
   expect(html).toContain("只读访客");
   expect(html).toContain("退出演示");
-  expect(html).not.toMatch(/协作成员|设置|退出登录/);
+  expect(html).not.toMatch(/账号与权限|设置|退出登录/);
   expect(navigation({demoTabs,role:"ops"})).not.toContain("业务总览");
 });
 
@@ -78,7 +78,7 @@ it("exposes a dedicated third-party alert destination, preserving drill-down sea
   expect(availableItems({role:"ops"},true).some(i=>i.id==="external-alerts")).toBe(false);
   expect(availableItems({role:"ops"},true).some(i=>i.id==="ip-guard")).toBe(false);
   expect(group("资产中心")).toEqual(["业务系统","API 资产","主机设备","服务监控","主动自查"]);
-  expect(group("系统设置")).toEqual(["Agent 管理","检测规则","检测引擎","协作成员"]);
+  expect(group("系统设置")).toEqual(["Agent 管理","检测规则","检测引擎","账号与权限"]);
   for(const id of ["graph","baselines","topology","field-review","network"] as const){
     expect(items.some(i=>i.id===id)).toBe(false);
     expect(availableItems({},true).some(i=>i.id===id)).toBe(true);
@@ -104,4 +104,11 @@ it("keeps one dashboard in navigation and search",()=>{
   const items=availableItems({},true);
   expect(items.filter(i=>i.group==="工作台" && i.id!=="inbox").map(i=>i.id)).toEqual(["health"]);
   expect(JSON.stringify(items)).not.toContain("安全态势");
+});
+
+
+it("restricts temporary and read-only sessions to their own navigation",()=>{
+  expect(availableItems({role:"reset"})).toEqual([]);
+  expect(availableItems({role:"viewer"}).map(item=>item.id).sort()).toEqual(
+    ["health","incidents","assets","devices","facts","alerts","external-alerts"].sort());
 });

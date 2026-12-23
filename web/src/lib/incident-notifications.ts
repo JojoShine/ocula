@@ -1,20 +1,20 @@
 import { addressesFor, mailConfig } from "./incident-mail";
 import type { Incident, Prisma } from "@prisma/client";
 import { getAdminCredentials } from "./auth";
-import { actions, incidentLink, webhookBody } from "./incident-workflow";
+import { incidentLink, webhookBody } from "./incident-workflow";
 import prisma from "./prisma";
 
 export function team(tx:Prisma.TransactionClient,businessId:string) {
   return tx.incidentMember.findMany({
-    where:{enabled:true,businessIds:{has:businessId}},select:{username:true,role:true},orderBy:{username:"asc"},
+    where:{enabled:true,accountType:"collaborator",businessIds:{has:businessId}},select:{id:true,username:true,role:true},orderBy:{username:"asc"},
   });
 }
 
 export async function record(tx:Prisma.TransactionClient,item:Pick<Incident,"id"|"owner"|"assignee"|"businessId">,
-  action:string,body:string,at:Date,actor="系统",extra:string[]=[]) {
-  const recipients=new Set([getAdminCredentials().username,...extra]);
+  action:string,body:string,at:Date,actor="系统") {
+  const recipients=new Set([getAdminCredentials().username]);
   if (item.assignee) recipients.add(item.assignee);
-  if (item.owner) recipients.add(item.owner);
+
   recipients.delete(actor);
   const notify=action!=="note" && !!process.env.OCULA_INCIDENT_WEBHOOK;
   const emails=mailConfig()?await addressesFor(tx,item.businessId,[...recipients]):new Map<string,string>();
@@ -38,14 +38,14 @@ export async function flushNotifications() {
   if (!process.env.OCULA_INCIDENT_WEBHOOK) return;
   const now=new Date();
   const rows=await prisma.incidentActivity.findMany({where:{nextTry:{lte:now}},take:20,orderBy:{nextTry:"asc"},
-    select:{id:true,incidentId:true,action:true,attempts:true,incident:{select:{businessName:true}}}});
+    select:{id:true,incidentId:true,action:true,attempts:true}});
   await Promise.all(rows.map(async row=>{
     // Lease before network I/O so another scheduler can recover after a crash.
     const lease=await prisma.incidentActivity.updateMany({where:{id:row.id,nextTry:{lte:now},attempts:row.attempts},
       data:{nextTry:new Date(+now+60000),attempts:{increment:1}}});
     if (!lease.count) return;
-    const summary=["Ocula",row.incident.businessName,actions[row.action],row.incidentId].join(" · ");
-    const link=incidentLink(process.env.OCULA_CONSOLE_URL,row.incidentId);
+    const summary="Ocula · 事件进展已更新，请登录控制台查看";
+    const link=incidentLink(process.env.OCULA_CONSOLE_URL,row.incidentId).split("#")[0];
     const message=link ? summary+"\n查看事件 "+link : summary;
     // URLs contain robot tokens. Persist delivery state without logging transport errors or response bodies.
     const sent=await deliver(process.env.OCULA_INCIDENT_CHANNEL??"wecom",message).catch(()=>false);

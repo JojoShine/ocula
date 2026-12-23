@@ -1,10 +1,28 @@
 package hostmetrics
 
 import (
+	"net"
 	"testing"
 	"testing/fstest"
 	"time"
 )
+
+func TestHostSystem(t *testing.T) {
+	files := fstest.MapFS{
+		"usr/lib/os-release":        {Data: []byte("ID=centos\nNAME='CentOS Linux'\nVERSION_ID=7\n")},
+		"proc/sys/kernel/osrelease": {Data: []byte("3.10.0-514.el7.x86_64\n")},
+	}
+	s := sampler{fs: files}
+	old := s.sample(time.Now())
+	if old.OSID != "centos" || old.OSName != "CentOS Linux" || old.OSVersion != "7" || old.Kernel != "3.10.0-514.el7.x86_64" {
+		t.Fatal("missing fallback release or kernel")
+	}
+	files["etc/os-release"] = &fstest.MapFile{Data: []byte("ID=ubuntu\nPRETTY_NAME=\"Ubuntu 22.04.5 LTS\"\nNAME=Ubuntu")}
+	current := s.sample(time.Now())
+	if current.OSID != "ubuntu" || current.OSName != "Ubuntu 22.04.5 LTS" || current.OSVersion != "" {
+		t.Fatal("expected local release to take precedence")
+	}
+}
 
 func TestHostSamples(t *testing.T) {
 	f := fstest.MapFS{}
@@ -47,5 +65,17 @@ func TestHostSamples(t *testing.T) {
 	}
 	if _, ok := s.sample(now.Add(10 * time.Minute)).Values["txBps"]; ok {
 		t.Error("stale rate")
+	}
+}
+
+func TestInterfaceIP(t *testing.T) {
+	addresses := []net.Addr{
+		&net.IPNet{IP: net.ParseIP("127.0.0.1")},
+		&net.IPNet{IP: net.ParseIP("fe80::1")},
+		&net.IPNet{IP: net.ParseIP("2001:db8::1")},
+		&net.IPNet{IP: net.ParseIP("10.1.2.3")},
+	}
+	if interfaceIP(addresses[:2]) != "" || interfaceIP(addresses[:3]) != "2001:db8::1" || interfaceIP(addresses) != "10.1.2.3" {
+		t.Fatal("unexpected monitored address")
 	}
 }

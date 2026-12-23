@@ -1,15 +1,16 @@
 import { z } from "zod";
 import { jsonError } from "@/lib/api-auth";
-import { incidentAccess, incidentBody } from "@/lib/incident-access";
+import { incidentAccess, incidentBody,incidentScope,denied,type IncidentUser } from "@/lib/incident-access";
 import { parsePaginationParams } from "@/lib/pagination";
 import prisma from "@/lib/prisma";
 
-function scope({username,businessIds}:{username:string;businessIds?:string[]}) {
-  return {recipients:{has:username},incident:{businessId:businessIds?{in:businessIds}:undefined}};
+function scope(user:IncidentUser) {
+  return {recipients:{has:user.username},incident:incidentScope(user)};
 }
 export async function GET(req:Request) {
   const user=await incidentAccess(req);
   if (!user) return jsonError("请重新登录",401);
+  if(user.role==="viewer")return denied(user,"inbox");
   const params=new URL(req.url).searchParams;
   const where=scope(user);
   const unread=await prisma.incidentActivity.count({where:{...where,NOT:{readBy:{has:user.username}}}});
@@ -27,6 +28,7 @@ export async function GET(req:Request) {
 export async function POST(req:Request) {
   const user=await incidentAccess(req);
   if (!user) return jsonError("请重新登录",401);
+  if(user.role==="viewer")return denied(user,"inbox.write");
   const body=await incidentBody(req);
   if (!body.ok) return body.response;
   const parsed=z.union([

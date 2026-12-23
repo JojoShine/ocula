@@ -17,5 +17,5 @@ it("reads only inventory columns and excludes duplicate, retired, ambiguous and 
 it("keeps unhealthy sources visible on a dual-monitored host",()=>{
   const base={name:"demo",host:"192.0.2.1"};
   expect(inventoryStatus({...base,sources:[]})).toBe("待接入");
-  expect(inventoryStatus({...base,sources:[{id:"a",label:"SSH",status:"连接异常"},{id:"b",label:"Agent",status:"监控正常"}]})).toBe("连接异常");
+  expect(inventoryStatus({...base,sources:[{id:"a",label:"SSH",hostTags:[],status:"连接异常"},{id:"b",label:"Agent",hostTags:[],status:"监控正常"}]})).toBe("连接异常");
 });

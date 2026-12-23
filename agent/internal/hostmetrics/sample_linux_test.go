@@ -24,10 +24,10 @@ func TestLocalMounts(t *testing.T) {
 		if path != "/data disk" {
 			t.Fatalf("unexpected statfs on %q", path)
 		}
-		st.Blocks, st.Bsize = 100, 4096
+		st.Blocks, st.Bsize, st.Bfree, st.Bavail = 100, 4096, 35, 30
 		return nil
 	})
-	if len(got) != 1 || got[0] != (Mount{Path: "/data disk", Total: 409600}) {
+	if len(got) != 1 || got[0] != (Mount{Path: "/data disk", Total: 409600, Used: 266240, Available: 122880}) {
 		t.Fatalf("unexpected mounts: %v", got)
 	}
 }

@@ -11,14 +11,17 @@ it("never accepts a member cookie on administrative routes, even after an admin 
 it("separates dispatch, claim, observation and final review",()=>{
   const user={username:"dev",role:"developer"};
   const pending={stage:"pending",assignee:null,endedAt:null,verifiedAt:null};
-  expect(permissions(user,pending)).toEqual(["note","claim"]);
-  expect(permissions(user,{...pending,assignee:"other"})).toEqual(["note"]);
-  expect(permissions({...user,role:"owner"},pending)).toContain("assign");
+  expect(permissions(user,pending)).toEqual([]);
+  expect(permissions(user,{...pending,assignee:"dev"})).toEqual(["claim"]);
+  expect(permissions(user,{...pending,assignee:"other"})).toEqual([]);
+  expect(permissions({...user,role:"owner"},pending)).not.toContain("assign");
   const working={...pending,stage:"working",assignee:"dev"};
-  expect(permissions(user,working)).not.toContain("watch");
+  expect(permissions(user,working)).toEqual(["note","submitReview","suggestFalse"]);
+  expect(permissions({...user,role:"viewer"},working)).toEqual([]);
   const watch={...working,endedAt:new Date(),stage:"watching"};
   expect(permissions(user,watch)).not.toContain("close");
-  expect(permissions(user,{...watch,verifiedAt:new Date()})).toContain("close");
+  expect(permissions(user,{...watch,verifiedAt:new Date()})).not.toContain("close");
+  expect(permissions({...user,role:"admin"},{...watch,verifiedAt:new Date()})).toContain("close");
   expect(permissions(user,{...watch,verifiedAt:new Date(Date.now()-180000)})).not.toContain("close");
   expect(permissions(user,{...watch,stage:"closed"})).toEqual([]);
 });

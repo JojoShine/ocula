@@ -3,8 +3,9 @@ import { z } from "zod";
 import { abnormal, thresholds, windowMs } from "./business-health";
 
 export const roles = {owner:"业务负责人",security:"安全人员",ops:"运维人员",developer:"研发人员"};
-export const stages:Record<string,string> = {pending:"待响应",working:"处置中",watching:"恢复观察",closed:"已结案"};
+export const stages:Record<string,string> = {review:"待复核",pending:"待响应",working:"处置中",watching:"恢复观察",closed:"已结案"};
 export const actions:Record<string,string> = {
+  unassign:"退回待分派",submitReview:"提交复核",suggestFalse:"建议误报",returnReview:"退回补充",
   autoWatch:"关联风险已处置 · 开始观察",autoClose:"关联风险已处置 · 自动结案",
   externalDismiss:"忽略告警组内最后一条记录",externalClose:"第三方告警已忽略 · 自动结案",
   attached:"新增信号",inactive:"信号已结束",create:"新事件",assign:"分派",claim:"接手处置",note:"协作记录",watch:"开始观察",resume:"继续处置",
@@ -23,6 +24,9 @@ export const command=z.discriminatedUnion("action",[
   z.object({...base,action:z.literal("assign"),assignee:z.string().trim().min(1).max(128)}),
   z.object({...base,action:z.literal("claim")}),
   z.object({...base,action:z.literal("resume"),body:text}),
+  z.object({...base,action:z.literal("submitReview"),body:text}).strict(),
+  z.object({...base,action:z.literal("suggestFalse"),body:text}).strict(),
+  z.object({...base,action:z.literal("returnReview"),body:text}).strict(),
   z.object({...base,action:z.literal("note"),body:text}),
   z.object({...base,action:z.literal("watch"),body:text}),
   z.object({...base,action:z.literal("manualClose"),body:text,
@@ -35,17 +39,19 @@ export function permissions(user:{username:string;role:string},item:Pick<Inciden
   if (item.stage==="closed") return [];
   const admin=user.role==="admin";
   const mine=user.username===item.assignee;
-  const allowed=["note"];
-  if (admin) allowed.push("manualClose");
-  if (admin || user.role==="owner") allowed.push("assign");
-  if (item.stage==="pending" && (mine || !item.assignee)) allowed.push("claim");
-  if (admin || mine) {
-    if (item.stage==="working" && item.endedAt) allowed.push("watch");
-    if (item.stage==="watching") {
-      allowed.push("resume");
-      const age=item.verifiedAt ? Date.now()-+item.verifiedAt : Infinity;
-      if (item.endedAt && age>=0 && age<=90000) allowed.push("close");
-    }
+  if(!admin) {
+    if(!mine || !Object.hasOwn(roles,user.role))return [];
+    if(item.stage==="pending")return ["claim"];
+    return item.stage==="working"?["note","submitReview","suggestFalse"]:["note"];
+  }
+  const allowed=["note","manualClose","assign"];
+  if(item.stage==="review" && item.assignee)allowed.push("returnReview");
+  if(item.stage==="pending" && (mine||!item.assignee))allowed.push("claim");
+  if((item.stage==="working"||item.stage==="review")&&item.endedAt)allowed.push("watch");
+  if (item.stage==="watching") {
+    allowed.push("resume");
+    const age=item.verifiedAt ? Date.now()-+item.verifiedAt : Infinity;
+    if (item.endedAt && age>=0 && age<=90000) allowed.push("close");
   }
   return allowed;
 }
@@ -70,6 +76,8 @@ export function webhookBody(kind:string,content:string) {
 }
 
 export function roleLabel(role:string) {
+  if(role==="viewer")return "只读用户";
+  if(role==="reset")return "首次修改密码";
   return Object.entries(roles).find(([id])=>id===role)?.[1]??"安全管理员";
 }
 

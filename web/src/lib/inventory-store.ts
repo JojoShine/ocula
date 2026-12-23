@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { Prisma } from "@prisma/client";
 import prisma from "./prisma";
 import { freshHost } from "./host-metrics";
@@ -11,9 +12,10 @@ function agentAddress(name:string) {
 
 export async function hostInventory(db:Prisma.TransactionClient=prisma) {
   const [ssh,agents,pending]=await Promise.all([
-    db.sshDevice.findMany({select:{id:true,name:true,host:true,port:true,lastError:true,paused:true,sampledAt:true},orderBy:{port:"asc"}}),
-    db.$queryRaw<{id:string;name:string;lastHeartbeatAt:Date|null;received:unknown}[]>`
-      SELECT id,name,"lastHeartbeatAt","statsJson"->'hostReceivedAt' AS received FROM "AgentNode"
+    db.sshDevice.findMany({select:{id:true,name:true,hostTags:true,host:true,port:true,lastError:true,paused:true,sampledAt:true},orderBy:{port:"asc"}}),
+    db.$queryRaw<{id:string;name:string;hostTags:string[];interfaceIp:string|null;lastHeartbeatAt:Date|null;received:unknown}[]>`
+      SELECT id,name,"hostTags","lastHeartbeatAt","statsJson"->'hostReceivedAt' AS received,
+        "statsJson"->'host'->>'interfaceIp' AS "interfaceIp" FROM "AgentNode"
       WHERE status='active' AND jsonb_typeof("statsJson"->'host'->'values')='object'`,
     db.pendingHost.findMany(),
   ]);
@@ -24,11 +26,12 @@ export async function hostInventory(db:Prisma.TransactionClient=prisma) {
     items.set(key,item);
   }
   const now=Date.now();
-  for(const d of ssh) add(d.host,d.host,d.name,{id:"ssh-"+d.id,label:"SSH · "+d.port,lastError:d.lastError??undefined,
+  for(const d of ssh) add(d.host,d.host,d.name,{id:"ssh-"+d.id,hostTags:d.hostTags,label:"SSH · "+d.port,lastError:d.lastError??undefined,
     status:d.lastError?"连接异常":d.paused?"已暂停":freshHost(+d.sampledAt,now)?"监控正常":"连接异常"});
   for(const a of agents){
     const ip=agentAddress(a.name);
-    add(ip??"agent:"+a.id,ip??"",a.name,{id:"agent-"+a.id,label:"Agent",
+    const address=a.interfaceIp && isIP(a.interfaceIp) && a.interfaceIp!==ip?a.interfaceIp:undefined;
+    add(ip??"agent:"+a.id,ip??"",a.name,{id:"agent-"+a.id,hostTags:a.hostTags,address,label:"Agent",
       status:a.lastHeartbeatAt && now-Number(a.lastHeartbeatAt)<=120000 && freshHost(a.received,now)?"监控正常":"连接异常"});
   }
   for(const p of pending) if(!items.has(p.host)) items.set(p.host,{name:p.name,host:p.host,pending:p,sources:[]});

@@ -6,11 +6,13 @@ import { samePageScope } from "@/lib/pagination";
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowLeft, Fingerprint, Plus, RefreshCw } from "lucide-react";
 import { Checkbox, Input, Textarea } from "./ui/Input";
-import { Pagination, PageViewport } from "@/components/ui/Pagination";
+import { Pagination } from "@/components/ui/Pagination";
 import { Select } from "./ui/Select";
 import { ConfirmButton } from "@/components/ui/ConfirmDialog";
 import { apiFetch, type NavTabId } from "@/lib/ui-types";
 import { sealCredential } from "@/lib/device-seal";
+import { emptyFilters, hostFilterQuery, HostFilters } from "./HostFilters";
+import { HostTagEditor } from "./HostTags";
 import { HostInventory } from "./HostInventory";
 import type { HostEntry } from "@/lib/host-inventory";
 import { HostHistory } from "./HostHistory";
@@ -24,17 +26,25 @@ const primary = "inline-flex items-center justify-center gap-2 rounded-lg bg-cya
 const blank: DeviceInput = {name:"",host:"",port:22,username:"",authType:"password",fingerprint:"",iface:"",disk:""};
 const post = (body: unknown) => apiFetch<{fingerprint?:string}>("/api/v1/devices",{method:"POST",body:JSON.stringify(body)});
 
-function DeviceForm({item,pending,publicKey,close}: {pending?:HostEntry; item: DeviceRow | null; publicKey:string; close:(saved:boolean)=>void}) {
+function DeviceForm({item,pending,publicKey,close}: {pending?:HostEntry; item: DeviceRow | null; publicKey:string|null; close:(saved:boolean)=>void}) {
   const [d,set] = useState<DeviceInput>(()=>item ? {
     name:item.name,host:item.host,port:item.port,username:item.username,authType:item.authType,iface:item.iface,disk:item.disk,fingerprint:"",
   } : pending ? {...blank,host:pending.host,name:pending.name,port:pending.port,username:"ocula",authType:"privateKey"} : blank);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
+  const [editConnection,setEditConnection] = useState(false);
+  const renameOnly = item && !editConnection;
   async function submit(e:FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = e.currentTarget;
     setBusy(true); setError("");
     try {
+      if (renameOnly) {
+        await post({action:"rename",id:item.id,name:d.name.trim()});
+        close(true);
+        return;
+      }
+      if (!publicKey) throw new Error("请先配置设备加密密钥。");
       if (!d.fingerprint) {
         const response = await post({action:"fingerprint",host:d.host,port:d.port});
         set({...d,fingerprint:response.fingerprint!});
@@ -50,11 +60,15 @@ function DeviceForm({item,pending,publicKey,close}: {pending?:HostEntry; item: D
   }
   return <form onSubmit={submit} className={panel+" space-y-4 text-sm"}>
     <h3 className="font-semibold">{item?"更新 SSH 设备":pending?"配置 SSH 监控":"添加 SSH 设备"}</h3>
-    <p className={muted}>由 Ocula 控制台直接连接 Linux 主机，每 60 秒读取一次系统指标。目标机无需安装探针。</p>
+    <p className={muted}>{renameOnly
+      ? `${item.host}:${item.port} · 仅修改显示名称，无需重新验证 SSH，监控状态保持不变。`
+      : "由 Ocula 控制台直接连接 Linux 主机，每 60 秒读取一次系统指标。目标机无需安装探针。"}</p>
     <fieldset disabled={busy} className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
       <label>设备名称<Input required maxLength={100} className="mt-1.5 block" value={d.name} onChange={e=>set({...d,name:e.target.value})}/></label>
-      <label>IP 或域名<Input required className="mt-1.5 block" value={d.host} onChange={e=>set({...d,host:e.target.value.trim(),fingerprint:""})}/></label>
-      <label>SSH 端口<Input required type="number" min={1} max={65535} className="mt-1.5 block" value={d.port||""} onChange={e=>set({...d,port:Number(e.target.value),fingerprint:""})}/></label>
+      {!renameOnly && <>
+        <label>IP 或域名<Input required className="mt-1.5 block" value={d.host} onChange={e=>set({...d,host:e.target.value.trim(),fingerprint:""})}/></label>
+        <label>SSH 端口<Input required type="number" min={1} max={65535} className="mt-1.5 block" value={d.port||""} onChange={e=>set({...d,port:Number(e.target.value),fingerprint:""})}/></label>
+      </>}
     </fieldset>
     {d.fingerprint && <fieldset disabled={busy} className="space-y-4">
       <div className="rounded-lg bg-cyan-50 p-3 dark:bg-cyan-950/40">
@@ -71,11 +85,14 @@ function DeviceForm({item,pending,publicKey,close}: {pending?:HostEntry; item: D
       </div>
       {d.authType==="password" ? <label className="block">SSH 密码<Input type="password" name="secret" required maxLength={1024} autoComplete="new-password" className="mt-1.5 block"/></label> :
         <label className="block">SSH 私钥（无口令）<Textarea name="secret" required maxLength={32768} rows={4} autoComplete="off" spellCheck={false} className="mt-1.5 block font-mono" size="sm"/></label>}
-      <p className={muted}>建议使用只读账户。凭据在浏览器加密后保存，用于定时采集。更新设备需重新填写，验证成功后自动启用监控。</p>
+      <p className={muted}>建议使用只读账户。凭据在浏览器加密后保存，用于定时采集。更新 SSH 配置需重新填写，验证成功后自动启用监控。</p>
     </fieldset>}
     {error && <p role="alert" className="text-rose-500">{error}</p>}
     <div className="flex flex-wrap gap-3">
-      <button disabled={busy} className={primary}><Fingerprint size={16}/>{busy?(d.fingerprint?"正在验证并采集，认证最多等待 30 秒…":"正在读取主机指纹…"):d.fingerprint?"测试并保存":"读取主机指纹"}</button>
+      {renameOnly ? <>
+        <button disabled={busy||!d.name.trim()||d.name.trim()===item.name} className={primary}>{busy?"保存中…":"保存名称"}</button>
+        <button type="button" disabled={busy||!publicKey} className={button} onClick={()=>{setError("");setEditConnection(true);}}>修改 SSH 配置</button>
+      </> : <button disabled={busy||!publicKey} className={primary}><Fingerprint size={16}/>{busy?(d.fingerprint?"正在验证并采集，认证最多等待 30 秒…":"正在读取主机指纹…"):d.fingerprint?"测试并保存":"读取主机指纹"}</button>}
       <button type="button" disabled={busy} className={button} onClick={()=>close(false)}>取消</button>
     </div>
   </form>;
@@ -91,7 +108,26 @@ interface DevicesProps {
 export function DevicesTab({ view, navigate }: DevicesProps) {
   const [inventory,setInventory]=useState(false);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(15);
+  const [sizeOverride,setSizeOverride]=useState<number>();
+  const [twoRows,setTwoRows]=useState(10);
+  const pageSize=sizeOverride??twoRows;
+  const [filters,setFilters]=useState(emptyFilters);
+  const draftQuery=hostFilterQuery(filters);
+  const [applied,setApplied]=useState("");
+  useEffect(()=>{
+    if (draftQuery===null || draftQuery===applied) return;
+    const timer=setTimeout(()=>{setApplied(draftQuery);turnPage(1);},250);
+    return ()=>clearTimeout(timer);
+  },[draftQuery,applied]);
+  useEffect(()=>{
+    if (sizeOverride!==undefined) return;
+    // Match the sm / md / lg / xl grid columns until a page size is chosen.
+    const widths=[640,768,1024,1280].map(w=>window.matchMedia("(min-width: "+w+"px)"));
+    const measure=()=>setTwoRows(2*(1+widths.filter(w=>w.matches).length));
+    measure();
+    widths.forEach(w=>w.addEventListener("change",measure));
+    return ()=>widths.forEach(w=>w.removeEventListener("change",measure));
+  },[sizeOverride]);
   const [result, setResult] = useState<{query: string; data: HostPage}>();
   const [refresh, change] = useState(0);
   const [error, setError] = useState("");
@@ -102,7 +138,7 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
   const inList = !id && !form;
   const back = () => window.history.back();
   const query = new URLSearchParams({ view: "hosts", page: String(page), pageSize: String(pageSize),
-    ...(id ? {id} : form ? {id: "new"} : {}) }).toString();
+    ...(id ? {id} : form ? {id: "new"} : {}) }).toString() + (inList && applied ? "&"+applied : "");
   const data = result && (result.query===query || (!error && samePageScope(result.query, query))) ? result.data : undefined;
   const loaded = !!data;
 
@@ -155,6 +191,7 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
   function turnPage(next: number) {
     setPage(next);
     lastCard.current = null;
+    root.current?.closest("main")?.scrollTo(0,0);
   }
   const selected = hosts.find(h => h.id === id);
   const ssh = selected?.device;
@@ -182,18 +219,20 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
         {inList && <button id="new-device" className={primary} disabled={!data?.publicKey} onClick={()=>open({form:true},"new-device")}><Plus size={16}/>添加设备</button>}
         {ssh && <>
           <button className={button} disabled={busy} onClick={()=>void action(ssh,ssh.paused?"resume":"pause")}>{ssh.paused?"恢复":"暂停"}</button>
-          <button className={button} disabled={busy||!data?.publicKey} onClick={()=>open({id,form:true},"")}>编辑</button>
+          <button className={button} disabled={busy} onClick={()=>open({id,form:true},"")}>编辑</button>
           <ConfirmButton key={ssh.id} disabled={busy} title="移除 SSH 监控？" target={ssh.name+" · "+ssh.host+":"+ssh.port}
             description="将停止定时采集，并删除 Ocula 保存的登录凭据、主机快照、历史采样和主机告警。目标主机上的账号、密钥和服务保持不变。"
             confirmLabel="移除监控" onConfirm={()=>void action(ssh,"remove")}>移除</ConfirmButton>
         </>}
       </div>}
     </div>
+    {inList && !inventory && <HostFilters value={filters} options={result?.data.availableTags??[]}
+      systems={result?.data.availableSystems??[]} onChange={setFilters} invalid={draftQuery===null}/>}
     {error && <p role="alert" className="text-rose-500">{error}</p>}
     {data && !data.publicKey && <p className="text-amber-500">请先为控制台配置设备加密密钥 OCULA_DEVICE_KEY_FILE。</p>}
     {!data ? !error && <p className={panel}>正在读取设备…</p> :
       id && !selected ? <p className={panel}>找不到这台设备，请返回列表查看其他设备。</p> :
-      form ? data.publicKey && <DeviceForm pending={view.pending} item={ssh ?? null} publicKey={data.publicKey} close={saved=>{
+      form ? (ssh || data.publicKey) && <DeviceForm key={ssh?.id ?? "new"} pending={view.pending} item={ssh ?? null} publicKey={data.publicKey} close={saved=>{
         if (saved) change(n=>n+1);
         if (window.history.state?.oculaDeviceView?.device?.form) back();
       }}/> :
@@ -202,20 +241,20 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
           <p>{ssh.username}@{ssh.host} · 端口 {ssh.port} · {ssh.authType==="password"?"密码":"密钥"} · 每 60 秒采集</p>
           {ssh.lastError && <p className="text-amber-500">{ssh.lastError}</p>}
         </div>}
+        <HostTagEditor key={selected.id} id={selected.id} tags={selected.tags} options={data.availableTags} saved={()=>change(n=>n+1)}/>
         <HostMetrics item={selected}/>
         <HostHistory key={selected.id} id={selected.id} received={selected.received}/>
       </> :
       inventory ? <HostInventory refresh={refresh} canConnect={!!data.publicKey}
         connect={pending=>open({form:true,pending},"")} detail={id=>open({id},"")}/> :
-      !hosts.length ? <p className={panel}>暂无设备。可添加 SSH 设备，或在 Linux 探针启用主机采集。</p> :
+      !hosts.length ? <p className={panel}>{applied?"没有符合筛选条件的主机。":"暂无设备。可添加 SSH 设备，或在 Linux 探针启用主机采集。"}</p> :
       <>
-        <PageViewport {...data.pagination} loading={result?.query!==query}>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-            {hosts.map(item=><HostMetrics key={item.id} item={item} onSelect={()=>open({id:item.id},item.id)}/>)}
-          </div>
-        </PageViewport>
-        <Pagination label="设备分页" page={current} pageSize={pageSize} pageSizeOptions={[10,15,20,50]} total={data.pagination.total}
-          onPageChange={turnPage} onPageSizeChange={size=>{setPageSize(size);turnPage(1);}}/>
+        <div aria-busy={result?.query!==query} className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+          {result?.query!==query ? <p role="status" className={muted}>正在加载…</p> :
+            hosts.map(item=><HostMetrics key={item.id} item={item} onSelect={()=>open({id:item.id},item.id)}/>)}
+        </div>
+        <Pagination label="设备分页" page={current} pageSize={pageSize} pageSizeOptions={[twoRows,10,15,20,50]} total={data.pagination.total}
+          onPageChange={turnPage} onPageSizeChange={size=>{setSizeOverride(size===twoRows?undefined:size);turnPage(1);}}/>
       </>}
   </div>;
 }

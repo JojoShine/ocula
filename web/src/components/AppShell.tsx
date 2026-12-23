@@ -142,8 +142,8 @@ const NAV_ITEMS: NavItemConfig[] = [
   {
     id: "members",
     group: "系统设置",
-    label: "协作成员",
-    subtitle: "管理事件处置角色和可访问的业务",
+    label: "账号与权限",
+    subtitle: "管理协作员、只读账号与业务授权",
     icon: Users,
   },
 ];
@@ -175,6 +175,8 @@ type NavigationProps = Pick<AppShellProps, "onTabChange" | "badges" | "role" | "
 };
 
 export function availableItems({role,demoTabs}:Pick<AppShellProps,"role"|"demoTabs">,search=false) {
+  if(role==="reset")return [];
+  if(role==="viewer")return NAV_ITEMS.filter(item=>["health","incidents","assets","devices","facts","alerts","external-alerts"].includes(item.id));
   return NAV_ITEMS.filter(item=>role ? item.id==="incidents" || item.id==="inbox" : demoTabs ? demoTabs.includes(item.id) : !item.parent || search);
 }
 
@@ -183,7 +185,7 @@ function PageLink({item,current,badges,onTabChange,role}:NavigationProps & {item
   return <button type="button" onMouseDown={e=>e.currentTarget.focus()} aria-current={item.id===current.id?"page":undefined} onClick={()=>onTabChange(item.id)}
     className="flex min-h-11 items-center gap-3 rounded-lg px-3 text-left text-sm font-medium text-slate-600 hover:bg-slate-100 aria-[current=page]:text-cyan-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:aria-[current=page]:text-cyan-300">
     <Icon className="size-4"/>
-    {role && item.id==="incidents" ? "事件中心" : item.label}
+    {role && item.id==="incidents" ? role==="viewer"?"业务事件":"我的事件" : item.label}
     <NavBadge label={item.label} count={badges?.[item.id]}/>
   </button>;
 }
@@ -388,14 +390,14 @@ export function AppShell({
           {backHome && <button onClick={backHome} className="flex items-center gap-1 text-xs text-cyan-700 hover:underline dark:text-cyan-300">
             <ChevronRight className="rotate-180" size={14}/>返回工作台
           </button>}
-          <h1 className="text-base font-semibold">{role && activeTab==="incidents"?"事件中心":activeTab==="graph"?currentNav.label:selectedNav.label}</h1>
+          <h1 className="text-base font-semibold">{role && activeTab==="incidents"?role==="viewer"?"业务事件":"我的事件":activeTab==="graph"?currentNav.label:selectedNav.label}</h1>
         </div>}
 
         <main ref={main} onClickCapture={event=>{
             if (activeTab==="health") homeScroll.current=event.currentTarget.scrollTop;
           }}
           className={
-            activeTab==="health" ? "min-h-0 w-full flex-1 overflow-y-auto" : isWorkbenchTab
+            activeTab==="health" ? "min-h-0 w-full flex-1 overflow-y-auto" : isWorkbenchTab && !role
               ? "flex min-h-0 w-full flex-1 flex-col overflow-y-auto px-3 py-4 sm:px-5 lg:overflow-hidden"
               : "min-h-0 w-full flex-1 overflow-y-auto px-3 pt-4 pb-6 sm:px-5 sm:pt-5"
           }

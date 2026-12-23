@@ -12,8 +12,8 @@ export type InventoryStatus = "待接入" | "监控正常" | "连接异常" | "�
 export type InventoryItem = {
   host: string; name: string;
   lastFailure?: SshDiagnostic & { at:string };
-  pending?: HostEntry & { id: string };
-  sources: { id:string; label:string; lastError?:string; status:Exclude<InventoryStatus,"待接入"> }[];
+  pending?: HostEntry & { id: string; hostTags: string[] };
+  sources: { id:string; label:string; address?:string; hostTags:string[]; lastError?:string; status:Exclude<InventoryStatus,"待接入"> }[];
 };
 export function inventoryStatus(item:InventoryItem): InventoryStatus {
   if (!item.sources.length) return "待接入";

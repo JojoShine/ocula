@@ -39,6 +39,15 @@ function BusinessForm({item,data,done}:{item?:Business;data:Inventory;done:(id:s
   const hosts = deploymentHosts(resources);
   const [deployed,deploy] = useState(()=>item ? item.resources.filter(k=>!k.startsWith("monitor:"))
     : hosts.length===1 ? hosts[0].keys : []);
+  const [handler,setHandler]=useState(item?.defaultAssigneeId??"");
+  const [candidates,setCandidates]=useState<{id:string;username:string;displayName:string}[]>([]);
+  useEffect(()=>{
+    if(!item?.id)return;
+    const c=new AbortController();
+    apiFetch<{rows:typeof candidates}>("/api/v1/incidents/members?candidates="+encodeURIComponent(item.id),{signal:c.signal})
+      .then(data=>setCandidates(data.rows)).catch(()=>{if(!c.signal.aborted)warn("处理人列表加载失败，请刷新");});
+    return ()=>c.abort();
+  },[item?.id]);
   const [address,setAddress] = useState(item?.accessUrl??"");
   const [checkUrl,setCheckUrl] = useState("");
   const [customRules,setRules] = useState<BusinessRule[]|undefined>(item?.rules);
@@ -66,7 +75,7 @@ function BusinessForm({item,data,done}:{item?:Business;data:Inventory;done:(id:s
     const fields = Object.fromEntries(new FormData(e.currentTarget));
     setBusy(true);warn("");
     try {
-      const result = await post({action:"save",id:item?.id,...fields,environment,importance,rules,resources:selected,
+      const result = await post({action:"save",id:item?.id,defaultAssigneeId:handler||null,...fields,environment,importance,rules,resources:selected,
         accessUrl:entry?.url??null,createCheck:!!checkUrl,checkUrl:checkUrl||undefined});
       done(result.id);
     } catch(e) {warn(e instanceof Error?e.message:"保存失败");}
@@ -80,6 +89,12 @@ function BusinessForm({item,data,done}:{item?:Business;data:Inventory;done:(id:s
         <div>运行环境<Select ariaLabel="运行环境" className="mt-1.5" value={environment} onChange={setEnvironment}
           options={["生产","测试","开发","其他"].map(value=>({value,label:value}))}/></div>
         <label>负责人<Input className="mt-1.5 block" name="owner" placeholder="选填" maxLength={100} defaultValue={item?.owner}/></label>
+      </div>
+      <div className="max-w-md">默认事件处理人
+        <Select ariaLabel="默认事件处理人" className="mt-1.5" value={handler} onChange={setHandler}
+          options={[{value:"",label:"由管理员分派"},{value:"admin",label:"安全管理员"},
+            ...candidates.map(m=>({value:m.id,label:m.displayName?m.displayName+" · "+m.username:m.username}))]}/>
+        <p className={muted+" mt-1"}>仅对新事件生效。创建业务后，在账号与权限中授权协作员，再选择处理人。</p>
       </div>
       <fieldset className="min-w-0 space-y-2">
         <legend>部署主机</legend>

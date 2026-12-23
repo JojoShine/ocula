@@ -15,11 +15,24 @@ disk vda 5 8`;
 const second = first.replace("1000.5","1060.5").replace("100 0 20 180","140 0 40 340").replace("340 0","340 20")
   .replace("eth0 1024","eth0 1084").replace("vda 5","vda 65").replace("tcp 8 10","tcp 9 22");
 const config = { iface:"eth0", disk:"vda" };
+it("reads only release identity and running kernel alongside SSH metrics", () => {
+  const sample = parseSample(first + '\nos ID="kylin"\nos PRETTY_NAME="Kylin Linux Advanced Server V10 (Halberd)"\nos VERSION_ID="V10"\nkernel 4.19.90-89.11.v2401.ky10.x86_64',config);
+  expect(sample.host).toMatchObject({osId:"kylin",osName:"Kylin Linux Advanced Server V10 (Halberd)",osVersion:"V10",kernel:"4.19.90-89.11.v2401.ky10.x86_64"});
+  expect(parseSample(first + "\nos ID=../../invalid\nkernel invalid/value",config).host.values).toEqual(parseSample(first,config).host.values);
+  expect(READ_METRICS).not.toMatch(/(?:source|\.) +\/?etc\/os-release/);
+});
 it("keeps distinct local mount totals without changing root metrics or requiring mount data", () => {
   const sample = parseSample(first + "\nmount 500 /\nmount 1073741824 /data  one\nmount 33 /data  one\nmount NaN /bad\nmount 42 /backup",config);
   expect(sample.host.mounts).toEqual([{path:"/data  one",total:1073741824},{path:"/backup",total:42}]);
   expect(sample.host.values.rootTotal).toBe(500000);
   expect(parseSample(first,config).host.mounts).toBeUndefined();
+});
+it("parses mount usage, free space and paths with spaces from the same df sample", () => {
+  const sample = parseSample(first+"\nmount 1000 750 220 /data  one\nmount 20 20 0 /backup",config);
+  expect(sample.host.mounts).toEqual([
+    {path:"/data  one",total:1000,used:750,available:220},
+    {path:"/backup",total:20,used:20,available:0},
+  ]);
 });
 it("derives Linux rates only from continuous samples", () => {
   const a = parseSample(first,config);
