@@ -208,15 +208,24 @@ export function apiDocsPath(rawPath:string): "asset" | "docs" | undefined {
 }
 
 const STACK_TRACE_PATTERNS: RegExp[] = [
-  /Traceback \(most recent call last\):/i,
+  /Traceback \(most recent call last\):\s*File "[^"\n]+", line \d+/i,
+  /\bat\s+[\w.$/]+\([\w.$-]+\.(?:java|kt|scala):\d+\)/,
   /(?:Exception|Error|Throwable)(?::[^\n]{0,200})?\r?\n\s+at\s+[A-Za-z0-9_.$]+\([A-Za-z0-9_.$]+:\d+\)/,
   /(?:Error|TypeError|ReferenceError|SyntaxError|RangeError)[^\n]{0,200}\r?\n\s+at\s+(?:[^\n(]+\s+)?\(?[^()\n]+:\d+:\d+\)?/,
   /goroutine\s+\d+\s+\[[^\]]+\]:[\s\S]{0,240}\.go:\d+/,
   /Fatal error:[^\n]+in\s+\/\S+\.php\s+on line\s+\d+/i,
   /Stack trace:\s*\r?\n#0\s+/,
-  /Werkzeug Debugger|Django Version:[\s\S]{0,120}Exception Type:|Whitelabel Error Page[\s\S]{0,200}There was an unexpected error/i,
+  /Werkzeug Debugger|Django Version:[\s\S]{0,120}Exception Type:/i,
   /System\.[A-Za-z0-9_.]+Exception:[\s\S]{0,200}\bat\s+[A-Za-z0-9_.]+\(/,
 ];
+
+export function stackEvidence(text:string) {
+  if (matchFirstPattern(text, STACK_TRACE_PATTERNS)) {
+    if (/Werkzeug Debugger|Django Version:/i.test(text)) return "框架调试页标识";
+    if (/\.(?:java|kt|scala|go):\d+|, line \d+|\.php on line \d+/i.test(text)) return "源文件与行号";
+    return "异常调用栈";
+  }
+}
 
 export interface NameValuePair {
   name: string;

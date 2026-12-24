@@ -64,7 +64,7 @@ function MailDialog({close}:{close:()=>void}) {
           </label>
           <div className="space-y-2">
             <label className="block"><Checkbox name="hosts" defaultChecked={settings.hosts}/> 主机超限、采集中断与恢复</label>
-            <p className={muted}>覆盖全部 SSH 和探针主机。可在「告警明细 → 主机阈值」调整 CPU、内存和根分区阈值。</p>
+            <p className={muted}>覆盖全部 SSH 和探针主机。采集中断告警持续满 5 分钟才发邮件，期间恢复只留站内记录。可在「告警明细 → 主机阈值」调整 CPU、内存和根分区阈值。</p>
             <label className="block"><Checkbox name="risks" defaultChecked={settings.risks}/> 新增及复发的待处置 API 风险</label>
           </div>
           <p className={muted}>每分钟合并发送，不补发历史告警。更改配置会取消待发邮件，不影响业务事件通知。</p>

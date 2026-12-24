@@ -21,7 +21,7 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("only mails new host transitions 
   vi.stubEnv("SMTP_FROM_EMAIL","from@example.test");
   const device=await prisma.sshDevice.create({data:{host,name:"测试设备",username:"test",port:22,authType:"password",
     fingerprint:"test",iface:"eth0",disk:"/",sealed:"never-send",sampledAt:now,nextPollAt:now,snapshot:{},counters:{}}});
-  const open=(metric:string)=>prisma.hostAlert.create({data:{sshId:device.id,metric,threshold:90,value:94,openedAt:now,lastSeenAt:now}});
+  const open=(metric:string,openedAt=now)=>prisma.hostAlert.create({data:{sshId:device.id,metric,threshold:90,value:94,openedAt,lastSeenAt:now}});
   const asset=await prisma.asset.create({data:{host}});
   const endpoint=await prisma.apiEndpoint.create({data:{assetId:asset.id,method:"GET",normalizedPath:"/test"}});
   const rule=await prisma.riskRule.create({data:{code:host,name:"测试风险",description:"",category:"test",severity:"high",remediation:""}});
@@ -61,7 +61,18 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("only mails new host transitions 
     await update({status:"false_positive"});
     await flushAlertMail();
     expect(sendMail).toHaveBeenCalledTimes(3);
-    await open("stale");
+    const brief=await open("stale",new Date(Date.now()-290_000));
+    await flushAlertMail();
+    expect(sendMail).toHaveBeenCalledTimes(3);
+    expect(await prisma.alertMailDelivery.findFirstOrThrow({where:{sourceId:brief.id}}))
+      .toMatchObject({attempts:0,delivery:"pending"});
+    await prisma.hostAlert.update({where:{id:brief.id},data:{resolvedAt:new Date()}});
+    await flushAlertMail();
+    expect(sendMail).toHaveBeenCalledTimes(3);
+    expect(await prisma.alertMailDelivery.count({where:{sourceId:brief.id,delivery:"skipped",nextTry:null}})).toBe(2);
+
+    const earlier=new Date(Date.now()-300_000);
+    await open("stale",earlier);
     sendMail.mockRejectedValueOnce(new Error("never-send"));
     await flushAlertMail();
     expect(await prisma.alertMailDelivery.count({where:{delivery:"retry"}})).toBe(1);
@@ -72,11 +83,15 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("only mails new host transitions 
     const devices=Array.from({length:60},(_,i)=>({...device,snapshot:{},counters:{},id:randomUUID(),host:i+"."+host}));
     await prisma.sshDevice.createMany({data:devices});
     expect((await save({recipients:["ops@example.test","admin@example.test"]})).ok).toBe(true);
-    await prisma.hostAlert.createMany({data:devices.map(d=>({sshId:d.id,metric:"stale",threshold:120,openedAt:now,lastSeenAt:now}))});
+    await prisma.hostAlert.createMany({data:devices.map(d=>({sshId:d.id,metric:"stale",threshold:120,openedAt:earlier,lastSeenAt:now}))});
     await flushAlertMail();
     expect(sendMail).toHaveBeenCalledTimes(6);
     expect(sendMail.mock.calls.slice(4).map(([m])=>m.to).sort()).toEqual(["admin@example.test","ops@example.test"]);
     expect(sendMail.mock.calls[4][0].text.match(/采集中断/g)).toHaveLength(60);
+    await prisma.hostAlert.updateMany({where:{sshId:devices[0].id,metric:"stale"},data:{resolvedAt:new Date()}});
+    await flushAlertMail();
+    expect(sendMail).toHaveBeenCalledTimes(8);
+    expect(sendMail.mock.calls[6][0].text).toContain("主机恢复");
   } finally {
     vi.unstubAllEnvs();
     await prisma.alertMailDelivery.deleteMany();

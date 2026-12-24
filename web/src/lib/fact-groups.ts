@@ -1,12 +1,17 @@
 import type { PrismaClient } from "@prisma/client";
 import { QUERY_RULE, factCategory, type CategoryCounts } from "./risk-review";
-import { buildFactListWhere, type FactFilterParams } from "./fact-eligibility";
+import { buildFactListWhere, ELIGIBLE_FACT_WHERE, type FactFilterParams } from "./fact-eligibility";
+import { apiDocsPath } from "./websec";
 
 export interface FactPort {
   id: string;
   port: number;
   hits: number;
+  documentPath?: string;
 }
+
+// Group only standard document entry points within the same application and review scope.
+const documentSuffix=/\/(?:swagger-ui(?:\/index\.html|\.html)?|(?:v[23]\/)?api-docs|(?:swagger|openapi)\.(?:json|ya?ml))\/?$/i;
 
 // Keep physical dispositions separate. Search also partitions by title to avoid hiding a match.
 export async function factPortGroups(db: PrismaClient,searching=false) {
@@ -55,6 +60,25 @@ export async function factPortGroups(db: PrismaClient,searching=false) {
     members.push(member);
     groups.set(leader,members);
   }
+  if (searching) return groups;
+  const documents=await db.riskFact.findMany({
+    where:{...ELIGIBLE_FACT_WHERE,source:"passive_traffic",endpoint:{method:"GET"},
+      rule:{code:{in:["SENSITIVE_DEBUG_PATH_EXPOSED","API_DOCS_REVIEW"]},isBuiltin:true}},
+    select:{id:true,assetId:true,status:true,severity:true,ruleId:true,occurrenceCount:true,
+      endpoint:{select:{normalizedPath:true,observedPort:true,businessId:true}}},
+    orderBy:[{priorityScore:"desc"},{lastSeenAt:"desc"},{id:"asc"}],
+  });
+  const groupedIds=new Set(rows.map(r=>r.id));
+  const byApp=new Map<string,FactPort[]>();
+  for (const fact of documents) {
+    const {normalizedPath:path,observedPort:port,businessId}=fact.endpoint;
+    if (groupedIds.has(fact.id) || !documentSuffix.test(path) || apiDocsPath(path)!=="docs") continue;
+    const key=JSON.stringify([fact.assetId,businessId,port,path.replace(documentSuffix,""),fact.ruleId,fact.status,fact.severity]);
+    const members=byApp.get(key) ?? [];
+    members.push({id:fact.id,port,hits:fact.occurrenceCount,documentPath:path});
+    byApp.set(key,members);
+  }
+  for (const members of byApp.values()) if (members.length>1) groups.set(members[0].id,members);
   return groups;
 }
 

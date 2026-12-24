@@ -26,6 +26,7 @@ import { FactKnowledge } from "./KnowledgePanel";
 import type { KnowledgeBinding } from "@/lib/knowledge";
 import { FactVerification } from "./FactVerification";
 import type { Verification, VerificationInput } from "@/lib/fact-verification";
+import { apiDocsPath } from "@/lib/websec";
 import type { FactPort } from "@/lib/fact-groups";
 import { categoryLabels, factCategory, type FactCategory, type CategoryCounts, WEAK_RULE, KEY_LABEL, HEADER_RULE, QUERY_RULE, AUTH_REVIEW, AUTH_GUIDANCE, evidenceAuthHint, historicalNumberLabel, CONFIDENCE, evidenceReview, type RiskReview } from "@/lib/risk-review";
 import { BulkEvidence } from "./BulkEvidence";
@@ -85,10 +86,15 @@ interface FactDetailDTO extends FactItem {
 }
 
 function riskTitle(fact:FactItem, evidence?:Pick<FactEvidenceDTO,"matchedDataTypes"> | null) {
+  if (fact.ports?.[0].documentPath) return fact.status==="confirmed" ? "API 文档暴露" : "API 文档访问范围";
   const external=fact.source==="external"&&externalName(fact.rule.name);
   if(external&&fact.title.startsWith(fact.rule.name))return external.title+" · "+fact.title;
   const types=evidence?.matchedDataTypes;
   const route=" ("+fact.endpoint.method+" "+fact.endpoint.normalizedPath+")";
+  if (fact.rule.code==="SENSITIVE_DEBUG_PATH_EXPOSED" && fact.status==="confirmed" && apiDocsPath(fact.endpoint.normalizedPath)==="docs")
+    return "API 文档暴露"+route;
+  if (fact.rule.code==="STACK_TRACE_LEAK" && ["open","reopened"].includes(fact.status))
+    return "疑似异常堆栈或调试信息泄露"+route;
   if (fact.status!=="confirmed" && fact.rule.code==="SECRET_KEY_RESPONSE_LEAK" && fact.review?.keyEvidence) {
     return KEY_LABEL[fact.review.keyEvidence]+route;
   }
@@ -778,7 +784,7 @@ export function FactsTab({
                       {item.endpoint.method} {item.asset.host}{item.endpoint.normalizedPath}
                     </div>
                     <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
-                      {item.ports && <span className="font-medium text-cyan-700 dark:text-cyan-300">{item.ports.length} 条端口记录</span>}
+                      {item.ports && <span className="font-medium text-cyan-700 dark:text-cyan-300">{item.ports.length} {item.ports[0].documentPath ? "个文档入口" : "条端口记录"}</span>}
                       <span>累计命中 <strong className="text-slate-800 dark:text-slate-200">{item.ports?.reduce((sum,p)=>sum+p.hits,0) ?? item.occurrenceCount}</strong> 次</span>
                       {item.rule.code.startsWith("BEHAVIOR_") ? (
                         <span>触发时最高 {item.maxAffectedRecords} {["BEHAVIOR_DISTINCT","BEHAVIOR_PAGED"].includes(item.rule.code) ? "个高敏值" : "次"}</span>
@@ -873,16 +879,18 @@ export function FactsTab({
                   <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">{riskTitle(detail,detail.evidences[0])}</h2>
                   {ports && (
                     <div className="space-y-2 py-2">
-                      <div className="flex flex-wrap gap-2" role="group" aria-label="按观测端口查看证据">
+                      <div className="flex flex-wrap gap-2" role="group" aria-label={ports[0].documentPath ? "按文档入口查看证据" : "按观测端口查看证据"}>
                         {ports.map(p=>(
                           <button key={p.id} type="button" aria-pressed={p.id===selectedId} disabled={saving}
                             onClick={()=>{setSelectedId(p.id);setFeedback(null);}}
                             className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 hover:border-cyan-500 aria-pressed:border-cyan-500 aria-pressed:bg-cyan-50 aria-pressed:text-cyan-800 dark:border-slate-700 dark:text-slate-300 dark:aria-pressed:border-cyan-500 dark:aria-pressed:bg-cyan-950 dark:aria-pressed:text-cyan-200">
-                            {p.port ? "端口 "+p.port : "端口未记录"} · {p.hits} 次
+                            <span className="break-all">{p.documentPath ?? (p.port ? "端口 "+p.port : "端口未记录")}</span> · {p.hits} 次
                           </button>
                         ))}
                       </div>
-                      <p className="text-xs leading-5 text-slate-500 dark:text-slate-400">同一路径的同类命中已合并展示。下方证据和处置操作仅针对选中的端口记录。</p>
+                      <p className="text-xs leading-5 text-slate-500 dark:text-slate-400">{ports[0].documentPath
+                        ? "同一应用的文档入口已合并展示。下方证据和处置操作仅针对选中的入口。"
+                        : "同一路径的同类命中已合并展示。下方证据和处置操作仅针对选中的端口记录。"}</p>
                     </div>
                   )}
                   {onIncident && detail.incidents?.map(incident=><button type="button" key={incident.id}
@@ -1050,7 +1058,9 @@ export function FactsTab({
                     {pagedEvidences.map((ev) => {
                       const isSelected = selectedEvidenceId === ev.id;
                       const review = evidenceReview(ev.summary);
-                      const reason = (ev.summary as { behavior?: { reason: string } } | null)?.behavior?.reason;
+                      const reason = detail.rule.code==="STACK_TRACE_LEAK" ? review?.reason ??
+                        (detail.status==="observing" && detail.title.includes("默认错误页") ? "Spring 默认错误页，未见堆栈证据" : undefined)
+                        : (ev.summary as { behavior?: { reason: string } } | null)?.behavior?.reason;
                       const hop = (ev.summary as {
                         plaintextHttp?: { scope: "loopback" | "non_loopback"; destinationPort: number; basis?: "verified_configuration" };
                       } | null)?.plaintextHttp;

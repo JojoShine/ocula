@@ -773,16 +773,22 @@ describe("Ocula V1.1 Web Security Rules & Signals", () => {
     expect(getTriggeredRuleCodes(store)).toContain("SENSITIVE_DEBUG_PATH_EXPOSED");
   });
 
-  it("observes a short Spring 405 page but keeps evidence of real stack frames actionable", async () => {
+  it.each([404,405,500])("observes a short Spring %i page but keeps real stack frames actionable", async (statusCode) => {
     const sampleSnippet = "<html><body><h1>Whitelabel Error Page</h1><p>This application has no explicit mapping ";
     const event = makeBaseEvent({
-      method:"GET", statusCode:405, responseBytes:337, maskedResponseSnippet:"",
+      method:"GET", statusCode, responseBytes:275, maskedResponseSnippet:"",
       securitySignals:[{signalType:"stack_trace_leak",direction:"response_body",location:"$raw",sampleSnippet}],
     });
+    const responseBody=sampleSnippet+"for /error</p>There was an unexpected error</body></html>";
+    expect(detectWebSecuritySignals({method:"GET",rawPath:"/demo",statusCode,responseBody})
+      .some(s=>s.signalType==="stack_trace_leak")).toBe(false);
     await ingestEvents([event], {db, windowStore});
     expect(store.riskFacts).toMatchObject([{status:"observing",severity:"low"}]);
     expect(store.factEvidences[0].matchedDataTypes).toEqual(["stack_trace_leak"]);
     await ingestEvents([{...event,maskedResponseSnippet:sampleSnippet+"<pre>at app.Foo.run(Foo.java:24)</pre>"}], {db, windowStore});
+    expect(store.riskFacts).toMatchObject([{status:"open",severity:"medium"}]);
+    expect(store.factEvidences[1].maskedRequestJson).toMatchObject({riskReview:{reason:expect.stringContaining("源文件与行号")}});
+    await ingestEvents([event], {db, windowStore});
     expect(store.riskFacts).toMatchObject([{status:"open",severity:"medium"}]);
   });
 

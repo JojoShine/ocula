@@ -2,7 +2,7 @@ import { BULK_MIN, isBulkRule, responsePhones } from "./bulk-evidence";
 import { resolveProxyRoute } from "./proxy-routes";
 import { visitSource } from "./attack-trace";
 import { changeField, detectorVersion, fieldConcern, signalRank } from "./field-review";
-import { requestAssessment, REQUEST_RULES, REQUEST_ATTACKS, WEAK_RULE, bindingIssuance, singleProfileRead, accessId, KEY_LABEL, keyReview, QUERY_RULE, queryAssessment, AUTH_REVIEW, PII_REVIEW, authClue, businessIdentifier, passiveReview, ambiguousNumber, observedCredentialContext, distinctResponseCount, passwordMetadata, isMetadataField, RESPONSE_RULES, responsePageReview, reviewHit, SHADOW_FLOW, type RiskReview } from "./risk-review";
+import { requestAssessment, REQUEST_RULES, REQUEST_ATTACKS, WEAK_RULE, bindingIssuance, singleProfileRead, accessId, KEY_LABEL, keyReview, QUERY_RULE, queryAssessment, AUTH_REVIEW, PII_REVIEW, authClue, businessIdentifier, passiveReview, ambiguousNumber, observedCredentialContext, distinctResponseCount, passwordMetadata, isMetadataField, RESPONSE_RULES, responsePageReview, stackReview, reviewHit, SHADOW_FLOW, type RiskReview } from "./risk-review";
 import { runtimeRules, matchThresholds } from "./runtime-rules";
 import type { BehaviorRuleCode } from "./behavior-rules";
 import { classify, responseKind } from "./endpoint-kind";
@@ -1704,6 +1704,7 @@ export async function ingestEvents(
         hit.severityOverride = "low";
         hit.titleOverride = (hit.matchedFindings.every(f=>accessId(f.dataType)) ? "云访问密钥 ID 待核实" : "凭证使用场景待核实") + ` (${method} ${normalizedPath})`;
       }
+      if (hit.code==="STACK_TRACE_LEAK") review=stackReview(event);
       const page = rule.isBuiltin && !override?.mode && !override?.severity && !override?.inTheWild && hit.matchedSignals?.length
         ? responsePageReview(hit.code,event) : undefined;
       if (page) {

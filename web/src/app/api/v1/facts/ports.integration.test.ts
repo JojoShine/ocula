@@ -93,3 +93,60 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("keeps unrelated key matches sepa
     expect(result.facts.flatMap((f:{ports?:{port:number}[]})=>f.ports?.map(p=>p.port)??[])).toEqual([80,81]);
   } finally {await prisma.asset.delete({where:{id:asset.id}});}
 });
+
+it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("groups document entries but preserves review state, evidence and unrelated applications",async()=>{
+  const db=new URL(process.env.DATABASE_URL!);
+  expect([db.hostname,db.pathname]).toEqual(["127.0.0.1","/unified"]);
+  const cookie=SESSION_COOKIE_NAME+"="+createSessionToken(getAdminCredentials().username);
+  const asset=await prisma.asset.create({data:{host:randomUUID()+".example.test"}});
+  const list=async(params="")=>{
+    const res=await GET(new Request("http://localhost/api/v1/facts?groupBy=interface&categories=1&assetId="+asset.id+params,{headers:{cookie}}));
+    expect(res.status).toBe(200);
+    return res.json();
+  };
+  const ids:string[]=[];
+  try {
+    const rule=await prisma.riskRule.findUniqueOrThrow({where:{code:"SENSITIVE_DEBUG_PATH_EXPOSED"}});
+    for (const [i,path] of ["/app/v3/api-docs","/app/swagger-ui/index.html","/other/swagger-ui/index.html",
+      "/app/swagger-ui/app.js","/app/swagger-ui.html","/app/openapi.json"].entries()) {
+      const endpoint=await prisma.apiEndpoint.create({data:{
+        assetId:asset.id,method:"GET",observedPort:i===4?81:80,normalizedPath:path,
+      }});
+      const fact=await prisma.riskFact.create({data:{
+        assetId:asset.id,endpointId:endpoint.id,ruleId:rule.id,title:"docs",severity:"high",
+        priorityScore:80-i,status:i===5?"open":"confirmed",occurrenceCount:i===0?9:2,
+        evidences:{create:{occurredAt:new Date(),httpStatus:200,authType:"none",matchedPaths:[path],matchedDataTypes:["sensitive_debug_path"]}},
+      }});
+      ids.push(fact.id);
+    }
+    expect(await list("&pageSize=1")).toMatchObject({total:5,facts:[{ports:[
+      {id:ids[0],hits:9,documentPath:"/app/v3/api-docs"},{id:ids[1],hits:2,documentPath:"/app/swagger-ui/index.html"},
+    ]}]});
+    expect((await list("&factId="+ids[1])).facts[0].id).toBe(ids[1]);
+    expect((await list("&search=swagger-ui/index")).total).toBe(2);
+    await prisma.riskFact.updateMany({where:{id:{in:ids.slice(0,2)}},data:{status:"fixed"}});
+    expect(await list("&status=fixed")).toMatchObject({total:1,facts:[{ports:[{id:ids[0]},{id:ids[1]}]}]});
+    expect((await list("&status=active")).total).toBe(4);
+    const stack=await prisma.riskRule.findUniqueOrThrow({where:{code:"STACK_TRACE_LEAK"}});
+    for(const [i,bytes] of [275,2400,275].entries()){
+      const endpoint=await prisma.apiEndpoint.create({data:{assetId:asset.id,method:"GET",normalizedPath:"/error/"+i}});
+      const visitId=randomUUID();
+      await prisma.apiVisit.create({data:{id:visitId,endpointId:endpoint.id,agentId:"test",fingerprint:visitId,hashes:[],sensitiveTypes:[],
+        occurredAt:new Date(),httpStatus:404,bytes,sensitive:0,incomplete:false,anonymous:true,resumed:false,alerts:[]}});
+      const fact=await prisma.riskFact.create({data:{assetId:asset.id,endpointId:endpoint.id,ruleId:stack.id,
+        title:"stack",severity:"medium",status:i===2?"confirmed":"open",occurrenceCount:1,
+        evidences:{create:{occurredAt:new Date(),visitId,httpStatus:404,authType:"none",matchedPaths:["$raw"],
+          matchedDataTypes:["stack_trace_leak"],maskedRequestJson:{securitySignals:[{signalType:"stack_trace_leak",
+            direction:"response_body",location:"$raw",sampleSnippet:"<html><body><h1>Whitelabel Error Page</h1><p>This application has no explicit mapping"}]}}}}});
+      ids.push(fact.id);
+    }
+    expect(await reviewRisks(prisma,false,"spring-pages")).toEqual({STACK_TRACE_LEAK:1});
+    expect(await reviewRisks(prisma,true,"spring-pages")).toEqual({STACK_TRACE_LEAK:1});
+    expect(await reviewRisks(prisma,true,"spring-pages")).toEqual({});
+    expect((await list("&status=observing")).facts).toMatchObject([{id:ids[6],review:{confidence:"watch"}}]);
+    expect(await prisma.auditLog.count({where:{targetId:ids[6],action:"fact.review.v1"}})).toBe(1);
+  } finally {
+    await prisma.auditLog.deleteMany({where:{targetId:{in:ids}}});
+    await prisma.asset.delete({where:{id:asset.id}});
+  }
+});

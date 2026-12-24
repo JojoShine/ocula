@@ -1,5 +1,5 @@
 import { PrismaClient, type Prisma } from "@prisma/client";
-import { accessId, QUERY_RULE, queryAssessment, AUTH_REVIEW, PII_REVIEW, passiveReview, ambiguousNumber, classifyHistorical, credentialContext, passwordMetadata, RESPONSE_RULES, SHADOW_FLOW, codeLoginPath, codeBindingPath, observedCredentialContext, LOGIN_REVIEW_TITLE } from "../src/lib/risk-review";
+import { shortSpringPage, springPageReason, accessId, QUERY_RULE, queryAssessment, AUTH_REVIEW, PII_REVIEW, passiveReview, ambiguousNumber, classifyHistorical, credentialContext, passwordMetadata, RESPONSE_RULES, SHADOW_FLOW, codeLoginPath, codeBindingPath, observedCredentialContext, LOGIN_REVIEW_TITLE } from "../src/lib/risk-review";
 import { computePriorityScore } from "../src/lib/ingest";
 import { parseLocalOverride } from "../src/lib/governance";
 
@@ -70,7 +70,26 @@ async function loginHistory(tx:Prisma.TransactionClient,endpointId:string,path:s
     : "逐次仅命中单组 JWT，接口字段清单含授权码与有效期。未验证每次授权。"};
 }
 
-export async function reviewRisks(db:PrismaClient, apply=false, queryScope:boolean | "all" | "cloud-ids" | "login-jwt"=false) {
+// Historical Agent prefixes are incomplete. Require a matching, complete, short error visit for every hit.
+async function springHistory(tx:Prisma.TransactionClient, endpointId:string, samples:Sample[]) {
+  const ids=samples.map(e=>e.visitId).filter((id):id is string=>!!id);
+  if (ids.length!==samples.length || new Set(ids).size!==ids.length) return false;
+  const visits=await tx.apiVisit.findMany({where:{id:{in:ids},endpointId,incomplete:false,sensitive:0},
+    select:{id:true,bytes:true,httpStatus:true}});
+  const byId=new Map(visits.map(v=>[v.id,v]));
+  return samples.every(e=>{
+    const v=e.visitId && byId.get(e.visitId);
+    const meta=e.maskedRequestJson;
+    return v && v.httpStatus===e.httpStatus && [404,405].includes(e.httpStatus) &&
+      !e.attackImpact && e.matchedCount===1 && e.matchedDataTypes.length===1 && e.matchedDataTypes[0]==="stack_trace_leak" &&
+      e.matchedPaths.length===1 && e.matchedPaths[0]==="$raw" &&
+      meta && typeof meta==="object" && !Array.isArray(meta) && !meta.riskReview &&
+      shortSpringPage(e.httpStatus,v.bytes,meta.securitySignals,e.maskedResponseSnippet);
+  });
+}
+
+export async function reviewRisks(db:PrismaClient, apply=false, queryScope:boolean | "all" | "cloud-ids" | "login-jwt" | "spring-pages"=false) {
+  const springOnly=queryScope==="spring-pages";
   const cloudOnly=queryScope==="cloud-ids";
   const loginOnly=queryScope==="login-jwt";
   const result:Record<string,number> = {};
@@ -81,7 +100,7 @@ export async function reviewRisks(db:PrismaClient, apply=false, queryScope:boole
         resolutionNote:null,assignee:null,reopenCount:0,asset:{inventoryExcluded:false},
         ...(cloudOnly && {evidences:{some:{matchedDataTypes:{hasSome:["aliyun_ak","aws_ak"]}}}}),
         ...(loginOnly && {endpoint:{method:"POST"},evidences:{some:{matchedDataTypes:{has:"jwt"}}}}),
-        rule:{isBuiltin:true,inTheWild:false,code:{in:loginOnly ? ["SECRET_KEY_RESPONSE_LEAK"] : queryScope && !cloudOnly ? [QUERY_RULE] : RESPONSE_RULES}}},
+        rule:{isBuiltin:true,inTheWild:false,code:{in:springOnly ? ["STACK_TRACE_LEAK"] : loginOnly ? ["SECRET_KEY_RESPONSE_LEAK"] : queryScope && !cloudOnly ? [QUERY_RULE] : RESPONSE_RULES}}},
       orderBy:{id:"asc"},take:50,select:{id:true},
     });
     if (!page.length) break;
@@ -131,6 +150,11 @@ export async function reviewRisks(db:PrismaClient, apply=false, queryScope:boole
         }
         if (code!==SHADOW_FLOW && f.occurrenceCount!==f.evidences.length) return;
         let review=loginOnly ? await loginHistory(tx,f.endpointId,f.endpoint.normalizedPath,f.evidences) : classifyHistorical(code,f.evidences);
+        if (springOnly) {
+          if (code!=="STACK_TRACE_LEAK" || !f.rule.isBuiltin || f.rule.mode!=="enforce" ||
+            !await springHistory(tx,f.endpointId,f.evidences)) return;
+          review={confidence:"watch",reason:springPageReason};
+        }
         if(loginOnly && !review)return;
         if (!review && (code===AUTH_REVIEW || code===PII_REVIEW) && f.evidences.every(e=>
           e.httpStatus>=200 && e.httpStatus<300 && (code===PII_REVIEW || e.authType==="none") &&
@@ -165,11 +189,11 @@ export async function reviewRisks(db:PrismaClient, apply=false, queryScope:boole
           const severity=code==="UNAUTH_SENSITIVE_PLAINTEXT" || f.evidences.some(e=>e.matchedDataTypes.includes("china_id_card")) ? "medium":"low";
           const priorityScore=computePriorityScore({severity, exposure:f.asset.exposure,environment:f.asset.environment,
             isShadow:f.endpoint.isShadow,occurrenceCount:f.occurrenceCount});
-          const title=(loginOnly ? LOGIN_REVIEW_TITLE : cloudOnly ? "云访问密钥 ID 待核实" : code===AUTH_REVIEW ? "敏感字段返回，鉴权待核实" : code===PII_REVIEW ? "多类个人信息返回，用途待核实" : code===SHADOW_FLOW ? "待核实的影子接口数据流" : "历史字段命中待复核")+
+          const title=(springOnly ? "Spring 默认错误页，未见堆栈证据" : loginOnly ? LOGIN_REVIEW_TITLE : cloudOnly ? "云访问密钥 ID 待核实" : code===AUTH_REVIEW ? "敏感字段返回，鉴权待核实" : code===PII_REVIEW ? "多类个人信息返回，用途待核实" : code===SHADOW_FLOW ? "待核实的影子接口数据流" : "历史字段命中待复核")+
             ` (${f.endpoint.method} ${f.endpoint.normalizedPath})`;
           const after={severity,priorityScore,status:"observing",title};
           const changed=await tx.riskFact.updateMany({where:{id,status:"open",excludedAt:null,
-            ...(loginOnly && {reopenCount:0,rule:{updatedAt:f.rule.updatedAt}}),
+            ...((loginOnly || springOnly) && {reopenCount:0,rule:{updatedAt:f.rule.updatedAt}}),
             severity:f.severity,source:f.source,occurrenceCount:f.occurrenceCount,lastSeenAt:f.lastSeenAt,assignee:null,resolutionNote:null},data:after});
           if (!changed.count) return;
           await tx.auditLog.create({data:{actor:"system",action:"fact.review.v1",targetType:"risk_fact",targetId:id,
@@ -186,7 +210,7 @@ export async function reviewRisks(db:PrismaClient, apply=false, queryScope:boole
 if (process.argv[1]?.endsWith("/review-risks.ts")) {
   const db=new PrismaClient();
   const apply=process.argv[2]==="--apply";
-  reviewRisks(db,apply,process.argv.includes("--login-jwt") ? "login-jwt" : process.argv.includes("--cloud-ids") ? "cloud-ids" : process.argv.includes("--query") ? "all" : process.argv.includes("--query-phones")).then(counts=>console.log(JSON.stringify({apply,counts})))
+  reviewRisks(db,apply,process.argv.includes("--spring-pages") ? "spring-pages" : process.argv.includes("--login-jwt") ? "login-jwt" : process.argv.includes("--cloud-ids") ? "cloud-ids" : process.argv.includes("--query") ? "all" : process.argv.includes("--query-phones")).then(counts=>console.log(JSON.stringify({apply,counts})))
     .catch(e=>{console.error("Risk review failed",e.name,e.code);process.exitCode=1;})
     .finally(()=>db.$disconnect());
 }

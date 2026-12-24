@@ -1,4 +1,4 @@
-import { apiDocsPath } from "./websec";
+import { apiDocsPath, stackEvidence } from "./websec";
 import type { IngestEvent, IngestFinding } from "./protocol";
 import { KeyEvidenceSchema, type KeyEvidence } from "./protocol";
 
@@ -200,17 +200,33 @@ function headerReview(metadata:unknown,observed?:Date|string):RiskReview {
     {confidence:"suspected",reason:"响应头检测缺少明细，需复检。"};
 }
 
+export const springPageReason="仅命中 Spring Whitelabel 默认错误页标题，未见调用栈、源码行号或调试详情。保留记录供复核。";
+
+// Older Agents send a clipped prefix. Never let this override stronger evidence in the same response.
+export function shortSpringPage(status:number, bytes:number, signals:unknown, ...texts:(string|null|undefined)[]) {
+  if (status<400 || status>599 || bytes<=0 || bytes>384 || !Array.isArray(signals) || signals.length!==1) return false;
+  const [signal]=signals;
+  return signal?.signalType==="stack_trace_leak" && signal.direction==="response_body" && signal.location==="$raw" &&
+    /^<html><body><h1>Whitelabel Error Page<\/h1><p>This application has no explicit mapping\s*$/i.test(signal.sampleSnippet ?? "") &&
+    !texts.some(text=>text && (stackEvidence(text) ||
+      /<pre\b|exception|traceback|stack\s*trace|\bat\s+\S+\(|\.\w+:\d+|caused by:|debugger|source code|on line \d+/i.test(text)));
+}
+
+export function stackReview(event:IngestEvent):RiskReview {
+  const texts=[event.ephemeralRaw?.responseBody,event.ephemeralRaw?.responseSnippet,event.maskedResponseSnippet,
+    ...event.securitySignals.filter(s=>s.signalType==="stack_trace_leak").map(s=>s.sampleSnippet)];
+  const indicator=texts.map(text=>text && stackEvidence(text)).find(Boolean);
+  return {confidence:"suspected",reason:"HTTP "+event.statusCode+" · "+(indicator ?
+    "响应命中"+indicator+"，请核对返回内容及可见范围。" :
+    "仅有异常特征，现有证据不足以确认完整堆栈或调试页泄露。请核对响应正文。")};
+}
+
 export function responsePageReview(code:string, event:IngestEvent) {
   const page = event.maskedResponseSnippet?.trim();
   if (event.findings.some(f => f.direction === "response_body" && (f.level === "L3" || f.level === "L4"))) return;
-  const signal = event.securitySignals?.length === 1 ? event.securitySignals[0] : undefined;
-  // Older Agents report the Spring fallback title even without stack frames.
-  if (code === "STACK_TRACE_LEAK" && event.statusCode === 405 && event.responseBytes > 0 && event.responseBytes <= 384 &&
-    signal?.signalType === "stack_trace_leak" && signal.direction === "response_body" &&
-    /^<html><body><h1>Whitelabel Error Page<\/h1><p>This application has no explicit mapping\s*$/i.test(signal.sampleSnippet ?? "") &&
-    ![page,event.ephemeralRaw?.responseBody,event.ephemeralRaw?.responseSnippet].some(text =>
-      text && /<pre\b|exception|traceback|stack\s*trace|\bat\s+\S+\(|\.\w+:\d+|caused by:/i.test(text))) {
-    return {title:"HTTP 405 默认错误页，未见堆栈证据",reason:"仅命中 Spring 默认错误页标题，现有摘要未见调用栈。保留记录供复核。"};
+  if (code==="STACK_TRACE_LEAK" && !event.ephemeralRaw?.truncated &&
+    shortSpringPage(event.statusCode,event.responseBytes,event.securitySignals,page,event.ephemeralRaw?.responseBody,event.ephemeralRaw?.responseSnippet)) {
+    return {title:"HTTP "+event.statusCode+" 默认错误页，未见堆栈证据",reason:springPageReason};
   }
   if (!page) return;
   if (code === "SQLI_ATTACK_DETECTED" && event.statusCode === 301 &&
@@ -298,6 +314,12 @@ export function factReview(fact:{status:string;title?:string;severity?:string;ru
     return grade.review;
   }
   const review = evidenceReview(latest?.maskedRequestJson);
+  if (fact.rule.code==="STACK_TRACE_LEAK") {
+    if (fact.status==="observing" && fact.title?.includes("默认错误页")) return {confidence:"watch",reason:springPageReason};
+    if (review?.confidence==="watch" && fact.status!=="observing")
+      return {confidence:"suspected",reason:"最新一次仅命中默认错误页，较早的异常证据仍需复核。"};
+    if (!review) return {confidence:"suspected",reason:"历史记录仅有异常特征，需核对响应中是否包含调用栈、源码行号或调试详情。"};
+  }
   if (REQUEST_RULES.includes(fact.rule.code)) {
     if (fact.rule.code===WEAK_RULE && fact.status!=="observing" && review?.confidence!=="suspected")
       return {confidence:"suspected",reason:"请核对历史认证审计与业务响应。单次密码提交或 HTTP 200 无法证明登录成功。"};

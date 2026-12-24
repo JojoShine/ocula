@@ -6,6 +6,7 @@ import { labels } from "./host-history";
 import { mailConfig } from "./incident-mail";
 import prisma from "./prisma";
 
+const staleMailGraceMs=5 * 60_000;
 const time=(at:Date)=>at.toLocaleString("zh-CN",{timeZone:"Asia/Shanghai"});
 const clean=(name:string)=>name.replace(/[\r\n]/g," ").slice(0,160);
 const levels:Record<string,string>={critical:"严重",high:"高危",medium:"中危",low:"低危"};
@@ -28,8 +29,9 @@ async function summaries(rows:AlertMailDelivery[]) {
       continue;
     }
     const a=alerts.find(a=>a.id===row.sourceId);
-    // If a brief outage ended before the next tick, send just the recovery with the original start time.
     if (!a || !!a.resolvedAt!==(row.kind==="recovery")) continue;
+    // A sampling gap that cleared during the grace period needs no standalone recovery.
+    if (a.metric==="stale" && a.resolvedAt && a.resolvedAt.getTime()-a.openedAt.getTime()<staleMailGraceMs) continue;
     const name=a.ssh?a.ssh.name+" ("+a.ssh.host+")":a.agent!.name;
     const metric=labels[a.metric as keyof typeof labels];
     const detail=a.metric==="stale"?"超过 "+a.threshold+" 秒未更新":a.value?.toFixed(1)+"% ≥ "+a.threshold+"%";
@@ -45,8 +47,18 @@ export async function flushAlertMail() {
   const config=await prisma.alertMailConfig.findUnique({where:{id:1}});
   if (!config?.enabled) return;
   const {revision,recipients}=config;
-  const due={revision,nextTry:{lte:new Date()}};
-  const batch=await prisma.alertMailDelivery.findMany({where:due,select:{id:true,slot:true},orderBy:{id:"asc"},take:2000});
+  const now=new Date();
+  const due={revision,nextTry:{lte:now}};
+  // Defer before leasing so brief sampling gaps use neither retry attempts nor batch slots.
+  const batch=await prisma.$queryRaw<{id:number;slot:number}[]>`
+    SELECT d.id,d.slot FROM "AlertMailDelivery" d
+    WHERE d.revision=${revision} AND d."nextTry"<=${now}
+      AND NOT EXISTS (
+        SELECT FROM "HostAlert" a WHERE d.kind='host' AND a.id=d."sourceId"
+          AND a.metric='stale' AND a."resolvedAt" IS NULL
+          AND a."openedAt">${new Date(now.getTime()-staleMailGraceMs)}
+      )
+    ORDER BY d.id LIMIT 2000`;
   if (!batch.length) return;
   const {from,...options}=smtp;
   const transport=createTransport({...options,connectionTimeout:10000,greetingTimeout:10000,socketTimeout:15000,
