@@ -382,10 +382,30 @@ export function AppShell({
               <button type="button" aria-label={"账号 "+username} aria-expanded={account} onClick={e=>{e.currentTarget.focus();setAccount(!account);}} className={utility+" gap-1"}>
                 <User size={17}/><ChevronDown size={12}/>
               </button>
-              {account && <div className={popup+" right-0 w-52 text-sm"}>
-                <p className="break-all px-3 py-2 font-medium">{username}<span className="mt-1 block text-xs text-slate-500 dark:text-slate-400">{roleLabel(role??"admin")}</span></p>
-                {onChangePassword && <button type="button" onMouseDown={e=>e.currentTarget.focus()} onClick={()=>{setAccount(false);onChangePassword();}} className={utility+" w-full gap-2"}><KeyRound size={15}/>修改密码</button>}
-                <button type="button" onMouseDown={e=>e.currentTarget.focus()} onClick={handleLogout} disabled={loggingOut} className={utility+" w-full gap-2"}><LogOut size={15}/>退出登录</button>
+              {account && <div className={popup+" right-0 w-56 p-1.5 text-sm"}>
+                <div className="px-3 py-2.5">
+                  <div className="truncate font-semibold text-slate-900 dark:text-slate-100" title={username}>{username}</div>
+                  <div className="mt-1.5 flex items-center gap-1.5">
+                    <span className={"inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium "+(role==="viewer"
+                      ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                      : !role
+                        ? "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300"
+                        : "bg-slate-500/15 text-slate-700 dark:text-slate-300")}>
+                      {roleLabel(role??"admin")}
+                    </span>
+                  </div>
+                </div>
+                <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+                <div className="space-y-0.5">
+                  {onChangePassword && <button type="button" onMouseDown={e=>e.currentTarget.focus()} onClick={()=>{setAccount(false);onChangePassword();}}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-white">
+                    <KeyRound size={15} className="shrink-0 text-slate-400"/><span>修改密码</span>
+                  </button>}
+                  <button type="button" onMouseDown={e=>e.currentTarget.focus()} onClick={handleLogout} disabled={loggingOut}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-slate-700 transition-colors hover:bg-rose-500/10 hover:text-rose-600 disabled:opacity-50 dark:text-slate-200 dark:hover:bg-rose-500/15 dark:hover:text-rose-400">
+                    <LogOut size={15} className="shrink-0 text-slate-400"/><span>{loggingOut ? "正在退出…" : "退出登录"}</span>
+                  </button>
+                </div>
               </div>}
             </div>}
           </div>
