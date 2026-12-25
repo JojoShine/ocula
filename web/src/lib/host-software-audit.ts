@@ -2,61 +2,76 @@ import { readSSH, unseal } from "./ssh-monitor";
 import type { DeviceInput } from "./ssh-device";
 import type { AdvisorySeverity, HostSoftwareAudit, OsSecurityUpdate, SoftwareComponent } from "./host-advisories";
 
+export const SOFTWARE_AUDIT_TIMEOUT_MS = 45_000;
+
 // Strictly read-only, non-intrusive probe for firmware/DMI, kernel/RPM build dates,
 // native OS security advisories (Kylin/RHEL dnf/yum updateinfo, Ubuntu/Debian apt security),
 // running host middleware (including non-PATH /proc/<pid>/exe), and running Docker containers.
 export const READ_SOFTWARE_AUDIT = [
   "export LC_ALL=C",
-  `virt=$(systemd-detect-virt 2>/dev/null || echo unknown); echo "virt $virt"`,
+  `HAS_TO=""; TFLAG=""; if command -v timeout >/dev/null 2>&1; then HAS_TO=1; timeout -k 1 1 true >/dev/null 2>&1 && TFLAG="-k 2" || true; fi`,
+  `t() { _s="$1"; shift; if [ -n "$HAS_TO" ]; then timeout $TFLAG "$_s" "$@"; else "$@"; fi; }`,
+  `virt=$(t 2 systemd-detect-virt 2>/dev/null || echo unknown); echo "virt $virt"`,
   `for k in bios_vendor bios_version bios_date product_name; do [ -r "/sys/class/dmi/id/$k" ] && printf 'dmi %s %s\n' "$k" "$(tr -d '\r\n' < "/sys/class/dmi/id/$k" | cut -c1-120)"; done`,
   `awk -F: '/^microcode/{gsub(/^[ \t]+|[ \t]+$/,"",$2); print "microcode",$2; exit}' /proc/cpuinfo 2>/dev/null || true`,
   `for f in /sys/devices/system/cpu/vulnerabilities/*; do [ -r "$f" ] || continue; v=$(head -c 180 "$f" | tr -d '\r\n'); case "$v" in *Vulnerable*) printf 'cpuvuln %s: %s\n' "$(basename "$f")" "$v";; esac; done | head -n 15`,
-  `if command -v rpm >/dev/null 2>&1; then kb=$(rpm -q --qf '%{BUILDTIME}\n' "kernel-$(uname -r)" 2>/dev/null | head -n 1 || true); [ -n "$kb" ] && case "$kb" in *[!0-9]*) ;; *) echo "kbuilt $kb" ;; esac; fi`,
+  `if command -v rpm >/dev/null 2>&1; then kb=$(t 4 rpm -q --qf '%{BUILDTIME}\n' "kernel-$(uname -r)" 2>/dev/null | head -n 1 || true); [ -n "$kb" ] && case "$kb" in *[!0-9]*) ;; *) echo "kbuilt $kb" ;; esac; fi`,
   `echo "unamev $(uname -v 2>/dev/null || true)"`,
-  `ss -tlnp 2>/dev/null | grep -oE '"[^"]+"' | tr -d '"' | sort -u | head -n 40 | awk '{print "listen",$0}'`,
-  `{ ss -tlnp 2>/dev/null | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u | while read p; do readlink -f "/proc/$p/exe" 2>/dev/null || true; done; for c in /usr/sbin/nginx /usr/local/nginx/sbin/nginx /usr/local/openresty/nginx/sbin/nginx /usr/local/bin/node /usr/local/bin/redis-server /usr/sbin/haproxy; do [ -x "$c" ] && echo "$c"; done; } | sort -u | head -n 40 | while read exe; do
+  `t 2 ss -tlnp 2>/dev/null | grep -oE '"[^"]+"' | tr -d '"' | sort -u | head -n 40 | awk '{print "listen",$0}' || true`,
+  `{ t 2 ss -tlnp 2>/dev/null | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u | while read p; do readlink -f "/proc/$p/exe" 2>/dev/null || true; done; for c in /usr/sbin/nginx /usr/local/nginx/sbin/nginx /usr/local/openresty/nginx/sbin/nginx /usr/local/bin/node /usr/local/bin/redis-server /usr/sbin/haproxy; do [ -x "$c" ] && echo "$c"; done; } | sort -u | head -n 40 | while read exe; do
     base=$(basename "$exe")
     case "$base" in
-      nginx|openresty) out=$("$exe" -v 2>&1 | head -n 1); [ -n "$out" ] && printf 'procbin nginx %s\t%s\n' "$exe" "$out" ;;
-      node|nodejs) out=$("$exe" -v 2>/dev/null | head -n 1); [ -n "$out" ] && printf 'procbin node %s\t%s\n' "$exe" "$out" ;;
-      redis-server) out=$("$exe" -v 2>/dev/null | head -n 1); [ -n "$out" ] && printf 'procbin redis %s\t%s\n' "$exe" "$out" ;;
-      postgres|postmaster) out=$("$exe" -V 2>/dev/null | head -n 1); [ -n "$out" ] && printf 'procbin postgres %s\t%s\n' "$exe" "$out" ;;
-      mysqld|mariadbd) out=$("$exe" -V 2>/dev/null | head -n 1); [ -n "$out" ] && printf 'procbin mysql %s\t%s\n' "$exe" "$out" ;;
-      java) out=$("$exe" -version 2>&1 | head -n 1); [ -n "$out" ] && printf 'procbin java %s\t%s\n' "$exe" "$out" ;;
-      minio) out=$("$exe" --version 2>/dev/null | head -n 1); [ -n "$out" ] && printf 'procbin minio %s\t%s\n' "$exe" "$out" ;;
-      haproxy) out=$("$exe" -v 2>/dev/null | head -n 1); [ -n "$out" ] && printf 'procbin haproxy %s\t%s\n' "$exe" "$out" ;;
+      nginx|openresty) out=$(t 2 "$exe" -v 2>&1 | head -n 1 || true); [ -n "$out" ] && printf 'procbin nginx %s\t%s\n' "$exe" "$out" ;;
+      node|nodejs) out=$(t 2 "$exe" -v 2>/dev/null | head -n 1 || true); [ -n "$out" ] && printf 'procbin node %s\t%s\n' "$exe" "$out" ;;
+      redis-server) out=$(t 2 "$exe" -v 2>/dev/null | head -n 1 || true); [ -n "$out" ] && printf 'procbin redis %s\t%s\n' "$exe" "$out" ;;
+      postgres|postmaster) out=$(t 2 "$exe" -V 2>/dev/null | head -n 1 || true); [ -n "$out" ] && printf 'procbin postgres %s\t%s\n' "$exe" "$out" ;;
+      mysqld|mariadbd) out=$(t 2 "$exe" -V 2>/dev/null | head -n 1 || true); [ -n "$out" ] && printf 'procbin mysql %s\t%s\n' "$exe" "$out" ;;
+      java) out=$(t 3 "$exe" -version 2>&1 | head -n 1 || true); [ -n "$out" ] && printf 'procbin java %s\t%s\n' "$exe" "$out" ;;
+      minio) out=$(t 2 "$exe" --version 2>/dev/null | head -n 1 || true); [ -n "$out" ] && printf 'procbin minio %s\t%s\n' "$exe" "$out" ;;
+      haproxy) out=$(t 2 "$exe" -v 2>/dev/null | head -n 1 || true); [ -n "$out" ] && printf 'procbin haproxy %s\t%s\n' "$exe" "$out" ;;
     esac
   done || true`,
-  `command -v ssh >/dev/null 2>&1 && ssh -V 2>&1 | head -n 1 | awk '{print "bin opensshexec",$0}' || true`,
-  `command -v openssl >/dev/null 2>&1 && openssl version 2>/dev/null | head -n 1 | awk '{print "bin openssl",$0}' || true`,
-  `command -v nginx >/dev/null 2>&1 && nginx -v 2>&1 | head -n 1 | awk '{print "bin nginx",$0}' || true`,
-  `command -v node >/dev/null 2>&1 && node -v 2>/dev/null | head -n 1 | awk '{print "bin node",$0}' || true`,
-  `command -v redis-server >/dev/null 2>&1 && redis-server -v 2>/dev/null | head -n 1 | awk '{print "bin redis",$0}' || true`,
-  `command -v postgres >/dev/null 2>&1 && postgres -V 2>/dev/null | head -n 1 | awk '{print "bin postgres",$0}' || true`,
-  `command -v mysqld >/dev/null 2>&1 && mysqld -V 2>/dev/null | head -n 1 | awk '{print "bin mysql",$0}' || true`,
-  `command -v java >/dev/null 2>&1 && java -version 2>&1 | head -n 1 | awk '{print "bin java",$0}' || true`,
-  `command -v minio >/dev/null 2>&1 && minio --version 2>/dev/null | head -n 1 | awk '{print "bin minio",$0}' || true`,
-  `command -v haproxy >/dev/null 2>&1 && haproxy -v 2>/dev/null | head -n 1 | awk '{print "bin haproxy",$0}' || true`,
-  `command -v docker >/dev/null 2>&1 && docker --version 2>/dev/null | head -n 1 | awk '{print "bin docker",$0}' || true`,
-  `if command -v rpm >/dev/null 2>&1; then rpm -q --qf 'pkg %{NAME} %{VERSION}-%{RELEASE} %{BUILDTIME}\n' openssh-server openssl glibc sudo curl polkit systemd nginx nodejs redis postgresql-server mariadb-server mysql-server docker-ce tomcat haproxy 2>/dev/null | grep -v 'is not installed' || true; elif command -v dpkg-query >/dev/null 2>&1; then dpkg-query -W -f='pkg \${Package} \${Version}\n' openssh-server openssl libc6 sudo curl policykit-1 systemd nginx nodejs redis-server postgresql mysql-server mariadb-server docker-ce docker.io tomcat9 tomcat10 haproxy 2>/dev/null || true; fi`,
-  // Strictly read-only OS repository security advisory check (Kylin/RHEL dnf/yum updateinfo, Ubuntu/Debian apt -s)
+  `command -v ssh >/dev/null 2>&1 && t 2 ssh -V 2>&1 | head -n 1 | awk '{print "bin opensshexec",$0}' || true`,
+  `command -v openssl >/dev/null 2>&1 && t 2 openssl version 2>/dev/null | head -n 1 | awk '{print "bin openssl",$0}' || true`,
+  `command -v nginx >/dev/null 2>&1 && t 2 nginx -v 2>&1 | head -n 1 | awk '{print "bin nginx",$0}' || true`,
+  `command -v node >/dev/null 2>&1 && t 2 node -v 2>/dev/null | head -n 1 | awk '{print "bin node",$0}' || true`,
+  `command -v redis-server >/dev/null 2>&1 && t 2 redis-server -v 2>/dev/null | head -n 1 | awk '{print "bin redis",$0}' || true`,
+  `command -v postgres >/dev/null 2>&1 && t 2 postgres -V 2>/dev/null | head -n 1 | awk '{print "bin postgres",$0}' || true`,
+  `command -v mysqld >/dev/null 2>&1 && t 2 mysqld -V 2>/dev/null | head -n 1 | awk '{print "bin mysql",$0}' || true`,
+  `command -v java >/dev/null 2>&1 && t 3 java -version 2>&1 | head -n 1 | awk '{print "bin java",$0}' || true`,
+  `command -v minio >/dev/null 2>&1 && t 2 minio --version 2>/dev/null | head -n 1 | awk '{print "bin minio",$0}' || true`,
+  `command -v haproxy >/dev/null 2>&1 && t 2 haproxy -v 2>/dev/null | head -n 1 | awk '{print "bin haproxy",$0}' || true`,
+  `command -v docker >/dev/null 2>&1 && t 2 docker --version 2>/dev/null | head -n 1 | awk '{print "bin docker",$0}' || true`,
+  `if command -v rpm >/dev/null 2>&1; then t 5 rpm -q --qf 'pkg %{NAME} %{VERSION}-%{RELEASE} %{BUILDTIME}\n' openssh-server openssl glibc sudo curl polkit systemd nginx nodejs redis postgresql-server mariadb-server mysql-server docker-ce tomcat haproxy 2>/dev/null | grep -v 'is not installed' || true; elif command -v dpkg-query >/dev/null 2>&1; then t 5 dpkg-query -W -f='pkg \${Package} \${Version}\n' openssh-server openssl libc6 sudo curl policykit-1 systemd nginx nodejs redis-server postgresql mysql-server mariadb-server docker-ce docker.io tomcat9 tomcat10 haproxy 2>/dev/null || true; fi`,
+  // Strictly read-only OS repository security advisory check (Kylin/RHEL dnf/yum updateinfo, Ubuntu/Debian apt -s).
+  // Try local cache (-C) first and attempt at most one bounded online query so offline/intranet hosts never stall.
   `if command -v dnf >/dev/null 2>&1; then
-    out=$(timeout 6 dnf -q -C updateinfo list cves --available 2>/dev/null | grep -E '^(CVE-|KYLINSA-|RHSA-|RLSA-|ELSA-)' | head -n 60 || true)
-    if [ -z "$out" ]; then out=$(timeout 6 dnf -q -C updateinfo list security --available 2>/dev/null | grep -E '^(CVE-|KYLINSA-|RHSA-|RLSA-|ELSA-)' | head -n 60 || true); fi
-    if [ -z "$out" ]; then out=$(timeout 10 dnf -q updateinfo list cves --available 2>/dev/null | grep -E '^(CVE-|KYLINSA-|RHSA-|RLSA-|ELSA-)' | head -n 60 || true); fi
-    if [ -z "$out" ]; then out=$(timeout 10 dnf -q updateinfo list security --available 2>/dev/null | grep -E '^(CVE-|KYLINSA-|RHSA-|RLSA-|ELSA-)' | head -n 60 || true); fi
+    out=$(t 4 dnf -q -C updateinfo list cves --available 2>/dev/null | grep -E '^(CVE-|KYLINSA-|RHSA-|RLSA-|ELSA-)' | head -n 60 || true)
+    if [ -z "$out" ]; then out=$(t 4 dnf -q -C updateinfo list security --available 2>/dev/null | grep -E '^(CVE-|KYLINSA-|RHSA-|RLSA-|ELSA-)' | head -n 60 || true); fi
+    if [ -z "$out" ]; then
+      raw=$(t 5 dnf -q updateinfo list cves --available 2>/dev/null); rc=$?
+      if [ "$rc" -eq 0 ]; then
+        out=$(printf '%s\n' "$raw" | grep -E '^(CVE-|KYLINSA-|RHSA-|RLSA-|ELSA-)' | head -n 60 || true)
+        if [ -z "$out" ]; then out=$(t 5 dnf -q updateinfo list security --available 2>/dev/null | grep -E '^(CVE-|KYLINSA-|RHSA-|RLSA-|ELSA-)' | head -n 60 || true); fi
+      fi
+    fi
     if [ -n "$out" ]; then echo "secsrc dnf-updateinfo"; printf '%s\n' "$out" | awk '{print "secupd",$1,$2,$3}'; else echo "secsrc unavailable"; fi
   elif command -v yum >/dev/null 2>&1; then
-    out=$(timeout 6 yum -q -C updateinfo list cves 2>/dev/null | grep -E '^(CVE-|KYLINSA-|RHSA-|RLSA-|ELSA-)' | head -n 60 || true)
-    if [ -z "$out" ]; then out=$(timeout 6 yum -q -C updateinfo list sec 2>/dev/null | grep -E '^(CVE-|KYLINSA-|RHSA-|RLSA-|ELSA-)' | head -n 60 || true); fi
-    if [ -z "$out" ]; then out=$(timeout 10 yum -q updateinfo list cves 2>/dev/null | grep -E '^(CVE-|KYLINSA-|RHSA-|RLSA-|ELSA-)' | head -n 60 || true); fi
-    if [ -z "$out" ]; then out=$(timeout 10 yum -q updateinfo list sec 2>/dev/null | grep -E '^(CVE-|KYLINSA-|RHSA-|RLSA-|ELSA-)' | head -n 60 || true); fi
+    out=$(t 4 yum -q -C updateinfo list cves 2>/dev/null | grep -E '^(CVE-|KYLINSA-|RHSA-|RLSA-|ELSA-)' | head -n 60 || true)
+    if [ -z "$out" ]; then out=$(t 4 yum -q -C updateinfo list sec 2>/dev/null | grep -E '^(CVE-|KYLINSA-|RHSA-|RLSA-|ELSA-)' | head -n 60 || true); fi
+    if [ -z "$out" ]; then
+      raw=$(t 5 yum -q updateinfo list cves 2>/dev/null); rc=$?
+      if [ "$rc" -eq 0 ]; then
+        out=$(printf '%s\n' "$raw" | grep -E '^(CVE-|KYLINSA-|RHSA-|RLSA-|ELSA-)' | head -n 60 || true)
+        if [ -z "$out" ]; then out=$(t 5 yum -q updateinfo list sec 2>/dev/null | grep -E '^(CVE-|KYLINSA-|RHSA-|RLSA-|ELSA-)' | head -n 60 || true); fi
+      fi
+    fi
     if [ -n "$out" ]; then echo "secsrc yum-updateinfo"; printf '%s\n' "$out" | awk '{print "secupd",$1,$2,$3}'; else echo "secsrc unavailable"; fi
   elif command -v apt-get >/dev/null 2>&1; then
-    out=$(timeout 8 apt-get -s -o Debug::NoLocking=true upgrade 2>/dev/null | grep -E '^Inst ' | grep -i 'security' | head -n 60 || true)
+    out=$(t 6 apt-get -s -o Debug::NoLocking=true upgrade 2>/dev/null | grep -E '^Inst ' | grep -i 'security' | head -n 60 || true)
     if [ -n "$out" ]; then echo "secsrc apt-security"; printf '%s\n' "$out" | awk '{print "aptsec",$0}'; else echo "secsrc apt-security"; fi
   fi`,
-  `if command -v docker >/dev/null 2>&1; then timeout 4 docker ps --format 'ctr {{.Names}}\t{{.Image}}\t{{.Ports}}' 2>/dev/null | head -n 60 || true; fi`,
+  `if command -v docker >/dev/null 2>&1; then t 3 docker ps --format 'ctr {{.Names}}\t{{.Image}}\t{{.Ports}}' 2>/dev/null | head -n 60 || true; fi`,
   `true`,
 ].join("\n");
 
@@ -404,6 +419,6 @@ export function parseSoftwareAuditOutput(raw: string, auditedAt = new Date().toI
 
 export async function auditHostSoftware(device: DeviceInput, sealed: string): Promise<HostSoftwareAudit> {
   const secret = unseal(device, sealed);
-  const raw = await readSSH(device, { device, secret }, READ_SOFTWARE_AUDIT, 25000);
+  const raw = await readSSH(device, { device, secret }, READ_SOFTWARE_AUDIT, SOFTWARE_AUDIT_TIMEOUT_MS);
   return parseSoftwareAuditOutput(raw);
 }
