@@ -21,7 +21,7 @@ export async function resolveAllowedHostOptions(db: Pick<PrismaClient, "asset" |
   const valid = /^[a-z0-9][a-z0-9.-]*$/;
   const [assets, devices] = await Promise.all([
     db.asset.findMany({
-      where: { inventoryExcluded: false, status: { not: "ignored" } },
+      where: { inventoryExcluded: false, status: "registered" },
       select: { host: true, serviceName: true },
       orderBy: { host: "asc" },
       take: 500,
@@ -34,8 +34,8 @@ export async function resolveAllowedHostOptions(db: Pick<PrismaClient, "asset" |
   ]);
   for (const a of assets) {
     const h = a.host.trim().toLowerCase();
-    if (!h || !valid.test(h) || seen.has(h)) continue;
-    seen.set(h, { value: h, label: a.serviceName ? `${a.serviceName} · ${h}（API 资产）` : `${h}（API 资产）`, source: "asset" });
+    if (!h || !valid.test(h) || h.endsWith(".onion") || h.endsWith(".invalid") || seen.has(h)) continue;
+    seen.set(h, { value: h, label: a.serviceName ? `${a.serviceName} · ${h}（已登记 API 资产）` : `${h}（已登记 API 资产）`, source: "asset" });
   }
   for (const d of devices) {
     const h = d.host.trim().toLowerCase();
@@ -56,7 +56,7 @@ export async function isHostAllowed(host: string, db?: Pick<PrismaClient, "asset
   if (allowedHosts().includes(h)) return true;
   if (!db) return false;
   const [asset, ssh] = await Promise.all([
-    db.asset.findFirst({ where: { host: h, inventoryExcluded: false, status: { not: "ignored" } }, select: { id: true } }),
+    db.asset.findFirst({ where: { host: h, inventoryExcluded: false, status: "registered" }, select: { id: true } }),
     db.sshDevice.findFirst({ where: { host: h }, select: { id: true } }),
   ]);
   return Boolean(asset || ssh);
