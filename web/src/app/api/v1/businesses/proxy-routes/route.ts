@@ -5,6 +5,7 @@ import { changePort,portState } from "@/lib/agent-ports";
 import { assignEndpoint,businessRule } from "@/lib/business";
 import { businessEndpoints } from "@/lib/business-traffic";
 import { canApprove, covered, proxyInput, under } from "@/lib/proxy-routes";
+import { buildPaginationMeta, parsePaginationParams } from "@/lib/pagination";
 import prisma from "@/lib/prisma";
 
 export async function GET(req:Request){
@@ -39,14 +40,21 @@ export async function GET(req:Request){
     GROUP BY v."proxyRouteId"`;
   const metrics=(id:string|null)=>{const row=counts.find(r=>r.id===id);
     return {hits:row?.hits??0,checks:row?.checks??0,samples:row?.samples??0};};
-  const routes=business.proxyRoutes.map(r=>{
+  const allRoutes=business.proxyRoutes.map(r=>{
     const agent=agents.find(a=>a.id===r.agentId);
     const active=!!agent && covered(r,business.rules) && agent.ports.includes(r.port);
     const {packetRevision,...route}=r;
     return {...route,active,pending:!!agent?.pending.includes(r.port),allowed:active && agent?.allowed,
       approved:!!packetRevision && agent?.revision===packetRevision,...metrics(r.id)};
   });
-  return Response.json({agents:agents.map(({revision:_,...a})=>a),routes,direct:metrics(null)},{headers:{"Cache-Control":"no-store"}});
+  const searchParams=new URL(req.url).searchParams;
+  if(!searchParams.has("page")){
+    return Response.json({agents:agents.map(({revision:_,...a})=>a),routes:allRoutes,direct:metrics(null)},{headers:{"Cache-Control":"no-store"}});
+  }
+  const {page,pageSize}=parsePaginationParams(searchParams,{defaultPageSize:10,maxPageSize:50});
+  const pagination=buildPaginationMeta(allRoutes.length,page,pageSize);
+  const routes=allRoutes.slice((pagination.page-1)*pagination.pageSize,pagination.page*pagination.pageSize);
+  return Response.json({agents:agents.map(({revision:_,...a})=>a),routes,pagination,direct:metrics(null)},{headers:{"Cache-Control":"no-store"}});
 }
 
 export async function POST(req:Request){

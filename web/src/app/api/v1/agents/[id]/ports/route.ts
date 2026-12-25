@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { jsonError, parseJsonBody, requireAdminSession, requireReadSession } from "@/lib/api-auth";
 import { changePort,portState } from "@/lib/agent-ports";
+import { buildPaginationMeta, parsePaginationParams } from "@/lib/pagination";
 import prisma from "@/lib/prisma";
 
 type Context={params:Promise<{id:string}>};
@@ -13,12 +14,24 @@ export async function GET(req:Request,context:Context){
     select:{...select,proxyRoutes:{select:{port:true,business:{select:{name:true}}}}}});
   if(!node)return jsonError("未找到统一 Agent",404);
   const state=portState(node);
-  const rows=[...new Set([...state.ports,...state.candidates,...Object.keys(state.rules).map(Number)])].sort((a,b)=>a-b).map(port=>({
+  const allRows=[...new Set([...state.ports,...state.candidates,...Object.keys(state.rules).map(Number)])].sort((a,b)=>a-b).map(port=>({
     port,active:state.ports.includes(port),candidate:state.candidates.includes(port),target:state.rules[port],
     businesses:[...new Set(node.proxyRoutes.filter(r=>r.port===port).map(r=>r.business.name))],
   }));
   const {managed,enabled,online,running,auto}=state;
-  return Response.json({managed,enabled,online,running,auto,rows},{headers:{"Cache-Control":"no-store"}});
+  const params=new URL(req.url).searchParams;
+  if(!params.has("page")){
+    return Response.json({managed,enabled,online,running,auto,rows:allRows},{headers:{"Cache-Control":"no-store"}});
+  }
+  const kw=(params.get("q")??"").trim().toLowerCase();
+  const filtered=kw?allRows.filter(r=>[r.port,...r.businesses].join(" ").toLowerCase().includes(kw)):allRows;
+  const {page,pageSize}=parsePaginationParams(params,{defaultPageSize:10,maxPageSize:50});
+  const pagination=buildPaginationMeta(filtered.length,page,pageSize);
+  const rows=filtered.slice((pagination.page-1)*pagination.pageSize,pagination.page*pagination.pageSize);
+  const activeCount=allRows.filter(r=>r.active).length;
+  const candidateCount=allRows.filter(r=>r.candidate).length;
+  const hasPending=allRows.some(r=>r.target!==undefined && r.active!==r.target && (!r.target||r.candidate));
+  return Response.json({managed,enabled,online,running,auto,rows,pagination,activeCount,candidateCount,hasPending},{headers:{"Cache-Control":"no-store"}});
 }
 
 export async function PATCH(req:Request,context:Context){

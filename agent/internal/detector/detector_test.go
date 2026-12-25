@@ -430,7 +430,7 @@ func TestEphemeralRawToggleAndTruncation(t *testing.T) {
 		t.Fatalf("expected EphemeralRaw == nil when IncludeEphemeralRaw is false, got %+v", offEv.EphemeralRaw)
 	}
 
-	// 2. IncludeEphemeralRaw == true, no sensitive findings -> EphemeralRaw must stay nil.
+	// 2. IncludeEphemeralRaw == true on ordinary API visit -> preserves full plaintext; static asset stays nil.
 	cleanEv := BuildEvent(HTTPExchange{
 		OccurredAt:          time.Date(2026, 12, 6, 8, 0, 0, 0, time.UTC),
 		Host:                "api.example.com",
@@ -444,8 +444,21 @@ func TestEphemeralRawToggleAndTruncation(t *testing.T) {
 	if len(cleanEv.Findings) != 0 {
 		t.Fatalf("expected 0 findings for clean health check, got %+v", cleanEv.Findings)
 	}
-	if cleanEv.EphemeralRaw != nil {
-		t.Fatalf("expected EphemeralRaw == nil when findings is empty, got %+v", cleanEv.EphemeralRaw)
+	if cleanEv.EphemeralRaw == nil || cleanEv.EphemeralRaw.ResponseBody != `{"status":"ok"}` {
+		t.Fatalf("expected ordinary API visit to preserve plaintext EphemeralRaw, got %+v", cleanEv.EphemeralRaw)
+	}
+
+	staticEv := BuildEvent(HTTPExchange{
+		OccurredAt:          time.Date(2026, 12, 6, 8, 0, 0, 0, time.UTC),
+		Host:                "api.example.com",
+		Method:              "GET",
+		RawPath:             "/assets/app.bundle.js",
+		StatusCode:          200,
+		ResponseBody:        `console.log("ok")`,
+		IncludeEphemeralRaw: true,
+	})
+	if staticEv.EphemeralRaw != nil {
+		t.Fatalf("expected static asset request to omit EphemeralRaw, got %+v", staticEv.EphemeralRaw)
 	}
 
 	// 3. IncludeEphemeralRaw == true with >128KB bodies -> retains first 128KB and sets Truncated == true.

@@ -3,6 +3,7 @@ import {z} from "zod";
 import {requireAdminSession, requireReadSession,jsonError} from "@/lib/api-auth";
 import prisma from "@/lib/prisma";
 import {active,address,candidates,digest,eligible,guardBody,online,policy,protectedIP} from "@/lib/ip-guard";
+import {buildPaginationMeta} from "@/lib/pagination";
 
 const send=(body:unknown)=>Response.json(body,{headers:{"Cache-Control":"no-store"}});
 const host=z.string().trim().toLowerCase().min(1).max(253);
@@ -33,21 +34,45 @@ export async function GET(req:Request){
   const auth=await requireReadSession(req);
   if(!auth.ok)return auth.response;
   const now=new Date();
-  const [sites,sources,agents]=await Promise.all([
+  const params=new URL(req.url).searchParams;
+  const paged=params.has("sourcePage")||params.has("entryPage");
+  const selectedSite=(params.get("site")??"").trim().toLowerCase();
+  const parseNum=(raw:string|null,def:number,max:number)=>{
+    const n=Number(raw);
+    return Number.isFinite(n)&&n>=1?Math.min(max,Math.trunc(n)):def;
+  };
+  const [sites,allSources,agents]=await Promise.all([
     prisma.guardSite.findMany({select:{host:true,lastSync:true,applied:true,firewall:true,bindings,
       entries:{where:active(now),orderBy:{createdAt:"desc"}}},orderBy:{host:"asc"}}),
     candidates(prisma,now),
     prisma.agentNode.findMany({where:unified,select:{id:true,name:true,version:true},orderBy:{name:"asc"}}),
   ]);
-  return send({sources,agents,sites:sites.map(({applied,bindings,...site})=>{
+  const sourcePage=parseNum(params.get("sourcePage"),1,100000);
+  const sourcePageSize=parseNum(params.get("sourcePageSize"),10,50);
+  const entryPage=parseNum(params.get("entryPage"),1,100000);
+  const entryPageSize=parseNum(params.get("entryPageSize"),10,50);
+  const sourcePagination=paged?buildPaginationMeta(allSources.length,sourcePage,sourcePageSize):undefined;
+  const sources=sourcePagination
+    ?allSources.slice((sourcePagination.page-1)*sourcePagination.pageSize,sourcePagination.page*sourcePagination.pageSize)
+    :allSources;
+  const mappedSites=sites.map(({applied,bindings,...site})=>{
     const {revision}=policy(site.entries,now);
     const nodes=bindings.map(b=>({id:b.agentId,name:b.agent.name,lastSync:b.lastSync,
       online:ready(b,now),firewall:b.firewall,firewallIssue:b.firewallIssue,
       nginxSynced:b.nginxApplied===revision||b.applied===revision,synced:b.applied===revision}));
-    if(!nodes.length)return {...site,nodes,online:online(site.lastSync,now),synced:applied===revision};
-    return {...site,nodes,online:nodes.every(n=>n.online),synced:nodes.every(n=>n.synced),
+    const entryCount=site.entries.length;
+    const isTarget=!paged||site.host===selectedSite;
+    const entryPagination=paged&&site.host===selectedSite
+      ?buildPaginationMeta(entryCount,entryPage,entryPageSize):undefined;
+    const entries=entryPagination
+      ?site.entries.slice((entryPagination.page-1)*entryPagination.pageSize,entryPagination.page*entryPagination.pageSize)
+      :isTarget?site.entries:[];
+    const base={...site,entries,entryCount,...(entryPagination&&{entryPagination})};
+    if(!nodes.length)return {...base,nodes,online:online(site.lastSync,now),synced:applied===revision};
+    return {...base,nodes,online:nodes.every(n=>n.online),synced:nodes.every(n=>n.synced),
       nginxSynced:nodes.every(n=>n.nginxSynced),firewall:nodes.every(n=>n.firewall)};
-  })});
+  });
+  return send({sources,agents,sites:mappedSites,...(sourcePagination&&{sourcePagination})});
 }
 
 export async function POST(req:Request){

@@ -40,7 +40,7 @@ import {
   sanitizeText,
 } from "./detector";
 import { apiDocsPath, BASIC_AUTH_MASK, WEAK_PASSWORD_MASK } from "./websec";
-import { reserveSamples, sampleKey, saveServerErrorSample, type SampleCandidate } from "./endpoint-samples";
+import { reserveSamples, sampleKey, saveServerErrorSample, saveVisitPlaintextSample, type SampleCandidate } from "./endpoint-samples";
 import { CLEARTEXT_PASSWORD_RULE, isCredentialSubmission } from "./credential-evidence";
 import { sanitizeRequestBodyPreview } from "./request-packet";
 import {
@@ -1872,33 +1872,42 @@ export async function ingestEvents(
       }
     }
 
-    // Persist full verbatim HTTP 5xx request/response payload directly for error troubleshooting.
-    let savedFull5xx = false;
+    // Persist full verbatim HTTP 5xx & API asset visit plaintext payloads directly.
+    let savedFullRaw = false;
     if (!options.db && visitId && agentId && source !== "logs" &&
-      event.statusCode >= 500 && event.statusCode <= 599 &&
       event.ephemeralRaw && hasRawPayloadContent(event.ephemeralRaw) &&
       !asset.inventoryExcluded) {
-      try {
-        await saveServerErrorSample(prisma, {
-          visitId,
-          agentId,
-          endpointId: endpoint.id,
-          host,
-          occurredAt: safeOccurredAt,
-          authType: eventAuthType,
-          httpStatus: event.statusCode,
-          passwordCheck: event.passwordCheck,
-          raw: event.ephemeralRaw,
-        });
-        savedFull5xx = true;
-      } catch {
-        console.warn("[ocula] 5xx full error sample save failed");
+      const samplePayload = {
+        visitId,
+        agentId,
+        endpointId: endpoint.id,
+        host,
+        occurredAt: safeOccurredAt,
+        authType: eventAuthType,
+        httpStatus: event.statusCode,
+        passwordCheck: event.passwordCheck,
+        raw: event.ephemeralRaw,
+      };
+      if (event.statusCode >= 500 && event.statusCode <= 599) {
+        try {
+          await saveServerErrorSample(prisma, samplePayload);
+          savedFullRaw = true;
+        } catch {
+          console.warn("[ocula] 5xx full error sample save failed");
+        }
+      } else if (resourceKind === "api") {
+        try {
+          await saveVisitPlaintextSample(prisma, samplePayload);
+          savedFullRaw = true;
+        } catch {
+          console.warn("[ocula] API visit plaintext sample save failed");
+        }
       }
     }
 
     // Risk receipts take precedence over both ordinary sampling windows.
     const bucket=sampleKey(endpoint.id,event.statusCode);
-    if(!savedFull5xx && options.samplePackets && options.businessRequests && visitId && !candidatesForSampling.has(bucket) &&
+    if(!savedFullRaw && options.samplePackets && options.businessRequests && visitId && !candidatesForSampling.has(bucket) &&
       source==="network" && agentId && event.hasPacket && event.sampleReady && resourceKind==="api" &&
       !options.businessRequests.some(r=>r.index===index && r.packet) &&
       !asset.inventoryExcluded && asset.exposure!=="internal" &&

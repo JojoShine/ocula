@@ -17,7 +17,7 @@ type Row={passwordCheck?:string|null;id:string;occurredAt:string;httpStatus:numb
   {state:keyof typeof labels;authType:string;rule:string;agent:{name:string}|null;expiresAt?:string;fullRaw?:boolean;
    request?:RequestSummary});
 type RequestSummary={headerKeys?:string[];queryKeys?:string[];bodyPreview?:{shape?:string}};
-type Results={view:View;filtered?:number;linked?:boolean;page:number;counts:Record<View,number>;rows:Row[]};
+type Results={view:View;filtered?:number;linked?:boolean;page:number;pageSize?:number;counts:Record<View,number>;rows:Row[]};
 type Packet={packet:RawHttpPacketDTO;expiresAt:string|null;request?:RequestSummary};
 type Props={compareFact?:string;endpoint:{host?:string;packet?:PacketStatus;id:string;method:string;normalizedPath:string};close:()=>void};
 const control="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium disabled:opacity-50 dark:border-slate-700 aria-pressed:border-cyan-500 aria-pressed:text-cyan-600 dark:aria-pressed:text-cyan-400";
@@ -73,13 +73,14 @@ function PacketDetail({row,url,endpoint}:{row:Row;url:string;endpoint:Props["end
     <p>高敏字段命中 {row.sensitive} 次 · {row.incomplete?"采集不完整":"访问摘要"}</p>
     <p className={muted}>{row.observedBy.includes("network")?"本次访问没有可关联的有效报文，可能未采样、未配对或已过期。":"本次仅有访问摘要，日志没有提供请求和响应正文。"}</p>
   </div>;
-  return <EndpointSnapshot key={row.id} row={row} url={url} endpoint={endpoint}/>;
+  const preferRaw=Boolean(row.fullRaw||row.id.startsWith("visit_")||row.id.startsWith("err5xx_"));
+  return <EndpointSnapshot key={row.id} row={row} url={url} endpoint={endpoint} preferRaw={preferRaw}/>;
 }
 
 export function EndpointSnapshot({row,url,endpoint,preferRaw=false}:{row:Extract<Row,{state:string}>;url:string;endpoint:Props["endpoint"];preferRaw?:boolean}){
   const readOnly=useReadOnly();
   const is5xx=(row.httpStatus??0)>=500&&(row.httpStatus??0)<=599;
-  const fullRaw=Boolean(row.fullRaw||row.id.startsWith("err5xx_"));
+  const fullRaw=Boolean(row.fullRaw||row.id.startsWith("err5xx_")||row.id.startsWith("visit_"));
   const canRaw=fullRaw||is5xx;
   const initialMode:"masked"|"raw"=!readOnly&&preferRaw&&canRaw?"raw":"masked";
   const [plain,setPlain]=useState<Packet>(),[preview,remember]=useState<Packet>(),[busy,wait]=useState(false),[error,fail]=useState("");
@@ -139,7 +140,7 @@ export function EndpointSnapshot({row,url,endpoint,preferRaw=false}:{row:Extract
     {available?<div className="flex flex-wrap items-center gap-3">
       {canRaw&&<button className={control} aria-pressed={isRawMode} disabled={busy&&!isRawMode} onClick={()=>{
         setPlain(undefined);fail("");wait(false);changeMode(isRawMode?"masked":"raw");
-      }}>{isRawMode?"隐藏完整正文":"查看完整正文（排障）"}</button>}
+      }}>{isRawMode?"隐藏完整正文":is5xx?"查看完整正文（排障）":"查看完整明文"}</button>}
       {!fullRaw&&<button className={control} aria-pressed={business&&!isRawMode} disabled={busy&&!business} onClick={()=>{
         setPlain(undefined);fail("");wait(false);changeMode(business&&!isRawMode?"masked":"business");
       }}>{business&&!isRawMode?"隐藏明文":"查看业务明文"}</button>}
@@ -148,9 +149,9 @@ export function EndpointSnapshot({row,url,endpoint,preferRaw=false}:{row:Extract
       }}>查看敏感业务字段</button>}
       <span className={muted}>
         {isRawMode
-          ?"5xx 完整排障报文（含原始请求头与完整请求/响应正文）· 仅管理员可见 · 查看留审计 · 5 分钟后自动隐藏"
+          ?"完整明文报文（含原始请求头与完整请求/响应正文）· 仅管理员可见 · 查看留审计 · 5 分钟后自动隐藏"
           :fullRaw
-            ?"已加密留存 5xx 完整原始报文，仅管理员可查看，查看留审计"
+            ?"已加密留存完整明文报文，仅管理员可查看，查看留审计"
             :(paired?"可能包含手机号、身份证号和订单编号，仅限授权排查。":"仅显示允许的业务字段。")+"查看留审计 · 60 秒后隐藏"}
         {row.expiresAt&&" · 保留至 "+formatDateTime(row.expiresAt)}
       </span>
@@ -166,9 +167,11 @@ export function EndpointSnapshot({row,url,endpoint,preferRaw=false}:{row:Extract
 export function EndpointPackets({endpoint,close,compareFact}:Props){
   const dialog=useRef<HTMLDialogElement>(null);
   const url="/api/v1/endpoints/"+encodeURIComponent(endpoint.id)+"/packets";
-  const [query,change]=useState(compareFact?"?view=samples":"");
-  const page=Number(new URLSearchParams(query).get("page")||1);
-  const [data,set,paging]=usePageData<Results>(page,url,compareFact);
+  const [query,change]=useState(compareFact?"?view=samples&page=1&pageSize=10":"?page=1&pageSize=10");
+  const qs=new URLSearchParams(query);
+  const page=Number(qs.get("page")||1);
+  const pageSize=Number(qs.get("pageSize")||10);
+  const [data,set,paging]=usePageData<Results>(page,url,compareFact,qs.get("view")||"",qs.get("linked")||"",pageSize);
   const [selected,pick]=useState(""),[error,fail]=useState("");
   useEffect(()=>{
     const el=dialog.current!;
@@ -182,10 +185,10 @@ export function EndpointPackets({endpoint,close,compareFact}:Props){
       .catch(e=>{if(!c.signal.aborted)fail(e instanceof Error?e.message:"查询失败");});
     return ()=>c.abort();
   },[query,url,compareFact]);
-  const load=(view:View,page=1,linked=false)=>{
+  const load=(view:View,nextPage=1,linked=false,nextSize=pageSize)=>{
     pick("");
-    change("?view="+view+"&page="+page+(linked?"&linked=1":""));
-    if(view!==data?.view || linked!==!!data?.linked){
+    change("?view="+view+"&page="+nextPage+"&pageSize="+nextSize+(linked?"&linked=1":""));
+    if(view!==data?.view || linked!==!!data?.linked || nextSize!==pageSize){
       set(undefined);
       dialog.current?.scrollTo(0,0);
     }
@@ -205,11 +208,11 @@ export function EndpointPackets({endpoint,close,compareFact}:Props){
       {error?<p role="alert" className="text-rose-500">{error}</p>:!data?<p>正在读取记录…</p>:<>
         {endpoint.packet&&<ProxySummary packet={endpoint.packet} path={endpoint.normalizedPath} available={data.counts.samples+data.counts.packets>0}/>}
         {endpoint.packet&&endpoint.packet.status!=="ready"&&data.counts.samples+data.counts.packets===0&&<p>{endpoint.packet.reason}</p>}
-        <p className={muted}>访问记录中标有「有报文」的行可直接展开。成功与非成功响应分开采样，每个观测接口合计最多保留 3 条普通样本，凭据始终过滤。</p>
+        <p className={muted}>网络采集的 API 访问记录默认加密保留最近 20 条完整明文报文（5xx 错误另保留最近 20 条，默认保留 7 天）；仅管理员可展开查看并记审计日志。</p>
         {data.view==="visits"&&<button type="button" className={control} aria-pressed={data.linked}
           onClick={()=>load("visits",1,!data.linked)}>只看有报文的访问{data.linked?` · ${data.filtered} 条`:""}</button>}
-        {!data.rows.length&&<p>{compareFact?"该接口暂无其他可用的普通样本。":data.view==="samples"?"需要在 Agent 报文上报中开启普通接口采样，并等待范围内出现可配对的新请求。":data.view==="packets"?"没有有效快照。请检查 Agent 的风险原文补传授权、命中情况和保留期限。":"暂无对应记录。历史命中次数不代表当前留存量。"}</p>}
-        <PageViewport page={data.page} total={data.filtered??data.counts[data.view]} pageSize={8} loading={paging} className="space-y-3">
+        {!data.rows.length&&<p>{compareFact?"该接口暂无其他可用的普通样本。":data.view==="samples"?"需要在 Agent 报文上报中开启普通接口采样或等待网络采集产生新访问记录。":data.view==="packets"?"没有有效快照。请检查 Agent 的风险原文补传授权、命中情况和保留期限。":"暂无对应记录。历史命中次数不代表当前留存量。"}</p>}
+        <PageViewport page={data.page} total={data.filtered??data.counts[data.view]} pageSize={data.pageSize??pageSize} loading={paging} className="space-y-3">
           {data.rows.map(row=><div key={row.id} className="rounded-xl border border-slate-200 dark:border-slate-800">
           <button className="flex w-full flex-wrap items-center gap-3 p-4 text-left hover:text-cyan-600" aria-expanded={selected===row.id}
             onClick={()=>pick(selected===row.id?"":row.id)}>
@@ -224,7 +227,9 @@ export function EndpointPackets({endpoint,close,compareFact}:Props){
           {selected===row.id&&<div className="border-t border-slate-200 p-4 dark:border-slate-800"><PacketDetail row={row} url={url} endpoint={endpoint}/></div>}
         </div>)}
         </PageViewport>
-        <Pagination compact page={paging?page:data.page} total={data.filtered??data.counts[data.view]} pageSize={8} onPageChange={page=>load(data.view,page,data.linked)}/>
+        <Pagination compact label="接口报文分页" page={paging?page:data.page} total={data.filtered??data.counts[data.view]} pageSize={data.pageSize??pageSize} pageSizeOptions={[10,20,50]}
+          onPageChange={nextPage=>load(data.view,nextPage,data.linked)}
+          onPageSizeChange={nextSize=>load(data.view,1,data.linked,nextSize)}/>
       </>}
     </div>
   </dialog>;

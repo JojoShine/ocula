@@ -16,6 +16,7 @@ import prisma from "@/lib/prisma";
 
 type Context={params:Promise<{id:string}>};
 const query=z.object({evidenceId:z.string().min(1).max(128).optional(),page:z.coerce.number().int().min(1).max(100000).default(1),
+  pageSize:z.coerce.number().int().min(1).max(50).default(8),
   otherThan:z.string().min(1).max(100).optional(),linked:z.literal("1").optional(),view:z.enum(["packets","samples","evidence","visits"]).optional()});
 const send=(data:unknown)=>Response.json(data,{headers:{"Cache-Control":"private, no-store"}});
 async function scope(id:string){
@@ -48,7 +49,7 @@ export async function GET(req:Request,context:Context){
   const packets:Prisma.FactEvidenceWhereInput={...group.evidence,maskedRequestJson:{path:["businessSnapshot"],equals:true},
     vault:{is:{OR:[{expiresAt:null},{expiresAt:{gt:new Date()}}]}}};
   const samples:Prisma.EndpointSampleWhereInput={endpointId:group.endpointId,ciphertext:{not:null},expiresAt:{gt:new Date()},
-    OR:[{id:{startsWith:"err5xx_"},agent:{status:"active"}},{id:{startsWith:"sample_"},agent:{samplePackets:true,status:"active"}}]};
+    OR:[{id:{startsWith:"err5xx_"},agent:{status:"active"}},{id:{startsWith:"visit_"},agent:{status:"active"}},{id:{startsWith:"sample_"},agent:{samplePackets:true,status:"active"}}]};
   if(params.otherThan){
     if(params.view!=="samples")return jsonError("仅普通采样支持风险对照");
     const evidence=await prisma.factEvidence.findMany({where:{...group.evidence,factId:params.otherThan},
@@ -72,16 +73,18 @@ export async function GET(req:Request,context:Context){
     visits.id={in:[...ordinary,...risk].flatMap(v=>v.visitId?[v.visitId]:[])};
     filtered=await prisma.apiVisit.count({where:visits});
   }
-  const take=8,page=Math.min(params.page,Math.max(1,Math.ceil(filtered/take))),skip=(page-1)*take;
+  const take=params.pageSize,page=Math.min(params.page,Math.max(1,Math.ceil(filtered/take))),skip=(page-1)*take;
   const orderBy=[{occurredAt:"desc"},{id:"desc"}] as const;
-  const base={view,counts,page};
+  const base={view,counts,page,pageSize:take};
   if(view==="samples"){
     const items=await prisma.endpointSample.findMany({where:samples,take,skip,orderBy:[...orderBy],
       select:{id:true,occurredAt:true,httpStatus:true,authType:true,passwordCheck:true,expiresAt:true,
         agent:{select:{name:true}},endpoint:{select:{observedPort:true}}}});
     return send({...base,rows:items.map(item=>{
-      const fullRaw=item.id.startsWith("err5xx_");
-      return {...item,state:"packet",rule:fullRaw?"5xx 完整报文":"普通采样",...(fullRaw&&{fullRaw:true})};
+      const is5xx=item.id.startsWith("err5xx_");
+      const isVisit=item.id.startsWith("visit_");
+      const fullRaw=is5xx||isVisit;
+      return {...item,state:"packet",rule:is5xx?"5xx 完整报文":isVisit?"明文报文":"普通采样",...(fullRaw&&{fullRaw:true})};
     })});
   }
   if(view==="visits"){
@@ -95,9 +98,10 @@ export async function GET(req:Request,context:Context){
         select:{id:true,visitId:true,authType:true,agent:{select:{name:true}},vault:{select:{expiresAt:true}}},orderBy:{id:"asc"}})
     ]);
     const links=new Map<string|null,{id:string;expiresAt:Date|null;rule:string;authType:string;agent:{name:string}|null;fullRaw?:boolean}>(
-      ordinary.filter(s=>!s.id.startsWith("err5xx_")).map(s=>[s.visitId,{id:s.id,agent:s.agent,authType:s.authType,expiresAt:s.expiresAt,rule:"普通采样"}])
+      ordinary.filter(s=>s.id.startsWith("sample_")).map(s=>[s.visitId,{id:s.id,agent:s.agent,authType:s.authType,expiresAt:s.expiresAt,rule:"普通采样"}])
     );
     for(const ev of risk)if(ev.vault)links.set(ev.visitId,{id:ev.id,agent:ev.agent,authType:ev.authType,expiresAt:ev.vault.expiresAt,rule:"风险证据"});
+    for(const s of ordinary)if(s.id.startsWith("visit_"))links.set(s.visitId,{id:s.id,agent:s.agent,authType:s.authType,expiresAt:s.expiresAt,rule:"明文报文",fullRaw:true});
     for(const s of ordinary)if(s.id.startsWith("err5xx_"))links.set(s.visitId,{id:s.id,agent:s.agent,authType:s.authType,expiresAt:s.expiresAt,rule:"5xx 完整报文",fullRaw:true});
     return send({...base,filtered,linked:!!params.linked,rows:rows.map(row=>({...row,link:links.get(row.id)}))});
   }
@@ -128,10 +132,10 @@ function maskedRaw5xx(raw:EphemeralRawPayload,status:number):EphemeralRawPayload
   return {
     requestLine:raw.requestLine?raw.requestLine.split("?",1)[0]+(raw.requestLine.includes("?")?"?[已遮蔽]":""):undefined,
     requestHeaders:maskHeaders(raw.requestHeaders),
-    requestBody:raw.requestBody?"[已遮蔽，点击「查看完整正文」查看 5xx 原始请求正文]":undefined,
+    requestBody:raw.requestBody?"[已遮蔽，点击「查看完整正文」查看原始请求正文]":undefined,
     responseStatus:raw.responseStatus||status,
     responseHeaders:maskHeaders(raw.responseHeaders),
-    responseBody:raw.responseBody?"[已遮蔽，点击「查看完整正文」查看 5xx 原始响应正文]":undefined,
+    responseBody:raw.responseBody?"[已遮蔽，点击「查看完整正文」查看原始响应正文]":undefined,
     truncated:raw.truncated,
   };
 }
@@ -210,13 +214,15 @@ export async function POST(req:Request,context:Context){
     (origin.id!==input.evidenceId && origin.maskedRequestJson && typeof origin.maskedRequestJson==="object" &&
     "businessSnapshot" in origin.maskedRequestJson)))return jsonError("本次访问没有可关联的报文",404);
   const err5xx=input.evidenceId.startsWith("err5xx_");
+  const visitRaw=input.evidenceId.startsWith("visit_");
+  const fullRawSample=err5xx||visitRaw;
   const sample=input.evidenceId.startsWith("sample_");
   const agentFields={id:true,status:true,mode:true,collectionPolicy:true} as const;
-  const record=(sample||err5xx)?await prisma.endpointSample.findFirst({where:{id:input.evidenceId,endpointId:origin?id:group.endpointId,...(origin&&{visitId:origin.visitId}),
+  const record=(sample||fullRawSample)?await prisma.endpointSample.findFirst({where:{id:input.evidenceId,endpointId:origin?id:group.endpointId,...(origin&&{visitId:origin.visitId}),
     ...(sample?{agent:{samplePackets:true},endpoint:{asset:{inventoryExcluded:false,exposure:{not:"internal"}}}}:{endpoint:{asset:{inventoryExcluded:false}}})},
     select:{id:true,endpointId:true,httpStatus:true,iv:true,authTag:true,ciphertext:true,expiresAt:true,agent:{select:agentFields},
       endpoint:{select:{asset:{select:{host:true}},normalizedPath:true,observedPort:true}}}}):null;
-  const ev=(sample||err5xx)?record&&{id:record.id,agent:record.agent,httpStatus:record.httpStatus,maskedRequestJson:err5xx?{fullRaw5xx:true}:{packetSnapshot:true},
+  const ev=(sample||fullRawSample)?record&&{id:record.id,agent:record.agent,httpStatus:record.httpStatus,maskedRequestJson:fullRawSample?{fullRaw5xx:true}:{packetSnapshot:true},
     vault:record.iv&&record.authTag&&record.ciphertext?{iv:record.iv,authTag:record.authTag,ciphertext:record.ciphertext,expiresAt:record.expiresAt}:null,
     fact:{endpointId:record.endpointId,asset:record.endpoint.asset,endpoint:record.endpoint}}:await prisma.factEvidence.findFirst({where:{...group.evidence,id:input.evidenceId,
     ...(origin&&{visitId:origin.visitId,fact:{...ELIGIBLE_FACT_WHERE,endpointId:id,source:{in:["passive_traffic","both","external"]}},
@@ -227,15 +233,15 @@ export async function POST(req:Request,context:Context){
   const vault=ev?.vault;
   if(!ev||!vault||(vault.expiresAt&&+vault.expiresAt<=Date.now()))return jsonError("快照不存在、已过期或已销毁",404);
   const agent=ev.agent,meta=ev.maskedRequestJson;
-  if(err5xx){
+  if(fullRawSample){
     if(!agent||agent.status!=="active")return jsonError("当前节点未授权查看报文",403);
     if(input.mode!=="raw"&&input.mode!=="masked")return jsonError("快照格式不支持此查看方式",422);
     let result:EphemeralRawPayload;
     try{
       const decrypted=decryptRawPayload(vault);
       result=input.mode==="raw"
-        ?{...decrypted,maskedOnly:undefined,responseStatus:decrypted.responseStatus||ev.httpStatus||500}
-        :maskedRaw5xx(decrypted,ev.httpStatus||500);
+        ?{...decrypted,maskedOnly:undefined,responseStatus:decrypted.responseStatus||ev.httpStatus||200}
+        :maskedRaw5xx(decrypted,ev.httpStatus||200);
     }catch{
       return jsonError("快照无法解密或校验失败",422);
     }

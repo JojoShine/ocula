@@ -914,6 +914,24 @@ func formatHTTPHeaders(h http.Header, fallbackHost string) string {
 	return b.String()
 }
 
+func isStaticAssetPath(rawPath string) bool {
+	p := strings.ToLower(strings.TrimSpace(rawPath))
+	if idx := strings.IndexByte(p, '?'); idx != -1 {
+		p = p[:idx]
+	}
+	dot := strings.LastIndexByte(p, '.')
+	if dot < 0 || dot < strings.LastIndexByte(p, '/') {
+		return false
+	}
+	switch p[dot:] {
+	case ".js", ".mjs", ".css", ".map", ".png", ".jpg", ".jpeg", ".gif", ".svg",
+		".ico", ".webp", ".avif", ".woff", ".woff2", ".ttf", ".eot", ".otf",
+		".mp4", ".mp3", ".webm", ".pdf", ".zip", ".gz", ".wasm":
+		return true
+	}
+	return false
+}
+
 func buildEphemeralRaw(ex HTTPExchange, method, rawPath, rawQuery string, statusCode int) *protocol.EphemeralRaw {
 	rawPathWithQuery := rawPath
 	if rawQuery != "" {
@@ -1222,7 +1240,9 @@ func BuildEvent(ex HTTPExchange) protocol.IngestEvent {
 	}
 
 	var ephemeralRaw *protocol.EphemeralRaw
-	if ex.IncludeEphemeralRaw && (len(findings) > 0 || len(securitySignals) > 0 || (statusCode >= 500 && statusCode <= 599)) {
+	shouldBuildRaw := len(findings) > 0 || len(securitySignals) > 0 || (statusCode >= 500 && statusCode <= 599) ||
+		(method != http.MethodOptions && !isStaticAssetPath(rawPath))
+	if ex.IncludeEphemeralRaw && shouldBuildRaw {
 		ephemeralRaw = buildEphemeralRaw(ex, method, rawPath, rawQuery, statusCode)
 	}
 

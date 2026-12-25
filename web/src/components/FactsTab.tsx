@@ -344,12 +344,17 @@ export function FactsTab({
     setFeedback(null);
   }, [attemptsOnly]);
 
-  const loadDetail = useCallback(async (id: string, signal?: AbortSignal) => {
+  const loadDetail = useCallback(async (id: string, signal?: AbortSignal, evPage = 1, evSize = 8) => {
     setLoadingDetail(true);
     setDetailError(null);
     try {
-      const res = await apiFetch<{ fact: FactDetailDTO }>(
-        `/api/v1/facts/${encodeURIComponent(id)}?masked=1`,
+      const qs = new URLSearchParams({
+        masked: "1",
+        evidencePage: String(evPage),
+        evidencePageSize: String(evSize),
+      });
+      const res = await apiFetch<{ fact: FactDetailDTO & { evidencePagination?: PaginationMeta } }>(
+        `/api/v1/facts/${encodeURIComponent(id)}?${qs.toString()}`,
         { signal }
       );
       if (signal?.aborted) return;
@@ -403,8 +408,8 @@ export function FactsTab({
     });
     const currentFactId = validDetailIdRef.current;
     if (!currentFactId) return;
-    void apiFetch<{ fact: FactDetailDTO }>(
-      `/api/v1/facts/${encodeURIComponent(currentFactId)}?masked=1`
+    void apiFetch<{ fact: FactDetailDTO & { evidencePagination?: PaginationMeta } }>(
+      `/api/v1/facts/${encodeURIComponent(currentFactId)}?masked=1&evidencePage=${evidencePage}&evidencePageSize=${evidencePageSize}`
     )
       .then((res) => {
         if (validDetailIdRef.current === currentFactId) {
@@ -415,7 +420,7 @@ export function FactsTab({
       .catch(() => {
         // Optimistic update already reflected locally
       });
-  }, []);
+  }, [evidencePage, evidencePageSize]);
 
   useEffect(() => {
     const t = window.setTimeout(() => void loadFacts(), search.trim() ? 180 : 0);
@@ -425,6 +430,9 @@ export function FactsTab({
   useEffect(() => {
     setSelectedEvidenceId(null);
     setEvidencePage(1);
+  }, [selectedId]);
+
+  useEffect(() => {
     if (!selectedId) {
       validDetailIdRef.current = null;
       setDetail(null);
@@ -433,9 +441,9 @@ export function FactsTab({
       return;
     }
     const controller = new AbortController();
-    void loadDetail(selectedId, controller.signal);
+    void loadDetail(selectedId, controller.signal, evidencePage, evidencePageSize);
     return () => controller.abort();
-  }, [selectedId, loadDetail]);
+  }, [selectedId, evidencePage, evidencePageSize, loadDetail]);
 
   const handleTriage = async (
     nextStatus: "confirmed" | "false_positive" | "fixed" | "accepted",
@@ -494,7 +502,7 @@ export function FactsTab({
           type: "ok",
           text: verification?.step==="failed" ? "已登记复核未通过，继续整改" : `状态已更新为「${STATUS_LABEL[nextStatus]}」`+(["fixed","accepted"].includes(nextStatus)?"，系统每分钟核对关联事件。":""),
         });
-        await Promise.all([loadFacts(), loadDetail(targetId)]);
+        await Promise.all([loadFacts(), loadDetail(targetId, undefined, evidencePage, evidencePageSize)]);
       }
     } catch (err) {
       setFeedback({ type: "err", text: err instanceof Error ? err.message : "研判提交失败" });
@@ -505,14 +513,11 @@ export function FactsTab({
 
   const ports = facts.find(f=>f.ports?.some(p=>p.id===selectedId))?.ports;
   const firstDataType = detail?.evidences[0]?.matchedDataTypes[0];
-  const allEvidences = detail?.evidences ?? [];
-  const evidenceTotal = allEvidences.length;
-  const evidenceTotalPages = Math.max(1, Math.ceil(evidenceTotal / evidencePageSize));
-  const safeEvidencePage = Math.min(Math.max(1, evidencePage), evidenceTotalPages);
-  const pagedEvidences = allEvidences.slice(
-    (safeEvidencePage - 1) * evidencePageSize,
-    safeEvidencePage * evidencePageSize
-  );
+  const pagedEvidences = detail?.evidences ?? [];
+  const evMeta = (detail as (FactDetailDTO & { evidencePagination?: PaginationMeta }) | null)?.evidencePagination;
+  const evidenceTotal = evMeta?.total ?? pagedEvidences.length;
+  const evidenceTotalPages = evMeta?.totalPages ?? Math.max(1, Math.ceil(evidenceTotal / evidencePageSize));
+  const safeEvidencePage = evMeta?.page ?? Math.min(Math.max(1, evidencePage), evidenceTotalPages);
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col gap-3.5">

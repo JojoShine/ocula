@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type { BusinessRule } from "@/lib/business";
-import { apiFetch } from "@/lib/ui-types";
+import { apiFetch, type PaginationMeta } from "@/lib/ui-types";
 import { Input } from "./ui/Input";
+import { Pagination } from "./ui/Pagination";
 import { Select } from "./ui/Select";
 import { ConfirmButton,ConfirmDialog } from "./ui/ConfirmDialog";
 
@@ -14,6 +15,7 @@ type Data={
     allowed:boolean;version:string|null}[];
   routes:(Metrics & {id:string;agentId:string;host:string;port:number;publicPrefix:string;backendPrefix:string;
     active:boolean;pending:boolean;allowed:boolean;approved:boolean})[];
+  pagination?:PaginationMeta;
 };
 function Evidence({stats}:{stats:Metrics}){
   return <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums">
@@ -36,6 +38,8 @@ export function BusinessProxyRoutes({businessId,rules}:{businessId:string;rules:
   const [entry,setEntry]=useState(0);
   const [backendPrefix,setBackend]=useState("");
   const [publicPrefix,setPublic]=useState("");
+  const [page,setPage]=useState(1);
+  const [pageSize,setPageSize]=useState(10);
   const entries=rules.filter(r=>r.host && r.path && !r.port);
   const rule=entries[entry];
   const agent=data?.agents.find(a=>a.id===agentId)??data?.agents[0];
@@ -44,9 +48,10 @@ export function BusinessProxyRoutes({businessId,rules}:{businessId:string;rules:
   const route={action:"create",agentId:agent?.id,host:rule?.host,port:Number(port),publicPrefix,backendPrefix};
   const load=useCallback(async()=>{
     setError("");
-    try{setData(await apiFetch<Data>(url+"?businessId="+encodeURIComponent(businessId)));}
+    const qs=new URLSearchParams({businessId,page:String(page),pageSize:String(pageSize)});
+    try{setData(await apiFetch<Data>(url+"?"+qs.toString()));}
     catch(e){setError((e as Error).message);}
-  },[businessId]);
+  },[businessId,page,pageSize]);
   useEffect(()=>{void load();},[load]);
   useEffect(()=>{
     if(!data?.routes.some(r=>r.pending && data.agents.some(a=>a.id===r.agentId && a.running && (a.ports.includes(r.port)||a.candidates.includes(r.port)))))return;
@@ -117,5 +122,10 @@ export function BusinessProxyRoutes({businessId,rules}:{businessId:string;rules:
           confirmLabel="移除" onConfirm={()=>save({action:"remove",id:r.id})}>移除</ConfirmButton>
       </div>;
     })}
+    {data?.pagination && data.pagination.total>0 && (
+      <Pagination label="反向代理路由分页" compact page={data.pagination.page} pageSize={pageSize}
+        pageSizeOptions={[10,20,50]} total={data.pagination.total}
+        onPageChange={setPage} onPageSizeChange={n=>{setPageSize(n);setPage(1);}}/>
+    )}
   </section>;
 }

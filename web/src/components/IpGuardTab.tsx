@@ -2,10 +2,11 @@
 
 import {useEffect,useState} from "react";
 import {RefreshCw,ShieldCheck} from "lucide-react";
-import {apiFetch,formatDateTime} from "@/lib/ui-types";
+import {apiFetch,formatDateTime,type PaginationMeta} from "@/lib/ui-types";
 import {useReadOnly} from "@/lib/read-only";
 import {ConfirmButton} from "./ui/ConfirmDialog";
 import {Input} from "./ui/Input";
+import {Pagination} from "./ui/Pagination";
 import {Select} from "./ui/Select";
 
 const url="/api/v1/ip-guard";
@@ -23,9 +24,9 @@ const issues={
   apply:"防火墙写入失败，请检查本机规则及权限",
 };
 type SyncState={firewallIssue?:keyof typeof issues|null;nginxSynced?:boolean;lastSync:string|null;online:boolean;synced:boolean;firewall:boolean};
-type Site=SyncState&{host:string;nodes:(SyncState&{id:string;name:string})[];entries:Entry[]};
+type Site=SyncState&{host:string;nodes:(SyncState&{id:string;name:string})[];entries:Entry[];entryCount?:number;entryPagination?:PaginationMeta};
 type Source={host:string;ip:string;hits:number;direct:boolean;last:string};
-type Data={sources:Source[];sites:Site[];agents:{id:string;name:string;version:string|null}[]};
+type Data={sources:Source[];sourcePagination?:PaginationMeta;sites:Site[];agents:{id:string;name:string;version:string|null}[]};
 const durations=[{value:"15",label:"15 分钟"},{value:"60",label:"1 小时"},{value:"1440",label:"24 小时"}];
 const manualDurations=[...durations,{value:"10080",label:"7 天"}];
 
@@ -39,6 +40,10 @@ export default function IpGuardTab(){
   const [blockReason,setBlockReason]=useState("");
   const [manualMinutes,setManualMinutes]=useState("60");
   const [minutes,duration]=useState("15");
+  const [sourcePage,setSourcePage]=useState(1);
+  const [sourcePageSize,setSourcePageSize]=useState(10);
+  const [entryPage,setEntryPage]=useState(1);
+  const [entryPageSize,setEntryPageSize]=useState(10);
   const [version,reload]=useState(0);
   const [token,show]=useState("");
   const [error,fail]=useState("");
@@ -51,12 +56,17 @@ export default function IpGuardTab(){
   const chosen=options.find(o=>o.value===node);
   useEffect(()=>{
     const controller=new AbortController();
-    apiFetch<Data>(url,{signal:controller.signal,cache:"no-store"})
+    const qs=new URLSearchParams({
+      sourcePage:String(sourcePage),sourcePageSize:String(sourcePageSize),
+      entryPage:String(entryPage),entryPageSize:String(entryPageSize),
+      ...(current?{site:current}:{}),
+    });
+    apiFetch<Data>(url+"?"+qs.toString(),{signal:controller.signal,cache:"no-store"})
       .then(result=>{if(!controller.signal.aborted){setData(result);fail("");}})
       .catch(e=>{if(!controller.signal.aborted)fail(e.message);});
     const timer=setTimeout(refresh,10000);
     return ()=>{controller.abort();clearTimeout(timer);};
-  },[version]);
+  },[version,sourcePage,sourcePageSize,entryPage,entryPageSize,current]);
   useEffect(()=>{
     if(!token)return;
     const timer=setTimeout(()=>show(""),60000);
@@ -71,7 +81,7 @@ export default function IpGuardTab(){
     }catch(e){fail(e instanceof Error?e.message:"操作失败");}
     finally{lock(false);}
   }
-  function choose(value:string){setHost(value);setNode("");setIp("");setBlockIp("");setBlockReason("");show("");}
+  function choose(value:string){setHost(value);setNode("");setIp("");setBlockIp("");setBlockReason("");setEntryPage(1);show("");}
   return <div className="h-full space-y-4 overflow-y-auto p-4 text-sm text-slate-900 dark:text-slate-100">
     <div className={row}>
       <ShieldCheck className="size-5 text-cyan-600"/>
@@ -99,6 +109,11 @@ export default function IpGuardTab(){
             </ConfirmButton>)}
         </div>;
       })}
+      {data?.sourcePagination && data.sourcePagination.total>0 && (
+        <Pagination label="高频注入来源分页" compact page={data.sourcePagination.page} pageSize={sourcePageSize}
+          pageSizeOptions={[10,20,50]} total={data.sourcePagination.total}
+          onPageChange={setSourcePage} onPageSizeChange={n=>{setSourcePageSize(n);setSourcePage(1);}}/>
+      )}
     </section>
     <section className={panel}>
       <h3 className="font-semibold">站点接入、手动封禁与白名单</h3>
@@ -114,13 +129,13 @@ export default function IpGuardTab(){
           <ConfirmButton compact title="重置旧版入口凭据" target={current} disabled={busy}
             description="仅供原独立入口兼容使用。旧凭据立即失效，新凭据只展示一次，60 秒后隐藏。" confirmLabel="重置"
             onConfirm={()=>update({action:"pair",host:current})}>重置旧版凭据</ConfirmButton>
-          <ConfirmButton compact disabled={busy||!!selected.entries.length} title="撤销入口" target={current} description="撤销该站点的同步权限。" confirmLabel="撤销"
+          <ConfirmButton compact disabled={busy||!!(selected.entryCount??selected.entries.length)} title="撤销入口" target={current} description="撤销该站点的同步权限。" confirmLabel="撤销"
             onConfirm={()=>update({action:"disconnect",host:current})}>撤销入口</ConfirmButton>
         </>}
       </div>}
       {token&&<p className="break-all rounded-lg bg-amber-500/10 p-3"><code>{token}</code> <button className={action} onClick={()=>show("")}>隐藏</button></p>}
       <div className={row}>{data?.sites.map(s=><button key={s.host} className={action+(selected===s?" border-cyan-500 text-cyan-600":"")} disabled={busy} onClick={()=>choose(s.host)}>
-        {s.host} · {!s.online?"未连接":s.synced?"已同步":s.nginxSynced?"仅 Nginx 已同步":"等待入口确认"} · {s.entries.length} 条</button>)}</div>
+        {s.host} · {!s.online?"未连接":s.synced?"已同步":s.nginxSynced?"仅 Nginx 已同步":"等待入口确认"} · {s.entryCount??s.entries.length} 条</button>)}</div>
       {selected&&<>
         {selected.nodes.map(n=><div key={n.id} className={row}>
           <strong>{n.name}</strong><span className={muted}>{!n.online?"未连接":n.synced?"已同步":n.nginxSynced?"仅 Nginx 已同步":"等待确认"} · {n.firewall?names.both:names.nginx} · {n.lastSync?formatDateTime(n.lastSync):"尚未同步"}</span>
@@ -163,7 +178,17 @@ export default function IpGuardTab(){
             description="下次同步时生效，不会恢复旧策略。" confirmLabel="确认移除" onConfirm={()=>update({action:"remove",host:current,ip:e.ip,createdAt:e.createdAt})}>
             {e.mode==="allow"?"移出白名单":"提前解封"}</ConfirmButton>}
         </div>)}
+        {selected.entryPagination && selected.entryPagination.total>0 && (
+          <Pagination label="站点策略分页" compact page={selected.entryPagination.page} pageSize={entryPageSize}
+            pageSizeOptions={[10,20,50]} total={selected.entryPagination.total}
+            onPageChange={setEntryPage} onPageSizeChange={n=>{setEntryPageSize(n);setEntryPage(1);}}/>
+        )}
       </>}
+      {data?.sourcePagination && data.sourcePagination.total>0 && (
+        <Pagination label="高频注入来源分页" compact page={data.sourcePagination.page} pageSize={sourcePageSize}
+          pageSizeOptions={[10,20,50]} total={data.sourcePagination.total}
+          onPageChange={setSourcePage} onPageSizeChange={n=>{setSourcePageSize(n);setSourcePage(1);}}/>
+      )}
     </section>
   </div>;
 }

@@ -25,6 +25,7 @@ import {
   computeExpiresAtFromTtlDays,
 } from "@/lib/governance";
 import { ELIGIBLE_FACT_WHERE, RISK_EVIDENCE_WHERE, isFactEligible } from "@/lib/fact-eligibility";
+import { buildPaginationMeta } from "@/lib/pagination";
 
 const PatchFactSchema = z.object({
   verification: verificationInput.optional(),
@@ -52,7 +53,8 @@ export async function GET(
   const { id } = await context.params;
   if (!id) return jsonError("Missing fact id", 400);
 
-  const evidenceId = new URL(req.url).searchParams.get("evidenceId");
+  const urlParams = new URL(req.url).searchParams;
+  const evidenceId = urlParams.get("evidenceId");
   if (evidenceId !== null) {
     if (!evidenceId || evidenceId.length > 128) return jsonError("无效的证据编号", 400);
     const evidence = await prisma.factEvidence.findFirst({
@@ -62,6 +64,12 @@ export async function GET(
     if (!evidence) return jsonError("证据不可用", 404);
     return NextResponse.json({ evidence }, { headers: { "Cache-Control": "no-store" } });
   }
+
+  const pagedEvidences = urlParams.has("evidencePage");
+  const rawEvPage = Number(urlParams.get("evidencePage") ?? "1");
+  const rawEvSize = Number(urlParams.get("evidencePageSize") ?? "8");
+  const evPage = Number.isFinite(rawEvPage) && rawEvPage >= 1 ? Math.trunc(rawEvPage) : 1;
+  const evPageSize = Number.isFinite(rawEvSize) && rawEvSize >= 1 ? Math.min(50, Math.trunc(rawEvSize)) : 8;
 
   const fact = await prisma.riskFact.findUnique({
     where: { id },
@@ -77,7 +85,8 @@ export async function GET(
       rule: true,
       evidences: {
         where: RISK_EVIDENCE_WHERE,
-        orderBy: [{ occurredAt: "desc" }],
+        orderBy: [{ occurredAt: "desc" }, { id: "desc" }],
+        ...(pagedEvidences ? { skip: (evPage - 1) * evPageSize, take: evPageSize } : {}),
         select: {
           id: true, visitId:true, occurredAt: true, httpStatus: true, authType: true, actorHash: true, sourceIp: true,
           matchedDataTypes: true, matchedPaths: true, matchedCount: true,
@@ -105,8 +114,8 @@ export async function GET(
     return jsonError("Risk fact not found", 404);
   }
 
-  const { _count: _factCount, ...factData } = fact;
-  void _factCount;
+  const { _count: factCount, ...factData } = fact;
+  const evidencePagination = buildPaginationMeta(factCount.evidences, pagedEvidences ? evPage : 1, pagedEvidences ? evPageSize : Math.max(1, factCount.evidences));
 
   const ids = factData.evidences.map(ev => ev.id);
   const [summaries, snapshotStatus, verifications, knowledge, incidents] = await Promise.all([
@@ -152,6 +161,7 @@ export async function GET(
   const factWithEphemeralFlags = {
     disputedEvidence:timeline.filter(ev=>disputed.some(f=>affectsEvidence(f,ev))).map(ev=>ev.id),
     ...factData,
+    evidencePagination,
     reviewFields:fact.endpoint.sensitiveFields.filter(f=>timeline.some(ev=>matchesField(f,ev))),
     verifications,incidents,
     knowledge,

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Clock, Cpu, Database, RefreshCw, RotateCcw, Search, Server, ShieldAlert, ShieldCheck, Upload } from "lucide-react";
-import { apiFetch, formatDateTime } from "@/lib/ui-types";
+import { apiFetch, formatDateTime, type PaginationMeta } from "@/lib/ui-types";
 import { useReadOnly } from "@/lib/read-only";
 import { systemLabel } from "@/lib/host-metrics";
 import type { AdvisoryCategory, AdvisorySeverity, HostAdvisorySummary, HostSoftwareAudit } from "@/lib/host-advisories";
@@ -75,6 +75,7 @@ interface AuditResponse {
     cveHosts: number;
     auditedHosts: number;
   };
+  pagination: PaginationMeta;
   rows: AuditRow[];
 }
 
@@ -260,8 +261,10 @@ export function HostVersionsPanel({
   const [filterMode, setFilterMode] = useState<"all" | "risk" | "high" | "cve" | "firmware" | "middleware">("risk");
   const [category, setCategory] = useState("");
   const [q, setQ] = useState("");
+  const [appliedQ, setAppliedQ] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
+  const [loadingPage, setLoadingPage] = useState(false);
   const listTopRef = useRef<HTMLDivElement>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [batchBusy, setBatchBusy] = useState(false);
@@ -272,12 +275,25 @@ export function HostVersionsPanel({
   const [error, setError] = useState("");
 
   useEffect(() => {
+    const t = setTimeout(() => { setAppliedQ(q.trim()); setPage(1); }, 250);
+    return () => clearTimeout(t);
+  }, [q]);
+
+  useEffect(() => {
     const c = new AbortController();
-    apiFetch<AuditResponse>("/api/v1/devices/audit", { signal: c.signal, cache: "no-store" })
-      .then(res => { if (!c.signal.aborted) { setData(res); setError(""); } })
-      .catch(e => { if (!c.signal.aborted) setError(e instanceof Error ? e.message : "加载版本风险失败"); });
+    setLoadingPage(true);
+    const params = new URLSearchParams({
+      page: String(page),
+      pageSize: String(pageSize),
+      filter: filterMode,
+      ...(category ? { category } : {}),
+      ...(appliedQ ? { q: appliedQ } : {}),
+    });
+    apiFetch<AuditResponse>("/api/v1/devices/audit?" + params.toString(), { signal: c.signal, cache: "no-store" })
+      .then(res => { if (!c.signal.aborted) { setData(res); setError(""); setLoadingPage(false); } })
+      .catch(e => { if (!c.signal.aborted) { setError(e instanceof Error ? e.message : "加载版本风险失败"); setLoadingPage(false); } });
     return () => c.abort();
-  }, [refresh, rev]);
+  }, [refresh, rev, page, pageSize, filterMode, category, appliedQ]);
 
   async function syncOnline() {
     setCatalogBusy(true); setError(""); setNotice("");
@@ -398,26 +414,9 @@ export function HostVersionsPanel({
     }
   }
 
-  const kw = q.trim().toLowerCase();
-  const rows = (data?.rows ?? []).filter(r => {
-    if (filterMode === "risk" && r.summary.total === 0) return false;
-    if (filterMode === "high" && r.summary.highest !== "critical" && r.summary.highest !== "high") return false;
-    if (filterMode === "cve" && !r.summary.advisories.some(a => (a.cveIds?.length ?? 0) > 0)) return false;
-    if (filterMode === "firmware" && !r.summary.advisories.some(a => a.category === "firmware")) return false;
-    if (filterMode === "middleware" && !r.summary.advisories.some(a => a.category === "middleware" || a.category === "container")) return false;
-    if (category && !r.summary.advisories.some(a => a.category === category)) return false;
-    if (kw) {
-      const hay = [
-        r.name, r.host, r.osName, r.kernel, ...r.tags,
-        ...r.summary.advisories.flatMap(a => [a.component, a.title, a.currentVersion, a.reason, ...(a.cveIds ?? [])]),
-        ...(r.audit?.components.flatMap(c => [c.name, c.version, c.detail ?? ""]) ?? []),
-      ].join(" ").toLowerCase();
-      if (!hay.includes(kw)) return false;
-    }
-    return true;
-  });
-  const currentPage = Math.min(page, Math.max(1, Math.ceil(rows.length / pageSize)));
-  const pagedRows = rows.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const pagedRows = data?.rows ?? [];
+  const totalRows = data?.pagination.total ?? pagedRows.length;
+  const currentPage = data?.pagination.page ?? page;
 
   function turnPage(next: number) {
     setPage(next);
@@ -548,9 +547,9 @@ export function HostVersionsPanel({
     </div>
 
     {!data ? !error && <p className={panel}>正在汇总主机版本与固件风险…</p> :
-      !rows.length ? <p className={panel + " text-center text-slate-500"}>当前筛选下暂无匹配主机。</p> :
+      !pagedRows.length ? <p className={panel + " text-center text-slate-500"}>{loadingPage ? "正在加载…" : "当前筛选下暂无匹配主机。"}</p> :
       <>
-        <div className="space-y-3">
+        <div aria-busy={loadingPage} className="space-y-3">
           {pagedRows.map(r => <article key={r.id} className={panel + " space-y-3"}>
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="space-y-1">
@@ -589,7 +588,7 @@ export function HostVersionsPanel({
           page={currentPage}
           pageSize={pageSize}
           pageSizeOptions={[10, 20, 50]}
-          total={rows.length}
+          total={totalRows}
           onPageChange={turnPage}
           onPageSizeChange={size => { setPageSize(size); setPage(1); }}
         />

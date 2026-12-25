@@ -9,6 +9,8 @@ import {reportingCatalog} from "./agent-reporting";
 const minute=60000;
 const MAX_5XX_SAMPLES_PER_ENDPOINT=20;
 const MAX_5XX_SAMPLES_GLOBAL=5000;
+const MAX_VISIT_SAMPLES_PER_ENDPOINT=20;
+const MAX_VISIT_SAMPLES_GLOBAL=10000;
 const successful=(status:number)=>status>=200 && status<300;
 export const sampleKey=(id:string,status:number)=>id+(successful(status)?":ok":":other");
 export type SampleCandidate={index:number;visitId:string;agentId:string;endpointId:string;occurredAt:Date;authType:string;httpStatus:number;passwordCheck?:string};
@@ -24,8 +26,13 @@ export type ServerErrorSampleInput={
   raw:EphemeralRawPayload;
 };
 
-// Persist verbatim encrypted HTTP 5xx request/response payloads for troubleshooting.
-export async function saveServerErrorSample(db:PrismaClient,input:ServerErrorSampleInput){
+async function saveFullRawSample(
+  db:PrismaClient,
+  prefix:"err5xx_"|"visit_",
+  maxPerEndpoint:number,
+  maxGlobal:number,
+  input:ServerErrorSampleInput,
+){
   const ttlDays=Math.max(1,Math.min(7,getVaultTtlDays()||7));
   const now=Date.now();
   const expiresAt=new Date(now+ttlDays*86400000);
@@ -38,14 +45,14 @@ export async function saveServerErrorSample(db:PrismaClient,input:ServerErrorSam
     responseStatus:input.raw.responseStatus||input.httpStatus,
   };
   const {iv,authTag,ciphertext}=encryptRawPayload(payload);
-  const id="err5xx_"+randomUUID();
+  const id=prefix+randomUUID();
   return db.$transaction(async tx=>{
-    const total=await tx.endpointSample.count({where:{id:{startsWith:"err5xx_"},expiresAt:{gt:new Date(now)}}});
-    if(total>=MAX_5XX_SAMPLES_GLOBAL){
+    const total=await tx.endpointSample.count({where:{id:{startsWith:prefix},expiresAt:{gt:new Date(now)}}});
+    if(total>=maxGlobal){
       const oldest=await tx.endpointSample.findMany({
-        where:{id:{startsWith:"err5xx_"}},
+        where:{id:{startsWith:prefix}},
         orderBy:[{createdAt:"asc"},{id:"asc"}],
-        take:total-MAX_5XX_SAMPLES_GLOBAL+1,
+        take:total-maxGlobal+1,
         select:{id:true},
       });
       if(oldest.length){
@@ -69,17 +76,27 @@ export async function saveServerErrorSample(db:PrismaClient,input:ServerErrorSam
       },
     });
     const rows=await tx.endpointSample.findMany({
-      where:{endpointId:input.endpointId,id:{startsWith:"err5xx_"},ciphertext:{not:null}},
+      where:{endpointId:input.endpointId,id:{startsWith:prefix},ciphertext:{not:null}},
       orderBy:[{createdAt:"desc"},{id:"desc"}],
       select:{id:true},
     });
-    if(rows.length>MAX_5XX_SAMPLES_PER_ENDPOINT){
+    if(rows.length>maxPerEndpoint){
       await tx.endpointSample.deleteMany({
-        where:{endpointId:input.endpointId,id:{in:rows.slice(MAX_5XX_SAMPLES_PER_ENDPOINT).map(r=>r.id)}},
+        where:{endpointId:input.endpointId,id:{in:rows.slice(maxPerEndpoint).map(r=>r.id)}},
       });
     }
     return id;
   });
+}
+
+// Persist verbatim encrypted HTTP 5xx request/response payloads for troubleshooting.
+export async function saveServerErrorSample(db:PrismaClient,input:ServerErrorSampleInput){
+  return saveFullRawSample(db,"err5xx_",MAX_5XX_SAMPLES_PER_ENDPOINT,MAX_5XX_SAMPLES_GLOBAL,input);
+}
+
+// Persist verbatim encrypted plaintext payloads for API asset access records.
+export async function saveVisitPlaintextSample(db:PrismaClient,input:ServerErrorSampleInput){
+  return saveFullRawSample(db,"visit_",MAX_VISIT_SAMPLES_PER_ENDPOINT,MAX_VISIT_SAMPLES_GLOBAL,input);
 }
 
 // Risk receipts go first. Allocate remaining slots across the batch, never in arrival order alone.

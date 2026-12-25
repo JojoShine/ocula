@@ -8,6 +8,7 @@ import { advisoryCatalogSchema, BUNDLED_CATALOG, mergeCatalogs } from "@/lib/cve
 import { loadActiveCatalog } from "@/lib/cve-catalog-store";
 import { syncLiveCveCatalog } from "@/lib/cve-sync";
 import { auditHostSoftware } from "@/lib/host-software-audit";
+import { buildPaginationMeta, parsePaginationParams } from "@/lib/pagination";
 import { activeHost } from "../host-query";
 
 export const runtime = "nodejs";
@@ -99,6 +100,31 @@ export async function GET(req: Request) {
     auditedHosts: rows.filter(r => Boolean(r.audit)).length,
   };
 
+  const searchParams = new URL(req.url).searchParams;
+  const filterMode = searchParams.get("filter") ?? "all";
+  const category = searchParams.get("category") ?? "";
+  const kw = (searchParams.get("q") ?? "").trim().toLowerCase();
+  const filtered = rows.filter(r => {
+    if (filterMode === "risk" && r.summary.total === 0) return false;
+    if (filterMode === "high" && r.summary.highest !== "critical" && r.summary.highest !== "high") return false;
+    if (filterMode === "cve" && !r.summary.advisories.some(a => (a.cveIds?.length ?? 0) > 0)) return false;
+    if (filterMode === "firmware" && !r.summary.advisories.some(a => a.category === "firmware")) return false;
+    if (filterMode === "middleware" && !r.summary.advisories.some(a => a.category === "middleware" || a.category === "container")) return false;
+    if (category && !r.summary.advisories.some(a => a.category === category)) return false;
+    if (kw) {
+      const hay = [
+        r.name, r.host, r.osName, r.kernel, ...r.tags,
+        ...r.summary.advisories.flatMap(a => [a.component, a.title, a.currentVersion, a.reason, ...(a.cveIds ?? [])]),
+        ...(r.audit?.components.flatMap(c => [c.name, c.version, c.detail ?? ""]) ?? []),
+      ].join(" ").toLowerCase();
+      if (!hay.includes(kw)) return false;
+    }
+    return true;
+  });
+  const { page, pageSize } = parsePaginationParams(searchParams, { defaultPageSize: 10, maxPageSize: 50 });
+  const pagination = buildPaginationMeta(filtered.length, page, pageSize);
+  const pagedRows = filtered.slice((pagination.page - 1) * pagination.pageSize, pagination.page * pagination.pageSize);
+
   return NextResponse.json({
     catalog: {
       version: catalog.version,
@@ -115,7 +141,8 @@ export async function GET(req: Request) {
       syncing: catalogState.syncing,
     },
     stats,
-    rows,
+    pagination,
+    rows: pagedRows,
   }, { headers: { "Cache-Control": "no-store" } });
 }
 
