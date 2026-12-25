@@ -28,31 +28,53 @@ export async function GET(req: Request) {
   const auth = await requireReadSession(req);
   if (!auth.ok) return auth.response;
 
-  const agents = await prisma.agentNode.findMany({
-    orderBy: [{ createdAt: "desc" }, { id: "asc" }],
-    select: {
-      id: true,
-      name: true,
-      tokenPrefix: true,
-      mode: true,
-      version: true,
-      status: true,
-      lastHeartbeatAt: true,
-      statsJson: true,
-      logCollection: true,
-      logDiscovery: true,
-      collectionPolicy: true,
-      flowEpoch:true,flowDNS:true,flowProcess:true,
-      createdAt: true,
-    },
-  });
+  const [agents, sshDevices] = await Promise.all([
+    prisma.agentNode.findMany({
+      orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+      select: {
+        id: true,
+        name: true,
+        tokenPrefix: true,
+        mode: true,
+        version: true,
+        status: true,
+        lastHeartbeatAt: true,
+        statsJson: true,
+        logCollection: true,
+        logDiscovery: true,
+        collectionPolicy: true,
+        flowEpoch:true,flowDNS:true,flowProcess:true,
+        createdAt: true,
+      },
+    }),
+    prisma.sshDevice.findMany({
+      where: { paused: false },
+      orderBy: [{ port: "asc" }, { id: "asc" }],
+      select: { id: true, name: true, host: true, port: true, username: true },
+    }),
+  ]);
+  const sshByHost = new Map<string, (typeof sshDevices)[number]>();
+  for (const dev of sshDevices) {
+    if (!sshByHost.has(dev.host)) sshByHost.set(dev.host, dev);
+  }
+  const matchSshDevice = (name: string, statsJson: unknown) => {
+    const hostObj = statsJson && typeof statsJson === "object" && !Array.isArray(statsJson)
+      ? (statsJson as { host?: { interfaceIp?: unknown } }).host : undefined;
+    const ifaceIp = typeof hostObj?.interfaceIp === "string" ? hostObj.interfaceIp.trim() : "";
+    if (ifaceIp && sshByHost.has(ifaceIp)) return sshByHost.get(ifaceIp)!;
+    const ipMatch = name.match(/\b(\d{1,3}(?:\.\d{1,3}){3})\b/);
+    if (ipMatch && sshByHost.has(ipMatch[1])) return sshByHost.get(ipMatch[1])!;
+    return null;
+  };
 
   const nowMs = Date.now();
   const items = agents.map(({logDiscovery,collectionPolicy,flowEpoch,...agent}) => {
     const inventory = discovery.safeParse(logDiscovery).data;
     const sources = collections(agent.logCollection);
+    const sshDevice = agent.status === "active" ? matchSshDevice(agent.name, agent.statsJson) : null;
     return {
       ...agent,
+      ...(sshDevice ? { sshDevice } : {}),
       logCollection: sources[0]??null,
       logCollections: sources,
       ...(agent.mode==="unified" ? {

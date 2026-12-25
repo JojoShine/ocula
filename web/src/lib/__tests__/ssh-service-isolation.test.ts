@@ -7,7 +7,7 @@ import { expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { sshDeployAgent, sshUninstallAgent, sshUpgradeAgent } from "../agent-deploy";
 
-const transport = vi.hoisted(() => ({ commands: [] as string[], uploadNumber: 0,upgradeCode:0 }));
+const transport = vi.hoisted(() => ({ commands: [] as string[], uploadNumber: 0, upgradeCode: 0, execStartOutput: "" }));
 
 vi.mock("ssh2", async () => {
   const { EventEmitter } = await import("node:events");
@@ -24,6 +24,7 @@ vi.mock("ssh2", async () => {
         const channel = Object.assign(new EventEmitter(), { stderr: new EventEmitter() });
         callback(null, channel);
         const output = command.includes("uname -s") ? "Linux|x86_64|0"
+          : command.includes("systemctl show -p ExecStart") ? transport.execStartOutput
           : command.includes("mktemp -d") ? `/tmp/ocula-agent.${String(++transport.uploadNumber).padStart(10, "0")}`
           : command.startsWith("systemctl is-active") ? "active"
           : command === "id -u" ? "0" : "";
@@ -117,5 +118,39 @@ it("checks release and checksum before upgrading only the selected service with 
     transport.upgradeCode=0;
     vi.unstubAllEnvs();
     await fs.rm(dir,{recursive:true,force:true});
+  }
+});
+
+it("detects custom systemd ExecStart binary/config path and preserves ownership, mode, and capabilities", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ocula-custom-upgrade-"));
+  vi.stubEnv("OCULA_AGENT_DIST_DIR", dir);
+  const payload = Buffer.from("fixture-unified-v2");
+  const name = "ocula-agent-linux-amd64";
+  const hash = createHash("sha256").update(payload).digest("hex");
+  const request = { host: "20.88.134.141", password: "fixture-only", agentId: "custom-141", release: "0.5.20" };
+  const node = { mode: "unified", version: "0.5.16", tokenHash: "b".repeat(64) };
+  try {
+    await fs.writeFile(path.join(dir, "version.txt"), request.release);
+    await fs.writeFile(path.join(dir, name), payload);
+    await fs.writeFile(path.join(dir, "checksums.sha256"), `${hash}  ${name}\n`);
+    transport.commands.length = 0;
+    transport.execStartOutput =
+      "{ path=/opt/ocula-haian-log/unified/ocula-agent ; argv[]=/opt/ocula-haian-log/unified/ocula-agent --config /opt/ocula-haian-log/unified/agent.json ; ignore_errors=no ; }";
+    const res = await sshUpgradeAgent(request, node);
+    expect(res.ok).toBe(true);
+    const joined = transport.commands.join("\n");
+    expect(joined).toContain("test -f /opt/ocula-haian-log/unified/agent.json");
+    expect(joined).toContain("test -x /opt/ocula-haian-log/unified/ocula-agent");
+    expect(joined).toContain("chown --reference=/opt/ocula-haian-log/unified/ocula-agent");
+    expect(joined).toContain("chmod --reference=/opt/ocula-haian-log/unified/ocula-agent");
+    expect(joined).toContain("getcap");
+    expect(joined).toContain("setcap");
+    expect(joined).toContain("systemctl restart ocula-agent-unified");
+    expect(joined).not.toContain("/usr/local/bin/ocula-agent-unified");
+    expect(joined).not.toContain("/etc/ocula/agent-unified.json");
+  } finally {
+    transport.execStartOutput = "";
+    vi.unstubAllEnvs();
+    await fs.rm(dir, { recursive: true, force: true });
   }
 });

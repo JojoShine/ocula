@@ -2,11 +2,12 @@
 
 import type { ReportingView } from "@/app/api/v1/agents/[id]/reporting/route";
 import { Fragment, useEffect, useRef, useState } from "react";
-import { Download, RefreshCw, ServerCog } from "lucide-react";
+import { ArrowUpCircle, Download, Loader2, RefreshCw, ServerCog } from "lucide-react";
 import { agentFilters as filters, flowWatch, nodeStatus, versionState, type NodeQuery, type NodeSummary } from "@/lib/agent-management";
 import { desiredPolicy, moduleStatus, type CollectionPolicy } from "@/lib/agent-policy";
 import { COLLECTION_STATUS, sourceStats } from "@/lib/agent-log-sources";
 import { hostSnapshot } from "@/lib/host-metrics";
+import { useReadOnly } from "@/lib/read-only";
 import { apiFetch, formatRelativeTime, type AgentNodeDTO } from "@/lib/ui-types";
 import { AgentPorts } from "./AgentPorts";
 import { DataTable } from "./ui/DataTable";
@@ -22,9 +23,36 @@ export function AgentNodes({sessionAgent,params,change,summary,agents,release,lo
   agents:AgentNodeDTO[];release:string|null;loading:boolean;refresh:()=>void;
   logs:(id:string)=>void;manage:(id?:string,upgrade?:boolean)=>void;download:()=>void;revoke:(id:string)=>void;
 }) {
+  const readOnly = useReadOnly();
   const [expanded,setExpanded]=useState(sessionAgent??"");
+  const [upgradingId,setUpgradingId]=useState<string|null>(null);
+  const [upgradeResult,setUpgradeResult]=useState<{ok:boolean;agentName:string;message:string}|null>(null);
   const {filter,query,size} = params;
   const rows=agents.map(agent=>({agent,...nodeStatus(agent,release,summary?.at??Date.now())}));
+
+  async function directUpgrade(agent:AgentNodeDTO) {
+    if (!release || !agent.sshDevice || upgradingId) return;
+    setUpgradingId(agent.id);
+    setUpgradeResult(null);
+    try {
+      const res = await apiFetch<{ok:boolean;error?:string;steps?:{step:string;ok:boolean;message:string}[]}>("/api/v1/agents/ssh-upgrade", {
+        method:"POST",
+        body:JSON.stringify({agentId:agent.id,release,sshDeviceId:agent.sshDevice.id}),
+      });
+      if (res.ok) {
+        const lastMsg = res.steps?.[res.steps.length - 1]?.message ?? `已升级至 v${release}，等待心跳确认版本`;
+        setUpgradeResult({ok:true,agentName:agent.name,message:lastMsg});
+        refresh();
+      } else {
+        setUpgradeResult({ok:false,agentName:agent.name,message:res.error ?? "升级失败，请检查目标主机连通性与权限"});
+      }
+    } catch (e) {
+      setUpgradeResult({ok:false,agentName:agent.name,message:e instanceof Error ? e.message : "升级请求失败"});
+    } finally {
+      setUpgradingId(null);
+    }
+  }
+
   return <div className="space-y-4 text-sm tabular-nums">
     <div className="grid grid-cols-3 gap-3 xl:grid-cols-6">
       {filters.map(f=><button key={f} aria-pressed={filter===f} onClick={()=>change({...params,filter:f,page:1})}
@@ -40,10 +68,18 @@ export function AgentNodes({sessionAgent,params,change,summary,agents,release,lo
         <div className="flex flex-wrap items-center gap-2">
           <button className={button} disabled={loading} onClick={refresh}><RefreshCw size={14}/>刷新</button>
           <button className={button} onClick={download}><Download size={14}/>{release?"安装包 v"+release:"安装包下载"}</button>
-          <button className="inline-flex items-center gap-2 rounded-lg bg-cyan-700 px-3 py-2 text-xs text-white hover:bg-cyan-600" onClick={()=>manage()}>
-            <ServerCog size={14}/>部署 Agent</button>
+          {!readOnly && <button className="inline-flex items-center gap-2 rounded-lg bg-cyan-700 px-3 py-2 text-xs text-white hover:bg-cyan-600" onClick={()=>manage()}>
+            <ServerCog size={14}/>部署 Agent</button>}
         </div>
       </div>
+      {upgradeResult && <div role={upgradeResult.ok?"status":"alert"} className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+        upgradeResult.ok
+          ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+          : "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+      }`}>
+        <span className="break-all"><strong>{upgradeResult.agentName}</strong>：{upgradeResult.message}</span>
+        <button className="shrink-0 underline opacity-80 hover:opacity-100" onClick={()=>setUpgradeResult(null)}>关闭</button>
+      </div>}
       <DataTable pagination={{page:summary?.page??1,pageSize:size,total:summary?.total??0}} label="Agent 节点" header={<>
         <th>节点 / 凭据前缀</th><th>连接 / 最近上报</th><th>运行版本</th><th>采集健康</th><th>已发送 / 排队</th><th>丢弃 / 失败批次</th><th className="text-right">操作</th>
       </>}>
@@ -66,11 +102,28 @@ export function AgentNodes({sessionAgent,params,change,summary,agents,release,lo
             {a.mode==="unified" && <button aria-expanded={expanded===a.id} className={button+" text-cyan-700 dark:text-cyan-300"}
               onClick={()=>setExpanded(expanded===a.id?"":a.id)}>{expanded===a.id?"收起设置":"采集设置"}</button>}
             {(a.mode==="logs" || a.mode==="unified") && <button className={button} onClick={()=>logs(a.id)}>日志源</button>}
-            {tags.includes("可升级") && <button className={button} onClick={()=>manage(a.id,true)}>升级</button>}
-            {managed && <button className={button} onClick={()=>manage(a.id)}>SSH 卸载</button>}
-            <ConfirmButton compact title="吊销探针凭据？" target={a.name+" · "+a.tokenPrefix}
+            {!readOnly && tags.includes("可升级") && release && a.sshDevice && (
+              <ConfirmButton
+                compact
+                disabled={upgradingId !== null}
+                title="一键升级此 Agent？"
+                target={`${a.name}（${a.sshDevice.username}@${a.sshDevice.host}:${a.sshDevice.port}）· ${a.version ?? "—"} → v${release}`}
+                description="将复用「主机设备」中已保存的 SSH 凭据，自动识别现有安装路径并保留原配置、权限与网络抓包能力后平滑重启服务，失败会自动回滚。"
+                confirmLabel="确认一键升级"
+                onConfirm={()=>directUpgrade(a)}
+              >
+                {upgradingId === a.id ? <><Loader2 size={12} className="animate-spin"/>升级中…</> : <><ArrowUpCircle size={12}/>一键升级</>}
+              </ConfirmButton>
+            )}
+            {!readOnly && tags.includes("可升级") && (
+              <button className={button} disabled={upgradingId !== null} onClick={()=>manage(a.id,true)}>
+                {a.sshDevice ? "SSH 升级" : "升级"}
+              </button>
+            )}
+            {!readOnly && managed && <button className={button} onClick={()=>manage(a.id)}>SSH 卸载</button>}
+            {!readOnly && <ConfirmButton compact title="吊销探针凭据？" target={a.name+" · "+a.tokenPrefix}
               description="吊销后无法继续上报心跳和采集数据，目标机上的服务会保留。" confirmLabel="吊销凭据"
-              onConfirm={()=>revoke(a.id)}>吊销</ConfirmButton>
+              onConfirm={()=>revoke(a.id)}>吊销</ConfirmButton>}
           </div>}</td>
         </tr>
           {expanded===a.id && a.mode==="unified" && a.status==="active" && <tr><td colSpan={7}>

@@ -109,12 +109,14 @@ export function SshDeployPanel({
   const [uninstallAgentId, setUninstallAgentId] = useState<string>("");
 
   const [confirmUninstall, setConfirmUninstall] = useState(false);
+  const [confirmSavedUpgrade, setConfirmSavedUpgrade] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [steps, setSteps] = useState<SshDeployStepDTO[]>([]);
   const [resultOk, setResultOk] = useState<boolean | null>(null);
   const [resultError, setResultError] = useState<string | null>(null);
   const upgrading=panelMode==="upgrade";
   const upgradeTarget=agents.find(a=>a.id===upgrade?.id);
+  const savedSsh = upgrading ? upgradeTarget?.sshDevice ?? null : null;
   const selectedUninstallMode = agents.find((agent) => agent.id === selectedUninstallAgentId)?.mode;
 
   useEffect(() => {
@@ -125,6 +127,12 @@ export function SshDeployPanel({
     if (upgrade) {
       setPanelMode("upgrade");
       setResultOk(null);setResultError(null);setSteps([]);
+      const target = agents.find((a) => a.id === upgrade.id);
+      if (target?.sshDevice) {
+        setHost(target.sshDevice.host);
+        setPort(String(target.sshDevice.port));
+        setUsername(target.sshDevice.username);
+      }
     } else if (selectedUninstallAgentId) {
       setUninstallAgentId(selectedUninstallAgentId);
       setUninstallMode(selectedUninstallMode === "unified" || selectedUninstallMode === "logs" || selectedUninstallMode === "proxy" || selectedUninstallMode === "mirror" ? selectedUninstallMode : "sniff");
@@ -133,7 +141,7 @@ export function SshDeployPanel({
       setResultOk(null);
       setResultError(null);
     }
-  }, [selectedUninstallAgentId, selectedUninstallMode, upgrade]);
+  }, [agents, selectedUninstallAgentId, selectedUninstallMode, upgrade]);
 
   const activeAgentOptions: SelectOption<string>[] = [
     { value: "", label: "仅卸载目标机服务（不吊销控制台 Token）" },
@@ -234,6 +242,33 @@ export function SshDeployPanel({
     }
   }
 
+  async function handleSavedDeviceUpgrade() {
+    if (!upgrade || !savedSsh) return;
+    setSubmitting(true);
+    setSteps([]);
+    setResultOk(null);
+    setResultError(null);
+    try {
+      const res = await apiFetch<SshUninstallResponse>("/api/v1/agents/ssh-upgrade", {
+        method: "POST",
+        body: JSON.stringify({
+          agentId: upgrade.id,
+          release: upgrade.release,
+          sshDeviceId: savedSsh.id,
+        }),
+      });
+      setSteps(res.steps ?? []);
+      setResultOk(res.ok);
+      setResultError(res.ok ? null : res.error ?? "SSH 升级失败，请检查步骤日志");
+      if (res.ok) onDeployedOrUninstalled();
+    } catch (err) {
+      setResultOk(false);
+      setResultError(err instanceof Error ? err.message : "SSH 升级请求失败");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   return (
     <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
       <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
@@ -322,7 +357,28 @@ export function SshDeployPanel({
             </div>
           </div>
         ) : upgrading ? (
-          <p className="break-all text-sm font-medium">{upgradeTarget?.name} · {upgradeTarget?.mode} · {upgradeTarget?.version} → {upgrade?.release}</p>
+          <div className="space-y-3">
+            <p className="break-all text-sm font-medium">{upgradeTarget?.name} · {upgradeTarget?.mode} · {upgradeTarget?.version} → {upgrade?.release}</p>
+            {savedSsh && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-300 bg-emerald-50/80 px-3 py-2.5 text-xs text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200">
+                <div className="min-w-0">
+                  <div className="font-medium">已匹配主机设备凭据：{savedSsh.name}</div>
+                  <div className="mt-0.5 text-emerald-700 dark:text-emerald-300">
+                    {savedSsh.username}@{savedSsh.host}:{savedSsh.port} · 无需重新输入密码，自动识别原安装路径并保留权限与抓包能力
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={submitting || resultOk === true}
+                  onClick={() => setConfirmSavedUpgrade(true)}
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-medium text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>一键直接升级</span>
+                </button>
+              </div>
+            )}
+          </div>
         ) : (
           <div className="grid min-w-0 gap-3 sm:grid-cols-2">
             <div>
@@ -559,6 +615,9 @@ export function SshDeployPanel({
           </button>
         </div>
       </form>
+      {confirmSavedUpgrade && upgrading && savedSsh && <ConfirmDialog title="使用已纳管主机凭据升级？" target={`${upgradeTarget?.name} · ${savedSsh.username}@${savedSsh.host}:${savedSsh.port} · v${upgrade?.release}`}
+        description="将复用「主机设备」已保存的 SSH 凭据，自动识别现有安装路径并保留原配置、文件权限与网络抓包能力后平滑重启服务，失败会自动回滚。"
+        confirmLabel="确认升级" onDismiss={()=>setConfirmSavedUpgrade(false)} onConfirm={()=>void handleSavedDeviceUpgrade()}/>}
       {confirmUninstall && upgrading && <ConfirmDialog title="升级此 Agent？" target={upgradeTarget?.name+" · "+host.trim()+" · "+upgrade?.release}
         description="替换所选采集服务的程序，保留配置与凭据。重启期间采集可能短暂中断。"
         confirmLabel="确认升级" onDismiss={()=>setConfirmUninstall(false)} onConfirm={()=>void handleMaintenance()}/>}

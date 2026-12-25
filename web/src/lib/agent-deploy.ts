@@ -713,6 +713,12 @@ export function connectSsh(config: ConnectConfig): Promise<Client> {
       }
     }, SSH_TIMEOUT_MS);
 
+    if (config.password) {
+      conn.on("keyboard-interactive", (_name, _instructions, _lang, prompts, finish) => {
+        finish(prompts.map(() => String(config.password ?? "")));
+      });
+    }
+
     conn
       .once("ready", () => {
         if (!settled) {
@@ -730,6 +736,7 @@ export function connectSsh(config: ConnectConfig): Promise<Client> {
       })
       .connect({
         ...config,
+        ...(config.password ? { tryKeyboard: true } : {}),
         readyTimeout: SSH_TIMEOUT_MS,
       });
   });
@@ -1126,6 +1133,25 @@ export async function sshUninstallAgent(
   }
 }
 
+const SAFE_ABS_PATH_RE = /^\/[a-zA-Z0-9._/-]{1,256}$/;
+function parseSafeAbsPath(raw?: string | null): string | null {
+  if (!raw) return null;
+  const cleaned = raw.trim().replace(/^["']|["']$/g, "");
+  if (!SAFE_ABS_PATH_RE.test(cleaned) || cleaned.includes("..")) return null;
+  return cleaned;
+}
+
+function parseSystemdExecStart(output: string): { bin: string | null; config: string | null } {
+  const pathMatch = /(?:^|[\s{;])path=([^\s;]+)/.exec(output);
+  const argvMatch = /argv\[\]=([^;]+)/.exec(output);
+  const rawCmd = argvMatch ? argvMatch[1].trim() : output.trim();
+  const firstToken = rawCmd.split(/\s+/)[0] ?? "";
+  const bin = parseSafeAbsPath(pathMatch?.[1]) ?? parseSafeAbsPath(firstToken);
+  const cfgMatch = /--config(?:=|\s+)([^\s;]+)/.exec(rawCmd);
+  const config = parseSafeAbsPath(cfgMatch?.[1]);
+  return { bin, config };
+}
+
 export const upgradeRequest=SshConnectionBaseSchema.extend({
   agentId:z.string().trim().min(1).max(128),
   release:z.string().regex(/^\d{1,8}\.\d{1,8}\.\d{1,8}$/),
@@ -1133,7 +1159,7 @@ export const upgradeRequest=SshConnectionBaseSchema.extend({
 
 export async function sshUpgradeAgent(input:z.input<typeof upgradeRequest>,node:{
   tokenHash:string; mode:string; version:string|null;
-}):Promise<SshDeployResult> {
+}, sshOptions?: { fingerprint?: string }):Promise<SshDeployResult> {
   const parsed=upgradeRequest.parse(input);
   const mode=AgentModeSchema.safeParse(node.mode);
   const steps:SshDeployStep[]=[];
@@ -1142,13 +1168,21 @@ export async function sshUpgradeAgent(input:z.input<typeof upgradeRequest>,node:
   if (versionState(node.version,parsed.release)!=="可升级" || await releaseVersion()!==parsed.release)
     return fail("目标版本无效或安装包已更新，请刷新列表");
   const service=getSshAgentService(mode.data);
-  const bin=service.binary;
+  let bin=service.binary;
+  let configPath=service.config;
   let conn:Client|undefined;
   let dir:string|undefined;
   try {
-    conn=await connectSsh(buildSshConnectConfig(parsed));
+    const connectCfg = buildSshConnectConfig(parsed);
+    if (sshOptions?.fingerprint) {
+      connectCfg.hostVerifier = (raw: Buffer) => {
+        const fp = "SHA256:" + crypto.createHash("sha256").update(raw).digest("base64").replace(/=+$/, "");
+        return fp === sshOptions.fingerprint;
+      };
+    }
+    conn=await connectSsh(connectCfg);
     const probe=await execRemote(conn,'printf "%s|%s|%s" "$(uname -s)" "$(uname -m)" "$(id -u)"');
-    if (probe.code!==0) return fail("无法确认平台");
+    if (probe.code!==0) return fail("无法确认目标机平台与权限");
     const [os,arch,uid]=probe.stdout.split("|");
     const platform=normalizeRemotePlatform(os,arch);
     const linux=platform.os==="linux";
@@ -1157,28 +1191,55 @@ export async function sshUpgradeAgent(input:z.input<typeof upgradeRequest>,node:
     const binary=await readAgentBinary(platform.os,platform.arch);
     const expected=(await readChecksumsMap(binary.distRoot)).get(binary.filename);
     if (expected!==binary.sha256) return fail("安装包缺少可信校验值或文件已变更");
+    if (linux) {
+      const unitExec = await execRemote(conn, `${run}systemctl show -p ExecStart --value ${service.name} 2>/dev/null || true`);
+      if (unitExec.code === 0 && unitExec.stdout) {
+        const detected = parseSystemdExecStart(unitExec.stdout);
+        if (detected.bin) bin = detected.bin;
+        if (detected.config) configPath = detected.config;
+      }
+    }
     // Only the digest is compared on the target. Never return configuration or credentials to the client.
     const check=await execRemote(conn,[
-      `test "$(${run}awk -F'"' '$2=="token" {printf "%s",$4}' ${service.config} | ${digest} | cut -d' ' -f1)" = '${node.tokenHash}'`,
+      `${run}test -f ${configPath}`,
+      `${run}test -x ${bin}`,
+      `test "$(${run}sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' ${configPath} | head -n 1 | tr -d '\\r\\n' | ${digest} | cut -d' ' -f1)" = '${node.tokenHash}'`,
       `test "$(${run}${bin} --version)" = 'ocula-agent ${node.version?.replace(/^v/,"")}'`,
       ...(linux?[`${run}systemctl is-active --quiet ${service.name}`]:[]),
     ].join(" && "));
-    if (check.code!==0) return fail("请检查目标机、节点身份、已安装版本、服务状态及权限");
-    steps.push({step:"核对节点与版本",ok:true,message:binary.filename+" · "+node.version+" → "+parsed.release});
+    if (check.code!==0) {
+      return fail(`节点核对未通过（程序 ${bin}，配置 ${configPath}，服务 ${service.name}），请确认节点身份、版本、服务运行状态及权限`);
+    }
+    steps.push({step:"核对节点与版本",ok:true,message:`${binary.filename} · ${node.version} → ${parsed.release}（${bin}）`});
     const staging=await execRemote(conn,"umask 077 && mktemp -d /tmp/ocula-agent.XXXXXXXXXX");
-    if (staging.code!==0 || !/^\/tmp\/ocula-agent\.[a-z0-9]{10}$/i.test(staging.stdout)) return fail("无法创建临时目录");
+    if (staging.code!==0 || !/^\/tmp\/ocula-agent\.[a-zA-Z0-9_-]{10}$/.test(staging.stdout)) return fail("无法在目标机创建临时目录");
     dir=staging.stdout;
     await sftpWriteBuffer(await openSftp(conn),dir+"/agent",binary.buffer,0o600);
     const lock=bin+".ocula-backup";
     const restart=linux?`${run}systemctl restart ${service.name} && sleep 2 && ${run}systemctl is-active --quiet ${service.name}`:"true";
-    // Keep the backup on the same filesystem and leave it in place if rollback fails.
+    // Keep the backup on the same filesystem, preserve owner/mode/file capabilities, and leave backup if rollback fails.
     const result=await execRemote(conn,`set -e
+PATH="$PATH:/usr/sbin:/sbin"
 ${run}mkdir -m 700 ${lock}
 trap '${run}rm -f ${lock}/next; ${run}rmdir ${lock} 2>/dev/null || true' EXIT
+CAPS=""
+GETCAP=$(command -v getcap 2>/dev/null || true)
+SETCAP=$(command -v setcap 2>/dev/null || true)
+if [ -n "$GETCAP" ]; then
+  CAPS=$(${run}"$GETCAP" ${bin} 2>/dev/null | sed -E 's|^[^[:space:]]+[[:space:]]+(=[[:space:]]+)?||' | tr -d '\\r\\n' || true)
+fi
 ${run}install -m 0755 ${dir}/agent ${lock}/next
+${run}chown --reference=${bin} ${lock}/next 2>/dev/null || true
+${run}chmod --reference=${bin} ${lock}/next 2>/dev/null || true
+if [ -n "$CAPS" ] && [ -n "$SETCAP" ]; then
+  ${run}"$SETCAP" "$CAPS" ${lock}/next
+fi
 test "$(${run}${digest} ${lock}/next | cut -d' ' -f1)" = '${expected}'
 test "$(${run}${lock}/next --version)" = 'ocula-agent ${parsed.release}'
-${run}cp -p ${bin} ${lock}/old
+${run}cp -a ${bin} ${lock}/old 2>/dev/null || ${run}cp -p ${bin} ${lock}/old
+if [ -n "$CAPS" ] && [ -n "$SETCAP" ]; then
+  ${run}"$SETCAP" "$CAPS" ${lock}/old 2>/dev/null || true
+fi
 ${run}mv -f ${lock}/next ${bin}
 if ${restart}; then
   ${run}rm -f ${lock}/old
@@ -1187,13 +1248,15 @@ else
   ${restart} || exit 43
   exit 42
 fi`);
-    if (result.code===42) return fail("新服务启动失败，已恢复旧版本");
+    if (result.code===42) return fail("新服务启动失败，已自动恢复旧版本");
     if (result.code===43) return fail("自动回滚未完成，请立即检查目标机服务与备份");
-    if (result.code!==0) return fail("安装校验或替换失败，请检查目标机权限与服务");
-    steps.push({step:"替换二进制",ok:true,message:linux?"校验通过，服务已重启，等待心跳确认版本":"文件已更新，请在 macOS 重启对应进程并等待心跳"});
+    if (result.code!==0) return fail(`安装校验或替换失败（exit ${result.code}）${result.stderr ? "：" + sanitizeSecretFromText(result.stderr.slice(0, 200), [parsed.password, parsed.privateKey, parsed.passphrase]) : ""}`);
+    steps.push({step:"替换二进制",ok:true,message:linux?"校验通过（已保留原路径、权限与网络抓包能力），服务已重启，等待心跳确认版本":"文件已更新，请在 macOS 重启对应进程并等待心跳"});
     return {ok:true,steps};
   } catch (err) {
-    return fail(err instanceof AgentBinaryError?"此平台的安装包不可用":"SSH 连接或升级中断，请核实远端版本和服务状态");
+    if (err instanceof AgentBinaryError) return fail("此平台的安装包不可用");
+    const detail = err instanceof Error ? sanitizeSecretFromText(err.message.slice(0, 180), [parsed.password, parsed.privateKey, parsed.passphrase]) : "";
+    return fail(`SSH 连接或升级中断${detail ? "（" + detail + "）" : ""}，请核实远端版本和服务状态`);
   } finally {
     if (conn && dir) {
       try { await execRemote(conn,`rm -f ${dir}/agent && rmdir ${dir}`); }

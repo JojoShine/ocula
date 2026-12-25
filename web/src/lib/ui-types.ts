@@ -471,6 +471,7 @@ export interface AgentNodeDTO {
   serviceCount?: number;
   flowEnabled?:boolean;flowDNS?:boolean;flowProcess?:boolean;
   collectionPolicy?: import("./agent-policy").CollectionPolicy;
+  sshDevice?: { id: string; name: string; host: string; port: number; username: string } | null;
   createdAt: string;
   online: boolean;
 }
