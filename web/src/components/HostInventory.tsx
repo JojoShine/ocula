@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { FileSpreadsheet, Search } from "lucide-react";
 import { apiFetch } from "@/lib/ui-types";
+import { useReadOnly } from "@/lib/read-only";
 import { describeFailure, describeDuration } from "@/lib/ssh-diagnostic";
 import { inventoryStatus, type HostEntry, type InventoryItem, type InventoryStatus } from "@/lib/host-inventory";
 import { HostTagEditor, HostTagList, HostTagSelect } from "./HostTags";
@@ -27,6 +28,7 @@ function tagsFor(item:InventoryItem) {
 export function HostInventory({refresh,canConnect,connect,detail}:{
   refresh:number;canConnect:boolean;connect:(entry:HostEntry)=>void;detail:(id:string)=>void;
 }){
+  const readOnly=useReadOnly();
   const [items,setItems]=useState<InventoryItem[]>();
   const [revision,reload]=useState(0);
   const [preview,setPreview]=useState<Preview>();
@@ -83,11 +85,11 @@ export function HostInventory({refresh,canConnect,connect,detail}:{
           <h3 className="font-semibold">主机台账 · {items?.length??"—"} 台</h3>
           <p className={muted}>按 IP 合并监控来源。导入只登记主机，不连接 SSH，不覆盖已有配置。</p>
         </div>
-        <label className={primary+" inline-flex cursor-pointer items-center gap-2 focus-within:ring-2"}>
+        {!readOnly && <label className={primary+" inline-flex cursor-pointer items-center gap-2 focus-within:ring-2"}>
           <FileSpreadsheet size={16}/>{busy?"正在处理…":"导入 Excel"}
           <input className="sr-only" type="file" accept=".xlsx" disabled={busy||!items}
             onChange={e=>{const file=e.target.files?.[0];e.target.value="";if(file) void read(file);}}/>
-        </label>
+        </label>}
       </div>
       <p className={muted}>首张表使用「IP」或「资产清单」列，每行一个 IPv4。可选「设备名称 / 业务名称」和「SSH 端口」（默认 22）。仅登记在用且无需回收的主机。每次最多 1000 台。</p>
       {preview && <div className="space-y-3 border-t border-slate-200 pt-3 dark:border-slate-700">
@@ -118,14 +120,14 @@ export function HostInventory({refresh,canConnect,connect,detail}:{
             {!p && <HostTagList tags={tagsFor(item)}/>}</div>
           <span className={colors[state]}>{state}</span>
           <div className="flex flex-wrap items-center gap-3 md:justify-end">
-            {p?<><button className={primary} disabled={!canConnect||busy} onClick={()=>connect(p)}>配置 SSH</button>
+            {p?(!readOnly && <><button className={primary} disabled={!canConnect||busy} onClick={()=>connect(p)}>配置 SSH</button>
               <ConfirmButton compact disabled={busy} title="移除待接入记录？" target={p.name+" · "+p.host}
-                description="仅移除这条登记，不操作目标主机。" confirmLabel="移除登记" onConfirm={()=>void save(p.id)}>移除</ConfirmButton></>:
+                description="仅移除这条登记，不操作目标主机。" confirmLabel="移除登记" onConfirm={()=>void save(p.id)}>移除</ConfirmButton></>):
               item.sources.map(s=><button key={s.id} className="rounded-lg border border-slate-300 px-3 py-2 hover:border-cyan-500 dark:border-slate-700"
                 onClick={()=>detail(s.id)}>{s.label} <span className={"text-xs "+colors[s.status]}>{s.status}</span></button>)}
           </div>
           {p && <div className="min-w-0 md:col-span-3">
-            <HostTagEditor id={"pending-"+p.id} tags={p.hostTags} options={tags} saved={()=>reload(n=>n+1)}/>
+            {readOnly ? <HostTagList tags={p.hostTags}/> : <HostTagEditor id={"pending-"+p.id} tags={p.hostTags} options={tags} saved={()=>reload(n=>n+1)}/>}
           </div>}
           {f && <p className="break-words text-xs leading-5 text-amber-700 dark:text-amber-300 md:col-span-3">
             <strong>最近接入失败</strong> · {new Date(f.at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai"})} · 端口 {f.port} · 耗时 {describeDuration(f.durationMs)}

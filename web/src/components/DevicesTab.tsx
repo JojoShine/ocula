@@ -239,20 +239,20 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
     {!readOnly && data && !data.publicKey && <p className="text-amber-500">请先为控制台配置设备加密密钥 OCULA_DEVICE_KEY_FILE。</p>}
     {!data ? !error && <p className={panel}>正在读取设备…</p> :
       id && !selected ? <p className={panel}>找不到这台设备，请返回列表查看其他设备。</p> :
-      form && !readOnly ? (ssh || data.publicKey) && <DeviceForm key={ssh?.id ?? "new"} pending={view.pending} item={ssh ?? null} publicKey={data.publicKey} close={saved=>{
+      form ? (!readOnly && (ssh || data.publicKey) ? <DeviceForm key={ssh?.id ?? "new"} pending={view.pending} item={ssh ?? null} publicKey={data.publicKey} close={saved=>{
         if (saved) change(n=>n+1);
         if (window.history.state?.oculaDeviceView?.device?.form) back();
-      }}/> :
-      selected ? <>
+      }}/> : <p className={panel}>当前为只读账号，不支持新增或编辑设备。</p>) :
+      selected ? <div key={selected.id} className="space-y-4">
         {ssh && <div className={muted+" space-y-2 break-all"}>
           <p>{ssh.username}@{ssh.host} · 端口 {ssh.port} · {ssh.authType==="password"?"密码":"密钥"} · 每 60 秒采集</p>
           {ssh.lastError && <p className="text-amber-500">{ssh.lastError}</p>}
         </div>}
-        {!readOnly && <HostTagEditor key={selected.id} id={selected.id} tags={selected.tags} options={data.availableTags} saved={()=>change(n=>n+1)}/>}
+        {!readOnly && <HostTagEditor id={selected.id} tags={selected.tags} options={data.availableTags} saved={()=>change(n=>n+1)}/>}
         <HostMetrics item={selected}/>
         <HostSoftwareCard sshId={ssh?.id} canAudit={ssh ? !ssh.paused : false} summary={selected.advisory} audit={selected.softwareAudit} onAudited={()=>change(n=>n+1)}/>
-        <HostHistory key={selected.id} id={selected.id} received={selected.received}/>
-      </> :
+        <HostHistory id={selected.id} received={selected.received}/>
+      </div> :
       subView==="versions" ? <HostVersionsPanel refresh={refresh} onSelectHost={id=>open({id},"")} onAudited={()=>change(n=>n+1)}/> :
       subView==="inventory" ? <HostInventory refresh={refresh} canConnect={!readOnly && !!data.publicKey}
         connect={pending=>{ if (!readOnly) open({form:true,pending},""); }} detail={id=>open({id},"")}/> :
