@@ -459,6 +459,15 @@ export function observedCredentialContext(event:Pick<IngestEvent,"rawPath"|"meth
     event.responseKeys,fields.reduce((sum,f)=>sum+f.matchedCount,0));
 }
 
+export function authTokenIssuancePath(path: string): boolean {
+  const clean = path.trim().split("?")[0]?.split("#")[0] ?? "";
+  if (!clean || /(?:unbind|export|list|bulk|batch|dump|debug|config)/i.test(clean)) return false;
+  return (
+    /(?:^|\/)(?:auth|login|signin|sign-in|signup|sign-up|register|token|oauth|session|refresh|authenticate)(?:\.do)?$/i.test(clean) ||
+    /(?:^|\/)(?:(?:register|sign[-_]?up|login|sign[-_]?in)(?:[-_](?:by[-_])?(?:phone|mobile|sms|email|code|password|account|wx|wechat|weixin|app|miniapp))|(?:phone|mobile|sms|email|account)[-_](?:register|sign[-_]?up|login|sign[-_]?in)|(?:refresh|renew)[-_](?:access[-_]?)?token|token[-_](?:refresh|renew))(?:\.do)?$/i.test(clean)
+  );
+}
+
 // Token issuance and signed downloads need context. Keep them reviewable;
 // a second credential or an unrelated field must still alert independently.
 export function credentialContext(method:string,path:string,status:number,types:string[],paths:string[],
@@ -469,10 +478,10 @@ export function credentialContext(method:string,path:string,status:number,types:
   if (types[0]==="jwt") {
     // A repeated token field or a collection is not a single session response.
     if (matchedCount!==paths.length || paths.length>2) return null;
-    if (paths.length===2 && (!paths.some(p=>/\.access_?token$/i.test(p)) ||
+    if (paths.length===2 && (!paths.some(p=>/\.(?:access_?)?token$/i.test(p)) ||
       !paths.some(p=>/\.refresh_?token$/i.test(p)) ||
       paths[0].slice(0,paths[0].lastIndexOf("."))!==paths[1].slice(0,paths[1].lastIndexOf(".")))) return null;
-    if (/\/(?:auth|oauth)\/(?:demo|access|refresh)[-_]token\/?$/i.test(path)) {
+    if (/\/(?:auth|oauth)\/(?:demo|access)[-_]token\/?$/i.test(path)) {
       const access=/^(\$(?:\.data)?)\.access_?token$/i.exec(paths[0]);
       if (method!=="POST" || status!==200 || paths.length!==1 || !access || !responseKeys.includes(paths[0]) ||
         /(?:unbind|export|list)/i.test(path)) return null;
@@ -482,15 +491,16 @@ export function credentialContext(method:string,path:string,status:number,types:
       return {confidence:"watch",reason:"令牌签发响应仅命中单个访问令牌，包含同层令牌类型和有效期。权限范围仍需单独核对。"};
     }
   }
-  const authEndpoint = /(?:^|\/)(?:auth|login|signin|sign-in|token|oauth|session|refresh|authenticate)(?:\.do)?$/i.test(path);
-  const pairedSession = paths.some(p=>/\.session\.access_?token$/i.test(p)) &&
+  const authEndpoint = authTokenIssuancePath(path);
+  const pairedSession = paths.some(p=>/\.session\.(?:access_?)?token$/i.test(p)) &&
     paths.some(p=>/\.session\.refresh_?token$/i.test(p));
   const issuancePath = /(?:^|\/)[^/]*(?:bind|verify|sign[-_]?in|login|oauth|session)[^/]*$/i.test(path) ||
     (pairedSession && /\/(?:bind|binding|userBind|accountBind)\/[^/]+$/i.test(path));
   if (types[0]==="jwt" && method==="POST" && (issuancePath || authEndpoint) && !/(?:unbind|export|list)/i.test(path) &&
     paths.every(p=>/^\$(?:\.data)?(?:\.session)?\.(?:access_?token|refresh_?token|token)$/i.test(p)) &&
+    !responseKeys.some(k=>k.includes("[") && /token$/i.test(k)) &&
     (authEndpoint || hasPasswordInput || pairedSession)) {
-    return {confidence:"watch",reason:"成功的身份验证或绑定请求返回会话令牌，仍需核对签发条件。"};
+    return {confidence:"watch",reason:"成功的身份验证、注册或令牌刷新请求返回会话令牌，仍需核对签发条件。"};
   }
   if ((types[0]==="aliyun_ak" || types[0]==="aws_ak") && snippet && !/accesskeysecret|secretkey|privatekey/i.test(snippet) &&
     paths.every(p=>/(?:photo|image|url|href|avatar|icon)$/i.test(p))) {

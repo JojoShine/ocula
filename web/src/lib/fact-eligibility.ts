@@ -2,7 +2,7 @@ import {gatewayRule} from "./alert-providers";
 import {externalRuleCode} from "./external-alerts";
 import type { Prisma } from "@prisma/client";
 import { ACTIVE_FACT_STATUSES } from "./governance";
-import { QUERY_RULE, HEADER_RULE, SHADOW_FLOW, PRACTICE_RULES, DATA_RULES, ATTACK_RULES, WEAK_RULE, codeLoginPath, codeBindingPath } from "./risk-review";
+import { QUERY_RULE, HEADER_RULE, SHADOW_FLOW, PRACTICE_RULES, DATA_RULES, ATTACK_RULES, WEAK_RULE, authTokenIssuancePath, codeLoginPath, codeBindingPath } from "./risk-review";
 import { TRAVERSAL_RULE } from "./attack-outcome";
 
 export { ACTIVE_FACT_STATUSES };
@@ -159,7 +159,7 @@ export function isBenignAuthJwtOnlyResponse(
   responseDataTypes: string[]
 ): boolean {
   const cleanPath = pathTemplate.trim().split("?")[0]?.split("#")[0] ?? "";
-  if (!cleanPath || !(AUTH_ISSUANCE_PATH_RE.test(cleanPath) || codeLoginPath(cleanPath) || codeBindingPath(cleanPath))) {
+  if (!cleanPath || !(AUTH_ISSUANCE_PATH_RE.test(cleanPath) || authTokenIssuancePath(cleanPath) || codeLoginPath(cleanPath) || codeBindingPath(cleanPath))) {
     return false;
   }
   const normalized = responseDataTypes

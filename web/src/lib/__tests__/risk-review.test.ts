@@ -106,6 +106,13 @@ it("limits signed download and session exceptions to the matching credential",()
   expect(check({image:"other",data:{image:url}})).toBeNull();
   expect(credentialContext("POST","/oauth/token",200,["jwt"],["$.access_token"],"",false)?.confidence).toBe("watch");
   expect(credentialContext("POST","/oauth/token",403,["jwt"],["$.access_token"],"",false)).toBeNull();
+  expect(credentialContext("POST","/ha_smart_city/wx/api/v1/auth/register-by-phone",200,["jwt"],["$.data.token","$.data.refreshToken"],"",false)?.confidence).toBe("watch");
+  expect(credentialContext("POST","/api/v1/auth/refresh-token",200,["jwt"],["$.data.token","$.data.refreshToken"],"",false)?.confidence).toBe("watch");
+  expect(credentialContext("POST","/api/v1/user/login-by-phone",200,["jwt"],["$.data.token","$.data.refreshToken"],"",false)?.confidence).toBe("watch");
+  expect(credentialContext("GET","/ha_smart_city/wx/api/v1/auth/register-by-phone",200,["jwt"],["$.data.token","$.data.refreshToken"],"",false)).toBeNull();
+  expect(credentialContext("POST","/ha_smart_city/wx/api/v1/auth/register-by-phone",200,["jwt","private_key"],["$.data.token","$.data.privateKey"],"",false)).toBeNull();
+  expect(credentialContext("POST","/api/v1/auth/export",200,["jwt"],["$.data.token","$.data.refreshToken"],"",false)).toBeNull();
+  expect(credentialContext("POST","/api/v1/auth/register-by-phone",200,["jwt"],["$.data.token","$.other.refreshToken"],"",false)).toBeNull();
 });
 
 it("reviews identifier-only history without removing independent exposures",()=>{

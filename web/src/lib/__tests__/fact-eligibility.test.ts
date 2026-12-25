@@ -152,6 +152,42 @@ describe("fact-eligibility", () => {
     expect(store.riskFacts.some((f) => f.ruleId === secretRule()?.id)).toBe(true);
   });
 
+  it("skips SECRET_KEY_RESPONSE_LEAK for POST /auth/register-by-phone returning token + refreshToken JWTs, but alerts on password/private_key leak", async () => {
+    const { db, store } = createMockDb();
+    const windowStore = new SlidingWindowStore();
+    const path = "/ha_smart_city/wx/api/v1/auth/register-by-phone";
+    const tokenFinding = { direction: "response_body", jsonPath: "$.data.token", dataType: "jwt", level: "L4", matchedCount: 1, maskedSample: "eyJ***" } as const;
+    const refreshFinding = { direction: "response_body", jsonPath: "$.data.refreshToken", dataType: "jwt", level: "L4", matchedCount: 1, maskedSample: "eyJ***" } as const;
+
+    await ingestEvents([
+      makeEvent({
+        method: "POST",
+        rawPath: path,
+        normalizedPath: path,
+        authType: "none",
+        findings: [tokenFinding, refreshFinding],
+      }),
+    ], { db, windowStore });
+
+    const secretRule = () => store.riskRules.find((r) => r.code === "SECRET_KEY_RESPONSE_LEAK");
+    const unauthRule = () => store.riskRules.find((r) => r.code === "UNAUTH_SENSITIVE_PLAINTEXT");
+    expect(store.riskFacts.some((f) => f.ruleId === secretRule()?.id)).toBe(false);
+    expect(store.riskFacts.some((f) => f.ruleId === unauthRule()?.id)).toBe(false);
+
+    // Same endpoint leaking a real password or private key must still raise SECRET_KEY_RESPONSE_LEAK
+    const pwdFinding = { direction: "response_body", jsonPath: "$.data.password", dataType: "password", level: "L4", matchedCount: 1, maskedSample: "secret***" } as const;
+    await ingestEvents([
+      makeEvent({
+        method: "POST",
+        rawPath: path,
+        normalizedPath: path,
+        authType: "none",
+        findings: [tokenFinding, refreshFinding, pwdFinding],
+      }),
+    ], { db, windowStore });
+    expect(store.riskFacts.some((f) => f.ruleId === secretRule()?.id && f.status === "open")).toBe(true);
+  });
+
   it("never reopens or clears excludedAt when matching traffic arrives for an already excluded fact", async () => {
     const { db, store } = createMockDb();
     const windowStore = new SlidingWindowStore();
