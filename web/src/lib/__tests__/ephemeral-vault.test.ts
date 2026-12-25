@@ -688,10 +688,10 @@ describe("ephemeral-vault.ts", () => {
     expect(fullDecrypted).toEqual(fullPacket);
     expect(fullDecrypted.responseBody?.length).toBe(24_576);
 
-    const huge = "A".repeat(150_000);
+    const huge = "A".repeat(1_100_000);
     const hugeBlob = encryptRawPayload({ responseBody: huge }, secret);
     const hugeDecrypted = decryptRawPayload(hugeBlob, secret);
-    expect(hugeDecrypted.responseBody?.length).toBe(131_072);
+    expect(hugeDecrypted.responseBody?.length).toBe(1_048_576);
   });
 
   it("getVaultTtlDays defaults to 30 days and supports 0 for permanent retention", () => {

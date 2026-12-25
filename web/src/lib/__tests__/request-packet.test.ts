@@ -205,7 +205,7 @@ describe("request packet preview", () => {
     expect(html).toContain("复制响应报文");
     expect(html).toContain("格式化 JSON");
     expect(html).toContain("展开全高");
-    expect(html).toContain("超过单条 128 KB 上限，已完整保留前段");
+    expect(html).toContain("超过单条 1 MB 上限，已完整保留前段");
     expect(html).toContain("Authorization: Bearer full-token-visible");
     expect(html).toContain("Cookie: ocula_sid=visible-cookie");
     expect(html).toContain("Set-Cookie: auth=fresh-cookie; HttpOnly");

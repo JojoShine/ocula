@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	DefaultMaxStreamBufBytes = 512 * 1024 // 512KB per direction
+	DefaultMaxStreamBufBytes = 2 * 1024 * 1024 // 2MB per direction
 	DefaultMaxTrackedFlows   = 512
 	DefaultFlowIdleTimeout   = 15 * time.Second
 	DefaultCleanupInterval   = 15 * time.Second

@@ -5,6 +5,7 @@ import {missingLabels} from "@/lib/packet-state";
 import type {PacketStatus} from "@/lib/packet-coverage";
 import {X} from "lucide-react";
 import {apiFetch,AUTH_TYPE_LABEL,formatDateTime,type RawHttpPacketDTO} from "@/lib/ui-types";
+import {useReadOnly} from "@/lib/read-only";
 import {RequestPacketView} from "./RequestPacketView";
 import { Pagination, PageViewport, usePageData } from "./ui/Pagination";
 
@@ -12,8 +13,8 @@ const tabs={packets:"留存报文",samples:"普通采样",evidence:"风险证据
 const labels={packet:"脱敏报文",fields:"业务字段",...missingLabels};
 type View=keyof typeof tabs;
 type Row={passwordCheck?:string|null;id:string;occurredAt:string;httpStatus:number|null;endpoint:{observedPort:number}}&(
-  {observedBy:string[];backendPath?:string|null;backendPort?:number|null;link?:{id:string;expiresAt:string|null;rule:string;authType:string;agent:{name:string}|null};bytes:number;sensitive:number;incomplete:boolean}|
-  {state:keyof typeof labels;authType:string;rule:string;agent:{name:string}|null;expiresAt?:string;
+  {observedBy:string[];backendPath?:string|null;backendPort?:number|null;link?:{id:string;expiresAt:string|null;rule:string;authType:string;agent:{name:string}|null;fullRaw?:boolean};bytes:number;sensitive:number;incomplete:boolean}|
+  {state:keyof typeof labels;authType:string;rule:string;agent:{name:string}|null;expiresAt?:string;fullRaw?:boolean;
    request?:RequestSummary});
 type RequestSummary={headerKeys?:string[];queryKeys?:string[];bodyPreview?:{shape?:string}};
 type Results={view:View;filtered?:number;linked?:boolean;page:number;counts:Record<View,number>;rows:Row[]};
@@ -75,14 +76,21 @@ function PacketDetail({row,url,endpoint}:{row:Row;url:string;endpoint:Props["end
   return <EndpointSnapshot key={row.id} row={row} url={url} endpoint={endpoint}/>;
 }
 
-export function EndpointSnapshot({row,url,endpoint}:{row:Extract<Row,{state:string}>;url:string;endpoint:Props["endpoint"]}){
+export function EndpointSnapshot({row,url,endpoint,preferRaw=false}:{row:Extract<Row,{state:string}>;url:string;endpoint:Props["endpoint"];preferRaw?:boolean}){
+  const readOnly=useReadOnly();
+  const is5xx=(row.httpStatus??0)>=500&&(row.httpStatus??0)<=599;
+  const fullRaw=Boolean(row.fullRaw||row.id.startsWith("err5xx_"));
+  const canRaw=fullRaw||is5xx;
+  const initialMode:"masked"|"raw"=!readOnly&&preferRaw&&canRaw?"raw":"masked";
   const [plain,setPlain]=useState<Packet>(),[preview,remember]=useState<Packet>(),[busy,wait]=useState(false),[error,fail]=useState("");
-  const [mode,changeMode]=useState<"masked"|"business"|"personal">("masked");
+  const [mode,changeMode]=useState<"masked"|"business"|"personal"|"raw">(initialMode);
   const [summary,setSummary]=useState<RequestSummary>();
   const business=mode!=="masked";
+  const isRawMode=mode==="raw";
   const shown=business?plain:preview;
   const paired=row.state==="packet";
   useEffect(()=>{
+    if(readOnly)return;
     if(!business&&(paired?preview:summary))return;
     const c=new AbortController();
     wait(true);fail("");
@@ -99,7 +107,7 @@ export function EndpointSnapshot({row,url,endpoint}:{row:Extract<Row,{state:stri
       .catch(e=>{if(!c.signal.aborted)fail(e instanceof Error?e.message:"报文读取失败");})
       .finally(()=>{if(!c.signal.aborted)wait(false);});
     return ()=>c.abort();
-  },[url,row.id,paired,business,mode,preview,summary]);
+  },[readOnly,url,row.id,paired,business,mode,preview,summary]);
   const request=preview?.request??summary??row.request??{};
   useEffect(()=>{
     if(!business)return;
@@ -108,33 +116,50 @@ export function EndpointSnapshot({row,url,endpoint}:{row:Extract<Row,{state:stri
     };
     const hidden=()=>{if(document.hidden&&business)hide();};
     const left=shown?.expiresAt?Date.parse(shown.expiresAt)-Date.now():Infinity;
-    const ms=Math.min(left,60000);
+    const timeout=isRawMode?300000:60000;
+    const ms=Math.min(left,timeout);
     const timer=window.setTimeout(hide,Math.max(0,ms));
     document.addEventListener("visibilitychange",hidden);
     return ()=>{window.clearTimeout(timer);document.removeEventListener("visibilitychange",hidden);};
-  },[business,shown]);
+  },[business,isRawMode,shown]);
   const credential=/password|passwd|pwd|token|cookie|authorization|secret|session|api[-_]?key|openid|jwt/i;
   const locations=[["请求头",request.headerKeys?.join(" ")],["查询参数",request.queryKeys?.join(" ")||preview?.packet.queryString],
     ["请求体",request.bodyPreview?.shape||preview?.packet.requestBody]].filter(([,value])=>value&&credential.test(value)).map(([label])=>label);
   const available=paired||row.state==="fields";
+  if(readOnly){
+    return <div className="space-y-2">
+      <p className="break-all">{row.rule} · {row.agent?.name??"历史节点"} · {AUTH_TYPE_LABEL[row.authType]??row.authType}</p>
+      <p className={muted}>当前为只读账号，查看完整请求/响应报文仅限管理员（查看行为将记录审计日志）。</p>
+    </div>;
+  }
   return <div className="space-y-3">
     <p className="break-all">{row.rule} · {row.agent?.name??"历史节点"} · {AUTH_TYPE_LABEL[row.authType]??row.authType}</p>
     <PasswordCheck status={row.passwordCheck}/>
     {!!locations.length&&<p className={muted}>凭据相关字段名出现在{locations.join("、")}。仅凭字段名无法判断密码强度或是否加密。</p>}
     {available?<div className="flex flex-wrap items-center gap-3">
-      <button className={control} aria-pressed={business} disabled={busy&&!business} onClick={()=>{
-        setPlain(undefined);fail("");wait(false);changeMode(business?"masked":"business");
-      }}>{business?"隐藏明文":"查看业务明文"}</button>
-      {paired&&!busy&&mode!=="personal"&&<button className={control} onClick={()=>{
+      {canRaw&&<button className={control} aria-pressed={isRawMode} disabled={busy&&!isRawMode} onClick={()=>{
+        setPlain(undefined);fail("");wait(false);changeMode(isRawMode?"masked":"raw");
+      }}>{isRawMode?"隐藏完整正文":"查看完整正文（排障）"}</button>}
+      {!fullRaw&&<button className={control} aria-pressed={business&&!isRawMode} disabled={busy&&!business} onClick={()=>{
+        setPlain(undefined);fail("");wait(false);changeMode(business&&!isRawMode?"masked":"business");
+      }}>{business&&!isRawMode?"隐藏明文":"查看业务明文"}</button>}
+      {!fullRaw&&paired&&!busy&&mode!=="personal"&&<button className={control} onClick={()=>{
         setPlain(undefined);fail("");changeMode("personal");
       }}>查看敏感业务字段</button>}
-      <span className={muted}>{paired?"可能包含手机号、身份证号和订单编号，仅限授权排查。":"仅显示允许的业务字段。"}查看留审计 · 60 秒后隐藏{row.expiresAt&&" · 保留至 "+formatDateTime(row.expiresAt)}</span>
+      <span className={muted}>
+        {isRawMode
+          ?"5xx 完整排障报文（含原始请求头与完整请求/响应正文）· 仅管理员可见 · 查看留审计 · 5 分钟后自动隐藏"
+          :fullRaw
+            ?"已加密留存 5xx 完整原始报文，仅管理员可查看，查看留审计"
+            :(paired?"可能包含手机号、身份证号和订单编号，仅限授权排查。":"仅显示允许的业务字段。")+"查看留审计 · 60 秒后隐藏"}
+        {row.expiresAt&&" · 保留至 "+formatDateTime(row.expiresAt)}
+      </span>
     </div>:<p className={muted}>{!available && labels[row.state]}。以下为已记录的脱敏结构。</p>}
     {busy&&<p>正在读取报文…</p>}
     {error&&<p role="alert" className="text-rose-500">{error}</p>}
     {!busy&&!error&&<RequestPacketView method={endpoint.method} path={endpoint.normalizedPath} httpStatus={row.httpStatus??undefined}
       request={request} rawPacket={paired?shown?.packet:null} maskedPacket={paired&&!business}
-      filteredPacket={paired&&business} businessPacket={!paired?shown?.packet:null}/> }
+      filteredPacket={paired&&business&&!isRawMode} businessPacket={!paired?shown?.packet:null}/> }
   </div>;
 }
 

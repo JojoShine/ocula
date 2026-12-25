@@ -5,8 +5,8 @@ import prisma from "./prisma";
 
 const DEFAULT_TTL_SEC = 30 * 60; // 30 minutes (legacy in-memory vault)
 const DEFAULT_MAX_ENTRIES = 500;
-const MAX_SNIPPET_LENGTH = 131_072;
-const MAX_PERSISTENT_FIELD_LENGTH = 131_072;
+const MAX_SNIPPET_LENGTH = 1_048_576;
+const MAX_PERSISTENT_FIELD_LENGTH = 1_048_576;
 const MAX_REQUEST_LINE_LENGTH = 8_192;
 const MAX_HEADERS_TOTAL_CHARS = 65_536;
 const MAX_HEADER_KEY_LENGTH = 256;

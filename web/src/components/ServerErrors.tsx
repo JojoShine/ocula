@@ -43,10 +43,10 @@ function Records({ep,query}:{ep:ErrorReport["items"][number];query:string}){
         <span className={muted}>{v.network?(v.log?"网络与日志已合并":"网络采集"):v.log?"访问日志":"访问摘要"} · {v.bytes.toLocaleString()} B</span>
         {v.folded&&<span className={muted}>双源配对 · 请求统计已剔除本条日志</span>}
         {v.paired&&<span className={muted}>双源配对 · 按本条网络记录计数</span>}
-        {v.packet?<button className={"ml-auto "+link} aria-expanded={opened===v.id} onClick={()=>open(opened===v.id?"":v.id)}>{opened===v.id?"收起报文":"查看本次报文"}</button>
+        {v.packet?<button className={"ml-auto "+link} aria-expanded={opened===v.id} onClick={()=>open(opened===v.id?"":v.id)}>{opened===v.id?"收起报文":v.packet.fullRaw?"查看完整报文":"查看本次报文"}</button>
           :<span className={"ml-auto "+muted}>{v.log&&!v.network?"日志未提供正文":"本次未留存报文或已过期"}</span>}
       </div>
-      {opened===v.id&&v.packet&&<EndpointSnapshot endpoint={ep} url={"/api/v1/endpoints/"+encodeURIComponent(ep.id)+"/packets"}
+      {opened===v.id&&v.packet&&<EndpointSnapshot preferRaw endpoint={ep} url={"/api/v1/endpoints/"+encodeURIComponent(ep.id)+"/packets"}
         row={{...v.packet,occurredAt:v.occurredAt,httpStatus:v.httpStatus,endpoint:ep,request:{},state:"packet"}}/>}
     </div>)}
     {data.totalPages>1&&<Pagination compact {...data} onPageChange={n=>{open("");turn(n);}}/>}

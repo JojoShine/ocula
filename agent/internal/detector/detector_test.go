@@ -510,6 +510,58 @@ func TestEphemeralRawToggleAndTruncation(t *testing.T) {
 	}
 }
 
+func TestServerError5xxPreservesFullEphemeralRawWithoutFindings(t *testing.T) {
+	largeBody := `{"code":500,"msg":"database timeout","detail":"` + strings.Repeat("x", 200*1024) + `"}`
+	reqBody := `{"orderNo":"ORD-500","action":"submit","payload":"{raw}%20data"}`
+	exchange := HTTPExchange{
+		Host:       "api.example.test",
+		Method:     "POST",
+		RawPath:    "/api/v1/orders/submit",
+		RawQuery:   "debug=1&token=raw-token-value",
+		StatusCode: 500,
+		RequestHeaders: http.Header{
+			"Content-Type":  {"application/json"},
+			"Authorization": {"Bearer raw-admin-token"},
+			"Cookie":        {"sid=raw-cookie-500"},
+		},
+		RequestBody: reqBody,
+		ResponseHeaders: http.Header{
+			"Content-Type": {"application/json"},
+			"X-Trace-Id":   {"trace-500-abc"},
+		},
+		ResponseBody:        largeBody,
+		ResponseBytes:       len(largeBody),
+		Salt:                "test-salt",
+		IncludeEphemeralRaw: true,
+	}
+
+	ev := BuildEvent(exchange)
+	if len(ev.Findings) != 0 || len(ev.SecuritySignals) != 0 {
+		t.Fatalf("expected clean 500 event without findings/signals, got findings=%d signals=%d", len(ev.Findings), len(ev.SecuritySignals))
+	}
+	if ev.EphemeralRaw == nil {
+		t.Fatal("expected HTTP 500 to populate full EphemeralRaw when IncludeEphemeralRaw is true")
+	}
+	if ev.EphemeralRaw.Truncated {
+		t.Fatal("expected 200KB 500 response body to remain untruncated under 1MB limit")
+	}
+	if ev.EphemeralRaw.RequestHeaders["Authorization"] != "Bearer raw-admin-token" || ev.EphemeralRaw.RequestHeaders["Cookie"] != "sid=raw-cookie-500" {
+		t.Fatalf("expected verbatim request headers on 500, got %+v", ev.EphemeralRaw.RequestHeaders)
+	}
+	if ev.EphemeralRaw.RequestBody != reqBody {
+		t.Fatalf("expected verbatim request body, got %q", ev.EphemeralRaw.RequestBody)
+	}
+	if ev.EphemeralRaw.ResponseBody != largeBody {
+		t.Fatalf("expected full 200KB response body, got len=%d want=%d", len(ev.EphemeralRaw.ResponseBody), len(largeBody))
+	}
+
+	exchange.IncludeEphemeralRaw = false
+	offEv := BuildEvent(exchange)
+	if offEv.EphemeralRaw != nil {
+		t.Fatalf("expected nil EphemeralRaw when IncludeEphemeralRaw is false, got %+v", offEv.EphemeralRaw)
+	}
+}
+
 func TestBuildEventTreatsMirroredCacheBusterAsMetadata(t *testing.T) {
 	const synthetic = "6000000000000000004"
 	if !IsValidBankCardLuhn(synthetic) {

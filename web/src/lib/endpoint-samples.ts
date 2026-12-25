@@ -2,14 +2,85 @@ import {randomUUID} from "node:crypto";
 import type {PrismaClient} from "@prisma/client";
 import type {z} from "zod";
 import type {BusinessRule} from "./business";
-import {encryptRawPayload,getVaultTtlDays} from "./ephemeral-vault";
+import {encryptRawPayload,getVaultTtlDays,type EphemeralRawPayload} from "./ephemeral-vault";
 import {packetAgent,packetScope,type riskPacket} from "./risk-packet";
 import {reportingCatalog} from "./agent-reporting";
 
 const minute=60000;
+const MAX_5XX_SAMPLES_PER_ENDPOINT=20;
+const MAX_5XX_SAMPLES_GLOBAL=5000;
 const successful=(status:number)=>status>=200 && status<300;
 export const sampleKey=(id:string,status:number)=>id+(successful(status)?":ok":":other");
 export type SampleCandidate={index:number;visitId:string;agentId:string;endpointId:string;occurredAt:Date;authType:string;httpStatus:number;passwordCheck?:string};
+export type ServerErrorSampleInput={
+  visitId:string;
+  agentId:string;
+  endpointId:string;
+  host:string;
+  occurredAt:Date;
+  authType:string;
+  httpStatus:number;
+  passwordCheck?:string;
+  raw:EphemeralRawPayload;
+};
+
+// Persist verbatim encrypted HTTP 5xx request/response payloads for troubleshooting.
+export async function saveServerErrorSample(db:PrismaClient,input:ServerErrorSampleInput){
+  const ttlDays=Math.max(1,Math.min(7,getVaultTtlDays()||7));
+  const now=Date.now();
+  const expiresAt=new Date(now+ttlDays*86400000);
+  const existingHeaders=input.raw.requestHeaders??{};
+  const hasHost=Object.keys(existingHeaders).some(k=>k.toLowerCase()==="host");
+  const payload:EphemeralRawPayload={
+    ...input.raw,
+    maskedOnly:undefined,
+    requestHeaders:hasHost?existingHeaders:{Host:input.host,...existingHeaders},
+    responseStatus:input.raw.responseStatus||input.httpStatus,
+  };
+  const {iv,authTag,ciphertext}=encryptRawPayload(payload);
+  const id="err5xx_"+randomUUID();
+  return db.$transaction(async tx=>{
+    const total=await tx.endpointSample.count({where:{id:{startsWith:"err5xx_"},expiresAt:{gt:new Date(now)}}});
+    if(total>=MAX_5XX_SAMPLES_GLOBAL){
+      const oldest=await tx.endpointSample.findMany({
+        where:{id:{startsWith:"err5xx_"}},
+        orderBy:[{createdAt:"asc"},{id:"asc"}],
+        take:total-MAX_5XX_SAMPLES_GLOBAL+1,
+        select:{id:true},
+      });
+      if(oldest.length){
+        await tx.endpointSample.deleteMany({where:{id:{in:oldest.map(o=>o.id)}}});
+      }
+    }
+    await tx.endpointSample.create({
+      data:{
+        id,
+        visitId:input.visitId,
+        endpointId:input.endpointId,
+        agentId:input.agentId,
+        authType:input.authType,
+        httpStatus:input.httpStatus,
+        occurredAt:input.occurredAt,
+        expiresAt,
+        passwordCheck:input.passwordCheck,
+        iv,
+        authTag,
+        ciphertext,
+      },
+    });
+    const rows=await tx.endpointSample.findMany({
+      where:{endpointId:input.endpointId,id:{startsWith:"err5xx_"},ciphertext:{not:null}},
+      orderBy:[{createdAt:"desc"},{id:"desc"}],
+      select:{id:true},
+    });
+    if(rows.length>MAX_5XX_SAMPLES_PER_ENDPOINT){
+      await tx.endpointSample.deleteMany({
+        where:{endpointId:input.endpointId,id:{in:rows.slice(MAX_5XX_SAMPLES_PER_ENDPOINT).map(r=>r.id)}},
+      });
+    }
+    return id;
+  });
+}
 
 // Risk receipts go first. Allocate remaining slots across the batch, never in arrival order alone.
 export async function reserveSamples(db:PrismaClient,events:SampleCandidate[],limit:number){
@@ -17,7 +88,7 @@ export async function reserveSamples(db:PrismaClient,events:SampleCandidate[],li
   const candidates=events.filter(e=>Math.abs(+e.occurredAt-now)<=5*minute);
   if(!candidates.length||limit<1)return [];
   const ids=candidates.map(e=>e.endpointId);
-  const active={expiresAt:{gt:new Date(now)}};
+  const active={id:{startsWith:"sample_"},expiresAt:{gt:new Date(now)}};
   const recent={...active,endpointId:{in:ids},createdAt:{gt:new Date(now-15*minute)}};
   if(ids.length===1){
     const ok={gte:200,lt:300};
@@ -67,7 +138,7 @@ export async function attachSample(db:PrismaClient,agentId:string,id:string,pack
     const saved=await tx.endpointSample.updateMany({where:{id,agentId,ciphertext:null,expiresAt:{gt:new Date()}},
       data:{iv,authTag,ciphertext,expiresAt}});
     if(!saved.count)return false;
-    const rows=await tx.endpointSample.findMany({where:{endpointId,ciphertext:{not:null}},orderBy:[{createdAt:"desc"},{id:"desc"}],select:{id:true,httpStatus:true}});
+    const rows=await tx.endpointSample.findMany({where:{endpointId,id:{startsWith:"sample_"},ciphertext:{not:null}},orderBy:[{createdAt:"desc"},{id:"desc"}],select:{id:true,httpStatus:true}});
     // Keep the latest of each class even during a run of consecutive failures.
     if(rows.length>3){
       const keep=new Set(rows.slice(0,2).map(x=>x.id));

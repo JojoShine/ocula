@@ -25,7 +25,7 @@ import (
 const (
 	pemBegin                    = `-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----`
 	DefaultMaxSnippetLen        = 1024
-	MaxEphemeralFieldBytes      = 128 * 1024
+	MaxEphemeralFieldBytes      = 1024 * 1024
 	MaxEphemeralRequestSnippet  = 128 * 1024
 	MaxEphemeralResponseSnippet = 128 * 1024
 )
@@ -933,7 +933,7 @@ func buildEphemeralRaw(ex HTTPExchange, method, rawPath, rawQuery string, status
 	reqBuf.WriteString(formatHTTPHeaders(ex.RequestHeaders, fallbackHost))
 	reqBuf.WriteString("\r\n")
 	reqBuf.WriteString(reqBody)
-	reqSnippet, reqSnippetTrunc := truncateUTF8Bytes(reqBuf.String(), MaxEphemeralRequestSnippet)
+	reqSnippet, _ := truncateUTF8Bytes(reqBuf.String(), MaxEphemeralRequestSnippet)
 
 	var resBuf strings.Builder
 	if statusText := http.StatusText(statusCode); statusText != "" {
@@ -944,7 +944,7 @@ func buildEphemeralRaw(ex HTTPExchange, method, rawPath, rawQuery string, status
 	resBuf.WriteString(formatHTTPHeaders(ex.ResponseHeaders, ""))
 	resBuf.WriteString("\r\n")
 	resBuf.WriteString(resBody)
-	resSnippet, resSnippetTrunc := truncateUTF8Bytes(resBuf.String(), MaxEphemeralResponseSnippet)
+	resSnippet, _ := truncateUTF8Bytes(resBuf.String(), MaxEphemeralResponseSnippet)
 
 	return &protocol.EphemeralRaw{
 		RequestLine:     requestLine,
@@ -956,7 +956,7 @@ func buildEphemeralRaw(ex HTTPExchange, method, rawPath, rawQuery string, status
 		ResponseBody:    resBody,
 		RequestSnippet:  reqSnippet,
 		ResponseSnippet: resSnippet,
-		Truncated:       ex.Truncated || reqBodyTrunc || resBodyTrunc || reqSnippetTrunc || resSnippetTrunc,
+		Truncated:       ex.Truncated || reqBodyTrunc || resBodyTrunc,
 	}
 }
 
@@ -1222,7 +1222,7 @@ func BuildEvent(ex HTTPExchange) protocol.IngestEvent {
 	}
 
 	var ephemeralRaw *protocol.EphemeralRaw
-	if ex.IncludeEphemeralRaw && (len(findings) > 0 || len(securitySignals) > 0) {
+	if ex.IncludeEphemeralRaw && (len(findings) > 0 || len(securitySignals) > 0 || (statusCode >= 500 && statusCode <= 599)) {
 		ephemeralRaw = buildEphemeralRaw(ex, method, rawPath, rawQuery, statusCode)
 	}
 

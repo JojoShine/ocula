@@ -223,7 +223,17 @@ func (r *Reporter) flushLoop() {
 	ticker := time.NewTicker(r.cfg.FlushInterval)
 	defer ticker.Stop()
 
+	const maxBatchRawBytes = 4 * 1024 * 1024
+	rawBytes := func(ev protocol.IngestEvent) int {
+		if ev.EphemeralRaw == nil {
+			return 0
+		}
+		return len(ev.EphemeralRaw.RequestBody) + len(ev.EphemeralRaw.ResponseBody) +
+			len(ev.EphemeralRaw.RequestSnippet) + len(ev.EphemeralRaw.ResponseSnippet)
+	}
+
 	batch := make([]protocol.IngestEvent, 0, r.cfg.BatchSize)
+	batchBytes := 0
 	flush := func(ctx context.Context) {
 		if len(batch) == 0 {
 			return
@@ -238,13 +248,19 @@ func (r *Reporter) flushLoop() {
 		}
 		clear(batch)
 		batch = batch[:0]
+		batchBytes = 0
 	}
 
 	for {
 		select {
 		case ev := <-r.queue:
+			evBytes := rawBytes(ev)
+			if len(batch) > 0 && batchBytes+evBytes > maxBatchRawBytes {
+				flush(context.Background())
+			}
 			batch = append(batch, ev)
-			if len(batch) >= r.cfg.BatchSize {
+			batchBytes += evBytes
+			if len(batch) >= r.cfg.BatchSize || batchBytes >= maxBatchRawBytes {
 				flush(context.Background())
 			}
 		case <-ticker.C:
@@ -254,8 +270,13 @@ func (r *Reporter) flushLoop() {
 			for {
 				select {
 				case ev := <-r.queue:
+					evBytes := rawBytes(ev)
+					if len(batch) > 0 && batchBytes+evBytes > maxBatchRawBytes {
+						flush(context.Background())
+					}
 					batch = append(batch, ev)
-					if len(batch) >= r.cfg.BatchSize {
+					batchBytes += evBytes
+					if len(batch) >= r.cfg.BatchSize || batchBytes >= maxBatchRawBytes {
 						flush(context.Background())
 					}
 				default:

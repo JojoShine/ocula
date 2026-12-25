@@ -81,12 +81,12 @@ export const EphemeralRawSchema = z.object({
   requestLine: z.string().max(8192).optional(),
   requestHeaders: z.record(z.string().max(256), z.string().max(16384)).optional(),
   queryString: z.string().max(16384).optional(),
-  requestBody: z.string().max(262144).optional(),
+  requestBody: z.string().max(1_048_576).optional(),
   responseStatus: z.number().int().min(0).max(999).optional(),
   responseHeaders: z.record(z.string().max(256), z.string().max(16384)).optional(),
-  responseBody: z.string().max(262144).optional(),
-  requestSnippet: z.string().max(262144).optional(),
-  responseSnippet: z.string().max(262144).optional(),
+  responseBody: z.string().max(1_048_576).optional(),
+  requestSnippet: z.string().max(1_048_576).optional(),
+  responseSnippet: z.string().max(1_048_576).optional(),
   truncated: z.boolean().optional(),
 });
 export type EphemeralRaw = z.infer<typeof EphemeralRawSchema>;
