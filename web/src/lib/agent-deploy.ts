@@ -1144,7 +1144,7 @@ function parseSafeAbsPath(raw?: string | null): string | null {
 function parseSystemdExecStart(output: string): { bin: string | null; config: string | null } {
   const pathMatch = /(?:^|[\s{;])path=([^\s;]+)/.exec(output);
   const argvMatch = /argv\[\]=([^;]+)/.exec(output);
-  const rawCmd = argvMatch ? argvMatch[1].trim() : output.trim();
+  const rawCmd = argvMatch ? argvMatch[1].trim() : output.replace(/^ExecStart=/, "").trim();
   const firstToken = rawCmd.split(/\s+/)[0] ?? "";
   const bin = parseSafeAbsPath(pathMatch?.[1]) ?? parseSafeAbsPath(firstToken);
   const cfgMatch = /--config(?:=|\s+)([^\s;]+)/.exec(rawCmd);
@@ -1192,7 +1192,7 @@ export async function sshUpgradeAgent(input:z.input<typeof upgradeRequest>,node:
     const expected=(await readChecksumsMap(binary.distRoot)).get(binary.filename);
     if (expected!==binary.sha256) return fail("安装包缺少可信校验值或文件已变更");
     if (linux) {
-      const unitExec = await execRemote(conn, `${run}systemctl show -p ExecStart --value ${service.name} 2>/dev/null || true`);
+      const unitExec = await execRemote(conn, `${run}systemctl show -p ExecStart ${service.name} 2>/dev/null || true`);
       if (unitExec.code === 0 && unitExec.stdout) {
         const detected = parseSystemdExecStart(unitExec.stdout);
         if (detected.bin) bin = detected.bin;

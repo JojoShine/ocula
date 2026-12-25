@@ -135,10 +135,12 @@ it("detects custom systemd ExecStart binary/config path and preserves ownership,
     await fs.writeFile(path.join(dir, "checksums.sha256"), `${hash}  ${name}\n`);
     transport.commands.length = 0;
     transport.execStartOutput =
-      "{ path=/opt/ocula-haian-log/unified/ocula-agent ; argv[]=/opt/ocula-haian-log/unified/ocula-agent --config /opt/ocula-haian-log/unified/agent.json ; ignore_errors=no ; }";
+      "ExecStart={ path=/opt/ocula-haian-log/unified/ocula-agent ; argv[]=/opt/ocula-haian-log/unified/ocula-agent --config /opt/ocula-haian-log/unified/agent.json ; ignore_errors=no ; }";
     const res = await sshUpgradeAgent(request, node);
     expect(res.ok).toBe(true);
     const joined = transport.commands.join("\n");
+    expect(joined).toContain("systemctl show -p ExecStart ocula-agent-unified");
+    expect(joined).not.toContain("--value");
     expect(joined).toContain("test -f /opt/ocula-haian-log/unified/agent.json");
     expect(joined).toContain("test -x /opt/ocula-haian-log/unified/ocula-agent");
     expect(joined).toContain("chown --reference=/opt/ocula-haian-log/unified/ocula-agent");
