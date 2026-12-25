@@ -1,16 +1,17 @@
 "use client";
 
 import { AlertMailSettings } from "./AlertMailSettings";
+import { useReadOnly } from "@/lib/read-only";
 
 import { useEffect, useState } from "react";
-import { Activity, BellRing, RefreshCw, Server, ShieldAlert, SlidersHorizontal } from "lucide-react";
+import { Activity, ArrowUpRight, BellRing, RefreshCw, Server, ShieldAlert, SlidersHorizontal } from "lucide-react";
 import { Input } from "./ui/Input";
 import { DataTable } from "./ui/DataTable";
 import { Pagination } from "./ui/Pagination";
 import { apiFetch, formatDateTime, type Severity } from "@/lib/ui-types";
 import { labels, resources, type Limits } from "@/lib/host-history";
 
-const statuses = {active:"进行中",unlinked:"未关联事件",pending:"待确认",confirmed:"已确认",resolved:"已恢复 / 已修复"};
+const statuses = {active:"进行中",unlinked:"未关联事件",pending:"待确认",confirmed:"已确认",resolved:"已恢复"};
 const levels = {critical:"严重",high:"高危",medium:"中危",low:"低危"};
 type Row = {
   id:string; deviceId?:string; monitorId?:string; title:string; name:string; severity:Severity; status:keyof typeof statuses;
@@ -22,7 +23,8 @@ const panel = "rounded-xl border bg-white dark:bg-slate-900 ";
 const border = "border-slate-200 dark:border-slate-800";
 const button = "inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-sm hover:border-cyan-500 disabled:opacity-50 dark:border-slate-700";
 
-export function AlertsTab({onDevice,onFact,onService,unlinked}:{unlinked?:boolean;onService:(id:string)=>void;onDevice:(id:string)=>void;onFact:(id:string)=>void}) {
+export function AlertsTab({onDevice,onFact,onOpenFacts,onService,unlinked}:{unlinked?:boolean;onService:(id:string)=>void;onDevice:(id:string)=>void;onFact:(id:string)=>void;onOpenFacts?:()=>void}) {
+  const readOnly = useReadOnly();
   const [source,choose] = useState("all");
   const [status,filter] = useState(unlinked?"unlinked":"active");
   const [page,turn] = useState(1);
@@ -55,25 +57,34 @@ export function AlertsTab({onDevice,onFact,onService,unlinked}:{unlinked?:boolea
     finally { setBusy(false); }
   }
   const counts = [
-    ["all","全部进行中",data && data.hostCount+data.apiCount+data.serviceCount,BellRing],
+    ["all","全部运行告警",data && data.hostCount+data.serviceCount,BellRing],
     ["host","主机告警",data?.hostCount,Server],
     ["service","服务监控",data?.serviceCount,Activity],
-    ["api","API 风险",data?.apiCount,ShieldAlert],
   ] as const;
   return <section className="min-w-0 space-y-4 text-sm tabular-nums">
-    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-4">{counts.map(([id,label,count,Icon])=>
-      <button key={id} aria-pressed={source===id} onClick={()=>{choose(id);turn(1);if(status!=="unlinked")filter("active");}}
-        className={panel+" p-3 text-left sm:p-4 "+(source===id?"border-cyan-500 ring-1 ring-inset ring-cyan-500":border+" hover:border-cyan-500")}>
-        <span className={muted+" flex items-center gap-2"}><Icon size={16} className="hidden text-cyan-600 dark:text-cyan-400 sm:block"/>{label}</span>
-        <strong className="mt-2 block text-2xl">{count??"—"}</strong>
-      </button>)}</div>
+    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-4">
+      {counts.map(([id,label,count,Icon])=>
+        <button key={id} aria-pressed={source===id} onClick={()=>{choose(id);turn(1);if(status!=="unlinked")filter("active");}}
+          className={panel+" p-3 text-left sm:p-4 "+(source===id?"border-cyan-500 ring-1 ring-inset ring-cyan-500":border+" hover:border-cyan-500")}>
+          <span className={muted+" flex items-center gap-2"}><Icon size={16} className="hidden text-cyan-600 dark:text-cyan-400 sm:block"/>{label}</span>
+          <strong className="mt-2 block text-2xl">{count??"—"}</strong>
+        </button>)}
+      <button type="button" onClick={()=>onOpenFacts?onOpenFacts():undefined}
+        className={panel+border+" p-3 text-left sm:p-4 hover:border-cyan-500"}>
+        <span className={muted+" flex items-center justify-between gap-2"}>
+          <span className="flex items-center gap-2"><ShieldAlert size={16} className="hidden text-amber-600 dark:text-amber-400 sm:block"/>待研判 API 风险</span>
+          <span className="inline-flex items-center gap-0.5 text-cyan-700 dark:text-cyan-300">风险研判<ArrowUpRight size={13}/></span>
+        </span>
+        <strong className="mt-2 block text-2xl">{data?.apiCount??"—"}</strong>
+      </button>
+    </div>
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap items-center gap-1">{Object.entries(statuses).map(([id,name])=>
         <button key={id} aria-pressed={status===id} onClick={()=>{filter(id);turn(1);}}
           className={"rounded-lg px-2.5 py-2 text-xs "+(status===id?"bg-cyan-700 text-white":"hover:bg-slate-400/10")}>{name}</button>)}</div>
       <div className="flex flex-wrap gap-2">
-        <AlertMailSettings className={button}/>
-        <button className={button} aria-expanded={editing} onClick={()=>{edit(!editing);notify("");}}><SlidersHorizontal size={15}/>主机阈值</button>
+        {!readOnly && <AlertMailSettings className={button}/>}
+        {!readOnly && <button className={button} aria-expanded={editing} onClick={()=>{edit(!editing);notify("");}}><SlidersHorizontal size={15}/>主机阈值</button>}
         <button className={button} aria-label="刷新告警" onClick={()=>refresh(n=>n+1)}><RefreshCw size={15}/></button>
       </div>
     </div>
@@ -93,7 +104,7 @@ export function AlertsTab({onDevice,onFact,onService,unlinked}:{unlinked?:boolea
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert" className="text-rose-500">{error}</p>}
     {data ? <div className={panel+border+" min-w-0 p-3"}>
-      <div className={muted+" mb-3"}>上方为进行中的告警数 · 每 30 秒刷新 · 确认后仍持续监测，API 风险在风险研判中处置</div>
+      <div className={muted+" mb-3"}>仅展示主机资源、采集断连与服务监控运行态告警（每 30 秒刷新）；API 安全风险统一在「安全分析 → 风险研判」研判处置</div>
       <DataTable pagination={{page:data.page,pageSize:size,total:data.total}} label="告警列表" header={<><th>级别</th><th>告警与来源</th><th>状态</th><th>时间</th><th className="text-right">操作</th></>}>
         {!data.rows.length && <tr><td colSpan={5} className="text-center"><p className={muted+" py-8"}>当前筛选下暂无告警</p></td></tr>}
         {data.rows.map(r=><tr key={(r.deviceId||r.monitorId?"monitor":"api")+r.id}>
@@ -106,7 +117,7 @@ export function AlertsTab({onDevice,onFact,onService,unlinked}:{unlinked?:boolea
           <td className={muted+" whitespace-nowrap"}>{r.openedAt && <div>触发 {formatDateTime(r.openedAt)}</div>}
             {r.resolvedAt ? "恢复 "+formatDateTime(r.resolvedAt) : r.openedAt!==r.lastSeenAt && "最近 "+formatDateTime(r.lastSeenAt)}</td>
           <td><div className="flex flex-wrap justify-end gap-2 whitespace-nowrap">
-            {(r.deviceId||r.monitorId) && r.status==="pending" && <button className={button} disabled={busy}
+            {!readOnly && (r.deviceId||r.monitorId) && r.status==="pending" && <button className={button} disabled={busy}
               onClick={()=>void submit({action:"ack",id:r.id},"告警已确认，恢复后将自动归档。")}>确认告警</button>}
             <button className="text-cyan-700 dark:text-cyan-300" onClick={()=>r.deviceId?onDevice(r.deviceId):r.monitorId?onService(r.monitorId):onFact(r.id)}>{r.deviceId?"查看主机":r.monitorId?"查看监控":"查看风险"}</button>
           </div></td>

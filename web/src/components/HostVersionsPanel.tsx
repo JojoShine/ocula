@@ -1,0 +1,545 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { AlertTriangle, Clock, Cpu, Database, RefreshCw, RotateCcw, Search, Server, ShieldAlert, ShieldCheck, Upload } from "lucide-react";
+import { apiFetch, formatDateTime } from "@/lib/ui-types";
+import { useReadOnly } from "@/lib/read-only";
+import { systemLabel } from "@/lib/host-metrics";
+import type { AdvisoryCategory, AdvisorySeverity, HostAdvisorySummary, HostSoftwareAudit } from "@/lib/host-advisories";
+import { Input } from "./ui/Input";
+import { Select } from "./ui/Select";
+
+const panel = "rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900";
+const muted = "text-xs leading-5 text-slate-500 dark:text-slate-400";
+const button = "inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs hover:border-cyan-500 disabled:opacity-50 dark:border-slate-700";
+const primary = "inline-flex items-center gap-1.5 rounded-lg bg-cyan-700 px-3 py-2 text-xs font-medium text-white hover:bg-cyan-600 disabled:opacity-50";
+
+const severityStyle: Record<AdvisorySeverity, { label: string; cls: string }> = {
+  critical: { label: "严重", cls: "bg-rose-500/15 text-rose-700 dark:text-rose-300" },
+  high: { label: "高危", cls: "bg-rose-500/10 text-rose-600 dark:text-rose-300" },
+  medium: { label: "中危", cls: "bg-amber-500/15 text-amber-700 dark:text-amber-300" },
+  low: { label: "提示", cls: "bg-slate-500/15 text-slate-700 dark:text-slate-300" },
+};
+
+const categoryLabel: Record<AdvisoryCategory, string> = {
+  os: "操作系统",
+  kernel: "内核",
+  firmware: "固件与微码",
+  base: "基础安全组件",
+  middleware: "宿主机中间件",
+  container: "容器中间件",
+};
+
+interface AuditRow {
+  id: string;
+  sshId: string | null;
+  canAudit: boolean;
+  paused: boolean;
+  lastError: string | null;
+  name: string;
+  host: string;
+  source: string;
+  tags: string[];
+  osId: string;
+  osName: string;
+  osVersion: string;
+  kernel: string;
+  audit: HostSoftwareAudit | null;
+  summary: HostAdvisorySummary;
+}
+
+interface CatalogMeta {
+  version: string;
+  updatedAt: string;
+  sources: string[];
+  cveCount: number;
+  kevCount: number;
+  custom: boolean;
+  autoSync: boolean;
+  syncIntervalHours: number;
+  lastSyncAt: string | null;
+  lastSyncStatus: string | null;
+  lastSyncError: string | null;
+  syncing: boolean;
+}
+
+interface AuditResponse {
+  catalog: CatalogMeta;
+  stats: {
+    hostsTotal: number;
+    hostsWithRisk: number;
+    criticalHighHosts: number;
+    firmwareHosts: number;
+    middlewareHosts: number;
+    cveHosts: number;
+    auditedHosts: number;
+  };
+  rows: AuditRow[];
+}
+
+function AdvisoryTable({ summary }: { summary: HostAdvisorySummary }) {
+  if (!summary.advisories.length) {
+    return <p className="inline-flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-300">
+      <ShieldCheck size={14} />当前已采集项未发现需立即升级的系统、固件或中间件风险。
+    </p>;
+  }
+  return <div className="overflow-x-auto">
+    <table className="w-full text-left text-xs">
+      <thead className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
+        <tr>
+          <th className="py-2 pr-3 font-medium">级别</th>
+          <th className="py-2 pr-3 font-medium">类型 / 组件</th>
+          <th className="py-2 pr-3 font-medium">当前版本</th>
+          <th className="py-2 pr-3 font-medium">风险与说明</th>
+          <th className="py-2 font-medium">建议升级目标</th>
+        </tr>
+      </thead>
+      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+        {summary.advisories.map(a => {
+          const sev = severityStyle[a.severity];
+          return <tr key={a.id} className="align-top">
+            <td className="whitespace-nowrap py-2.5 pr-3">
+              <span className={"inline-flex rounded px-2 py-0.5 font-medium " + sev.cls}>{sev.label}</span>
+            </td>
+            <td className="whitespace-nowrap py-2.5 pr-3">
+              <div className="font-medium text-slate-900 dark:text-slate-100">{a.component}</div>
+              <div className={muted}>{categoryLabel[a.category]}</div>
+            </td>
+            <td className="max-w-52 break-all py-2.5 pr-3 font-mono text-[11px]">{a.currentVersion}</td>
+            <td className="min-w-56 py-2.5 pr-3">
+              <div className="font-medium text-slate-800 dark:text-slate-200">{a.title}</div>
+              {a.cveIds && a.cveIds.length > 0 && <div className="mt-1 flex flex-wrap items-center gap-1">
+                {a.kev && <span className="inline-flex rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">CISA KEV 在野利用</span>}
+                {a.cveIds.map(cve => <span key={cve} className="inline-flex rounded bg-rose-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-rose-700 dark:text-rose-300">{cve}</span>)}
+                {a.cvss !== undefined && <span className="inline-flex rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:bg-slate-800 dark:text-slate-300">CVSS {a.cvss.toFixed(1)}</span>}
+              </div>}
+              <div className={muted + " mt-0.5"}>{a.reason}</div>
+            </td>
+            <td className="min-w-44 py-2.5 font-medium text-cyan-700 dark:text-cyan-300">{a.recommendedVersion}</td>
+          </tr>;
+        })}
+      </tbody>
+    </table>
+  </div>;
+}
+
+function ComponentList({ audit }: { audit: HostSoftwareAudit }) {
+  const biosInfo = [audit.biosVendor, audit.biosVersion, audit.biosDate].filter(Boolean).join(" · ");
+  return <details className="text-xs">
+    <summary className="cursor-pointer text-cyan-700 hover:underline dark:text-cyan-300">
+      查看硬件固件与已识别组件明细（{audit.components.length} 项 · 盘点于 {formatDateTime(audit.auditedAt)}）
+    </summary>
+    <div className="mt-2 space-y-2 rounded-lg bg-slate-50 p-3 dark:bg-slate-950/60">
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-700 dark:text-slate-300">
+        <span>运行形态：<b>{audit.virtualization && audit.virtualization !== "none" && audit.virtualization !== "unknown" ? `虚拟机 (${audit.virtualization})` : "物理机 / 未知"}</b></span>
+        {biosInfo && <span>BIOS/UEFI：<b>{biosInfo}</b></span>}
+        {audit.microcode && <span>CPU 微码：<b>{audit.microcode}</b></span>}
+        {audit.kernelBuiltAt && <span>内核构建日：<b>{audit.kernelBuiltAt}</b></span>}
+        {audit.osUpdateSource && <span>系统安全源：<b>{audit.osUpdateSource === "unavailable" ? "无 updateinfo 元数据（已启用 RPM 构建时间交叉校验）" : `${audit.osUpdateSource}（待装 ${audit.osUpdates?.length ?? 0} 项）`}</b></span>}
+      </div>
+      {audit.cpuVulnerabilities.length > 0 && <p className="text-amber-700 dark:text-amber-300">
+        未缓解 CPU 漏洞：{audit.cpuVulnerabilities.join("；")}
+      </p>}
+      {audit.components.length > 0 ? <div className="flex flex-wrap gap-1.5">
+        {audit.components.map((c, idx) => <span key={`${c.name}-${c.version}-${idx}`}
+          className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-900">
+          <b>{c.name}</b> {c.version}
+          <span className="font-sans text-slate-500 dark:text-slate-400">
+            ({c.source === "container" ? c.detail ?? "容器" : c.source === "package" ? (c.builtAt ? `系统包·${c.builtAt}` : "系统包") : c.running ? "宿主机·运行中" : "宿主机"})
+          </span>
+        </span>)}
+      </div> : <p className={muted}>未检测到常见中间件与核心系统包。</p>}
+    </div>
+  </details>;
+}
+
+export function HostSoftwareCard({
+  sshId,
+  canAudit,
+  summary,
+  audit,
+  onAudited,
+}: {
+  sshId?: string;
+  canAudit?: boolean;
+  summary?: HostAdvisorySummary;
+  audit?: HostSoftwareAudit | null;
+  onAudited: () => void;
+}) {
+  const readOnly = useReadOnly();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function runAudit() {
+    if (!sshId) return;
+    setBusy(true);
+    setError("");
+    try {
+      await apiFetch("/api/v1/devices/audit", {
+        method: "POST",
+        body: JSON.stringify({ action: "auditOne", id: sshId }),
+      });
+      onAudited();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "深度盘点失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section className={panel + " space-y-3"}>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex items-center gap-2">
+        <ShieldAlert size={16} className={summary?.total ? "text-amber-600 dark:text-amber-400" : "text-cyan-600"} />
+        <h3 className="font-medium">系统固件与中间件版本审计</h3>
+        {summary?.virtualization && <span className="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">{summary.virtualization}</span>}
+        {summary && summary.total > 0 && <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300">{summary.total} 项升级建议</span>}
+      </div>
+      {sshId && !readOnly && <button type="button" className={button} disabled={busy || !canAudit} onClick={() => void runAudit()}>
+        <RefreshCw size={13} className={busy ? "animate-spin" : ""} />
+        {busy ? "正在只读盘点…" : audit ? "重新深度盘点" : "深度盘点固件与中间件"}
+      </button>}
+    </div>
+    <p className={muted}>
+      {sshId
+        ? "基于内置 CVE/EOL 知识库自动比对系统、内核、固件微码与中间件版本；点击深度盘点可通过只读 SSH 采集运行进程二进制路径（含非默认 PATH 的 Nginx/OpenResty/Node）、系统包与 Docker 容器镜像。"
+        : audit
+          ? "由统一 Agent 自动低频上报固件、系统包、宿主机中间件及 Docker 容器镜像清单，并与内置/自定义 CVE 与 EOL 知识库自动比对。"
+          : "当前基于探针系统/内核快照评估；将统一 Agent 升级至 v0.5.17+ 后将每 6 小时自动低频上报固件、宿主机中间件与 Docker 容器清单。"}
+    </p>
+    {error && <p role="alert" className="text-xs text-rose-500">{error}</p>}
+    {summary && <AdvisoryTable summary={summary} />}
+    {audit && <ComponentList audit={audit} />}
+  </section>;
+}
+
+export function HostVersionsPanel({
+  refresh,
+  onSelectHost,
+  onAudited,
+}: {
+  refresh: number;
+  onSelectHost: (id: string) => void;
+  onAudited: () => void;
+}) {
+  const readOnly = useReadOnly();
+  const [data, setData] = useState<AuditResponse>();
+  const [rev, setRev] = useState(0);
+  const [filterMode, setFilterMode] = useState<"all" | "risk" | "high" | "cve" | "firmware" | "middleware">("risk");
+  const [category, setCategory] = useState("");
+  const [q, setQ] = useState("");
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [catalogBusy, setCatalogBusy] = useState(false);
+  const [showImport, setShowImport] = useState(false);
+  const [importText, setImportText] = useState("");
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const c = new AbortController();
+    apiFetch<AuditResponse>("/api/v1/devices/audit", { signal: c.signal, cache: "no-store" })
+      .then(res => { if (!c.signal.aborted) { setData(res); setError(""); } })
+      .catch(e => { if (!c.signal.aborted) setError(e instanceof Error ? e.message : "加载版本风险失败"); });
+    return () => c.abort();
+  }, [refresh, rev]);
+
+  async function syncOnline() {
+    setCatalogBusy(true); setError(""); setNotice("");
+    try {
+      const res = await apiFetch<{
+        nvdComponents: number;
+        nvdRules: number;
+        osvRules: number;
+        kevCount: number;
+        cveCount: number;
+        warnings?: string[];
+      }>("/api/v1/devices/audit", {
+        method: "POST", body: JSON.stringify({ action: "syncOnline" }),
+      });
+      const warnSuffix = res.warnings?.length ? `（部分告警：${res.warnings.slice(0, 2).join("；")}）` : "";
+      setNotice(`在线漏洞库同步完成：已同步 ${res.nvdComponents} 类组件共 ${res.nvdRules} 条 NVD CVE、${res.osvRules} 条 OSV 漏洞，标记 ${res.kevCount} 条 CISA KEV 在野利用，当前知识库共 ${res.cveCount} 条 CVE 规则${warnSuffix}。`);
+      setRev(v => v + 1);
+      onAudited();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "在线漏洞库同步失败");
+    } finally {
+      setCatalogBusy(false);
+    }
+  }
+
+  async function updateSchedule(autoSync: boolean, syncIntervalHours: number) {
+    setCatalogBusy(true); setError(""); setNotice("");
+    try {
+      await apiFetch("/api/v1/devices/audit", {
+        method: "POST",
+        body: JSON.stringify({ action: "updateSchedule", autoSync, syncIntervalHours }),
+      });
+      setNotice(autoSync ? `已开启漏洞库自动同步（每 ${syncIntervalHours} 小时自动拉取 NVD + CISA KEV + OSV）。` : "已暂停漏洞库自动定时同步。");
+      setRev(v => v + 1);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "更新自动同步设置失败");
+    } finally {
+      setCatalogBusy(false);
+    }
+  }
+
+  async function importCatalog() {
+    setError(""); setNotice("");
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(importText);
+    } catch {
+      setError("离线规则包不是合法的 JSON，请检查格式。");
+      return;
+    }
+    setCatalogBusy(true);
+    try {
+      const res = await apiFetch<{ version: string; cveCount: number }>("/api/v1/devices/audit", {
+        method: "POST", body: JSON.stringify({ action: "importCatalog", catalog: parsedJson }),
+      });
+      setNotice(`已导入离线 CVE 规则包（${res.version}），叠加生效后共 ${res.cveCount} 条 CVE 规则。`);
+      setShowImport(false);
+      setImportText("");
+      setRev(v => v + 1);
+      onAudited();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "导入离线 CVE 规则包失败");
+    } finally {
+      setCatalogBusy(false);
+    }
+  }
+
+  async function resetCatalog() {
+    setCatalogBusy(true); setError(""); setNotice("");
+    try {
+      const res = await apiFetch<{ version: string; cveCount: number }>("/api/v1/devices/audit", {
+        method: "POST", body: JSON.stringify({ action: "resetCatalog" }),
+      });
+      setNotice(`已恢复内置漏洞知识库（v${res.version}，共 ${res.cveCount} 条 CVE 规则）。`);
+      setRev(v => v + 1);
+      onAudited();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "恢复内置规则库失败");
+    } finally {
+      setCatalogBusy(false);
+    }
+  }
+
+  function onImportFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => setImportText(String(reader.result ?? ""));
+    reader.readAsText(file);
+  }
+
+  async function auditOne(sshId: string) {
+    setBusyId(sshId); setError(""); setNotice("");
+    try {
+      await apiFetch("/api/v1/devices/audit", { method: "POST", body: JSON.stringify({ action: "auditOne", id: sshId }) });
+      setRev(v => v + 1);
+      onAudited();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "单机盘点失败");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function auditAll() {
+    setBatchBusy(true); setError(""); setNotice("");
+    try {
+      const res = await apiFetch<{ total: number; audited: number; failed: number; failedHosts?: string[] }>("/api/v1/devices/audit", {
+        method: "POST", body: JSON.stringify({ action: "auditAll" }),
+      });
+      setNotice(`批量只读盘点完成：成功 ${res.audited} / ${res.total} 台` + (res.failed ? `，失败 ${res.failed} 台（${(res.failedHosts ?? []).join("、")}）` : "") + "。");
+      setRev(v => v + 1);
+      onAudited();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "批量盘点失败");
+    } finally {
+      setBatchBusy(false);
+    }
+  }
+
+  const kw = q.trim().toLowerCase();
+  const rows = (data?.rows ?? []).filter(r => {
+    if (filterMode === "risk" && r.summary.total === 0) return false;
+    if (filterMode === "high" && r.summary.highest !== "critical" && r.summary.highest !== "high") return false;
+    if (filterMode === "cve" && !r.summary.advisories.some(a => (a.cveIds?.length ?? 0) > 0)) return false;
+    if (filterMode === "firmware" && !r.summary.advisories.some(a => a.category === "firmware")) return false;
+    if (filterMode === "middleware" && !r.summary.advisories.some(a => a.category === "middleware" || a.category === "container")) return false;
+    if (category && !r.summary.advisories.some(a => a.category === category)) return false;
+    if (kw) {
+      const hay = [
+        r.name, r.host, r.osName, r.kernel, ...r.tags,
+        ...r.summary.advisories.flatMap(a => [a.component, a.title, a.currentVersion, a.reason, ...(a.cveIds ?? [])]),
+        ...(r.audit?.components.flatMap(c => [c.name, c.version, c.detail ?? ""]) ?? []),
+      ].join(" ").toLowerCase();
+      if (!hay.includes(kw)) return false;
+    }
+    return true;
+  });
+
+  return <div className="space-y-4 text-sm">
+    {data?.catalog && <div className={panel + " space-y-3"}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="space-y-1 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <Database size={15} className="text-cyan-600" />
+            <span className="font-medium text-slate-900 dark:text-slate-100">在线 CVE 漏洞库（NVD + CISA KEV + OSV）</span>
+            <span className="rounded bg-cyan-500/10 px-2 py-0.5 font-mono text-[11px] text-cyan-700 dark:text-cyan-300">v{data.catalog.version}</span>
+            <span className="rounded bg-slate-100 px-2 py-0.5 text-slate-700 dark:bg-slate-800 dark:text-slate-300">{data.catalog.cveCount} 条 CVE</span>
+            {data.catalog.kevCount > 0 && <span className="rounded bg-rose-500/15 px-2 py-0.5 font-medium text-rose-700 dark:text-rose-300">{data.catalog.kevCount} 条 CISA KEV 在野利用</span>}
+            {data.catalog.syncing && <span className="rounded bg-cyan-500/15 px-2 py-0.5 text-cyan-700 dark:text-cyan-300">后台同步中…</span>}
+          </div>
+          <div className={muted + " flex flex-wrap items-center gap-x-3 gap-y-1"}>
+            <span>来源：{data.catalog.sources.join(" / ")}</span>
+            <span className="inline-flex items-center gap-1">
+              <Clock size={12} />
+              {data.catalog.lastSyncAt
+                ? `最近在线同步 ${formatDateTime(data.catalog.lastSyncAt)}（${data.catalog.lastSyncStatus === "ok" ? "成功" : data.catalog.lastSyncStatus === "partial" ? "部分完成" : "失败"}）`
+                : "尚未完成首次在线同步（服务端启动后自动拉取，也可点击右侧立即同步）"}
+            </span>
+            {data.catalog.lastSyncError && <span className="text-amber-600 dark:text-amber-400">备注：{data.catalog.lastSyncError}</span>}
+          </div>
+        </div>
+        {!readOnly && <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className={button}
+            disabled={catalogBusy}
+            onClick={() => void updateSchedule(!data.catalog.autoSync, data.catalog.syncIntervalHours)}
+          >
+            <Clock size={13} />
+            {data.catalog.autoSync ? "定时同步：已开启" : "定时同步：已暂停"}
+          </button>
+          <Select
+            className="w-28"
+            ariaLabel="自动同步周期"
+            value={String(data.catalog.syncIntervalHours)}
+            onChange={v => void updateSchedule(data.catalog.autoSync, Number(v))}
+            options={[
+              { value: "6", label: "每 6 小时" },
+              { value: "12", label: "每 12 小时" },
+              { value: "24", label: "每 24 小时" },
+              { value: "72", label: "每 3 天" },
+              { value: "168", label: "每 7 天" },
+            ]}
+          />
+          <button type="button" className={primary} disabled={catalogBusy || data.catalog.syncing} onClick={() => void syncOnline()}>
+            <RefreshCw size={13} className={catalogBusy || data.catalog.syncing ? "animate-spin" : ""} />
+            {catalogBusy || data.catalog.syncing ? "正在同步在线库…" : "立即同步在线漏洞库"}
+          </button>
+          <button type="button" className={button} disabled={catalogBusy} onClick={() => setShowImport(v => !v)}>
+            <Upload size={13} />{showImport ? "收起补充" : "自定义补充"}
+          </button>
+          {data.catalog.custom && <button type="button" className={button} disabled={catalogBusy} onClick={() => void resetCatalog()}>
+            <RotateCcw size={13} />重置兜底库
+          </button>}
+        </div>}
+      </div>
+      {showImport && <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-medium">可选：补充自定义 CVE 规则（JSON，按 CVE ID 与当前库合并去重）</span>
+          <label className="cursor-pointer text-cyan-700 hover:underline dark:text-cyan-300">
+            选择 JSON 文件
+            <input type="file" accept=".json,application/json" className="hidden" onChange={onImportFile} />
+          </label>
+        </div>
+        <textarea
+          rows={4}
+          value={importText}
+          onChange={e => setImportText(e.target.value)}
+          placeholder='{"version":"2026.12.26","updatedAt":"2026-12-26T00:00:00Z","sources":["Custom"],"cves":[{"cveId":"CVE-2026-99999","component":"nginx","severity":"high","cvss":7.5,"ranges":[{"maxExclusive":"1.28.0"}],"fixedVersion":"1.28.0+","title":"示例漏洞","summary":"说明"}]}'
+          className="w-full rounded-lg border border-slate-300 bg-white p-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
+        />
+        <div className="flex items-center justify-end gap-2">
+          <button type="button" className={button} onClick={() => setShowImport(false)}>取消</button>
+          <button type="button" className={primary} disabled={catalogBusy || !importText.trim()} onClick={() => void importCatalog()}>
+            {catalogBusy ? "导入中…" : "确认导入并生效"}
+          </button>
+        </div>
+      </div>}
+    </div>}
+
+    <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+      {([
+        ["cve", "命中 CVE 主机", data?.stats.cveHosts, "匹配到已知高危/中危 CVE 编号", "text-rose-600 dark:text-rose-400"],
+        ["high", "高危 / 已停服主机", data?.stats.criticalHighHosts, "建议优先安排迁移或升级", "text-rose-600 dark:text-rose-400"],
+        ["risk", "存在升级提醒主机", data?.stats.hostsWithRisk, `共纳管 ${data?.stats.hostsTotal ?? "—"} 台主机`, "text-amber-600 dark:text-amber-400"],
+        ["middleware", "中间件/容器版本风险", data?.stats.middlewareHosts, `固件/微码提示 ${data?.stats.firmwareHosts ?? 0} 台`, "text-cyan-700 dark:text-cyan-300"],
+        ["all", "已完成深度盘点", data?.stats.auditedHosts, "SSH 每日自动低频盘点 + Agent 上报", ""],
+      ] as const).map(([key, label, count, hint, tone]) => <button key={key} type="button"
+        onClick={() => setFilterMode(key)}
+        className={panel + " space-y-1 text-left transition hover:border-cyan-500 " + (filterMode === key ? "border-cyan-600 ring-1 ring-inset ring-cyan-600" : "")}>
+        <span className={muted}>{label}</span>
+        <strong className={"block text-2xl tabular-nums " + tone}>{count ?? "—"}</strong>
+        <span className={muted}>{hint}</span>
+      </button>)}
+    </div>
+
+    <div className={panel + " space-y-3"}>
+      <div className="flex flex-wrap items-center gap-2">
+        <Select className="w-44" ariaLabel="风险类型" value={category} onChange={setCategory} options={[
+          { value: "", label: "全部风险类型" },
+          { value: "os", label: "操作系统停服" },
+          { value: "kernel", label: "内核版本" },
+          { value: "firmware", label: "固件与 CPU 微码" },
+          { value: "base", label: "基础安全组件" },
+          { value: "middleware", label: "宿主机中间件" },
+          { value: "container", label: "Docker 容器镜像" },
+        ]} />
+        <Input leftIcon={<Search size={15} />} containerClassName="min-w-48 flex-1" placeholder="搜索主机、IP、Nginx、Node、CentOS、麒麟、CVE"
+          value={q} onChange={e => setQ(e.target.value)} />
+        {!readOnly && <button type="button" className={primary} disabled={batchBusy} onClick={() => void auditAll()}>
+          <RefreshCw size={14} className={batchBusy ? "animate-spin" : ""} />
+          {batchBusy ? "正在全量只读盘点…" : "批量深度盘点（只读 SSH）"}
+        </button>}
+      </div>
+      <p className={muted}>
+        操作系统与内核风险基于现有快照即时识别；SSH 主机支持每日自动低频巡检与手工「批量深度盘点」（自动追踪监听进程 <code>/proc/&lt;pid&gt;/exe</code> 与常见非默认 PATH 路径的 Nginx/OpenResty/Node/Redis/PostgreSQL/MySQL/MinIO/JDK 及 Docker 容器），统一 Agent 主机（v0.5.17+）每 6 小时自动上报同结构清单。
+      </p>
+      {notice && <p role="status" className="text-xs text-emerald-700 dark:text-emerald-300">{notice}</p>}
+      {error && <p role="alert" className="text-xs text-rose-500">{error}</p>}
+    </div>
+
+    {!data ? !error && <p className={panel}>正在汇总主机版本与固件风险…</p> :
+      !rows.length ? <p className={panel + " text-center text-slate-500"}>当前筛选下暂无匹配主机。</p> :
+      <div className="space-y-3">
+        {rows.map(r => <article key={r.id} className={panel + " space-y-3"}>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <Server size={16} className="text-cyan-600" />
+                <strong className="text-base">{r.name}</strong>
+                <span className="font-mono text-xs text-slate-500 dark:text-slate-400">{r.source}</span>
+                {r.summary.virtualization && <span className="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">{r.summary.virtualization}</span>}
+                {r.summary.total > 0 ? <span className={"inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium " + (r.summary.highest === "critical" || r.summary.highest === "high" ? "bg-rose-500/10 text-rose-700 dark:text-rose-300" : "bg-amber-500/15 text-amber-700 dark:text-amber-300")}>
+                  <AlertTriangle size={12} />{r.summary.total} 项升级提醒
+                </span> : <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-xs text-emerald-700 dark:text-emerald-300">
+                  <ShieldCheck size={12} />暂无风险
+                </span>}
+              </div>
+              <div className={muted + " flex flex-wrap items-center gap-x-3 gap-y-1"}>
+                <span>{systemLabel({ osId: r.osId, osName: r.osName, osVersion: r.osVersion })}</span>
+                <span className="inline-flex items-center gap-1"><Cpu size={13} />{r.kernel || "内核未采集"}</span>
+                <span>{r.audit ? `最近深度盘点 ${formatDateTime(r.audit.auditedAt)}` : r.sshId ? "尚未深度盘点中间件与固件" : "等待统一 Agent (v0.5.17+) 自动上报组件与固件"}</span>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {r.sshId && !readOnly && <button type="button" className={button} disabled={!r.canAudit || busyId === r.sshId || batchBusy}
+                onClick={() => void auditOne(r.sshId!)}>
+                <RefreshCw size={13} className={busyId === r.sshId ? "animate-spin" : ""} />
+                {busyId === r.sshId ? "盘点中…" : r.audit ? "重新盘点" : "深度盘点"}
+              </button>}
+              <button type="button" className={button} onClick={() => onSelectHost(r.id)}>查看主机详情</button>
+            </div>
+          </div>
+          <AdvisoryTable summary={r.summary} />
+          {r.audit && <ComponentList audit={r.audit} />}
+        </article>)}
+      </div>}
+  </div>;
+}

@@ -13,7 +13,9 @@ import { apiFetch, type NavTabId } from "@/lib/ui-types";
 import { sealCredential } from "@/lib/device-seal";
 import { emptyFilters, hostFilterQuery, HostFilters } from "./HostFilters";
 import { HostTagEditor } from "./HostTags";
+import { useReadOnly } from "@/lib/read-only";
 import { HostInventory } from "./HostInventory";
+import { HostSoftwareCard, HostVersionsPanel } from "./HostVersionsPanel";
 import type { HostEntry } from "@/lib/host-inventory";
 import { HostHistory } from "./HostHistory";
 import { HostMetrics, monitoredHosts, type HostPage } from "./HostMetrics";
@@ -106,7 +108,8 @@ interface DevicesProps {
 }
 
 export function DevicesTab({ view, navigate }: DevicesProps) {
-  const [inventory,setInventory]=useState(false);
+  const readOnly = useReadOnly();
+  const [subView,setSubView]=useState<"overview"|"versions"|"inventory">("overview");
   const [page, setPage] = useState(1);
   const [sizeOverride,setSizeOverride]=useState<number>();
   const [twoRows,setTwoRows]=useState(10);
@@ -204,9 +207,13 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
   return <div ref={root} className="space-y-4 tabular-nums">
     <div className="sticky -top-5 z-10 flex flex-wrap items-center justify-between gap-3 bg-slate-50 py-2 dark:bg-slate-950">
       {inList ? <span className="flex flex-wrap items-center gap-2 text-sm">
-        <button className={inventory?button:primary} aria-pressed={!inventory} onClick={()=>setInventory(false)}>监控概览</button>
-        <button className={inventory?primary:button} aria-pressed={inventory} onClick={()=>setInventory(true)}>主机台账 / Excel 导入</button>
-        {!inventory && <>
+        <button className={subView==="overview"?primary:button} aria-pressed={subView==="overview"} onClick={()=>setSubView("overview")}>监控概览</button>
+        <button className={subView==="versions"?primary:button} aria-pressed={subView==="versions"} onClick={()=>setSubView("versions")}>
+          <span>版本与固件风险</span>
+          {!!data?.riskHostCount && <span className={"ml-1.5 rounded-full px-1.5 py-0.5 text-xs font-semibold tabular-nums "+(subView==="versions"?"bg-white/20 text-white":"bg-amber-500/15 text-amber-700 dark:text-amber-300")}>{data.riskHostCount}</span>}
+        </button>
+        <button className={subView==="inventory"?primary:button} aria-pressed={subView==="inventory"} onClick={()=>setSubView("inventory")}>主机台账 / Excel 导入</button>
+        {subView==="overview" && <>
         <span>SSH 接入 <b>{data ? sshCount : "—"}</b></span>
         <span>探针接入 <b>{data ? data.pagination.total - sshCount : "—"}</b></span></>}
       </span> : <button type="button" data-back className={button+" inline-flex items-center gap-2"} onClick={back}>
@@ -214,10 +221,10 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
       </button>}
       {!form && <div className="flex flex-wrap items-center gap-2">
         <button aria-label="刷新设备" className={button} onClick={()=>change(n=>n+1)}><RefreshCw size={16}/></button>
-        {(inList || selected && !ssh) && <button className={button} onClick={()=>navigate("agents")}>管理探针</button>}
-        {inList && <AlertMailSettings className={button}/>}
-        {inList && <button id="new-device" className={primary} disabled={!data?.publicKey} onClick={()=>open({form:true},"new-device")}><Plus size={16}/>添加设备</button>}
-        {ssh && <>
+        {(inList || selected && !ssh) && <button className={button} onClick={()=>navigate("agents")}>{readOnly?"查看探针":"管理探针"}</button>}
+        {!readOnly && inList && <AlertMailSettings className={button}/>}
+        {!readOnly && inList && <button id="new-device" className={primary} disabled={!data?.publicKey} onClick={()=>open({form:true},"new-device")}><Plus size={16}/>添加设备</button>}
+        {!readOnly && ssh && <>
           <button className={button} disabled={busy} onClick={()=>void action(ssh,ssh.paused?"resume":"pause")}>{ssh.paused?"恢复":"暂停"}</button>
           <button className={button} disabled={busy} onClick={()=>open({id,form:true},"")}>编辑</button>
           <ConfirmButton key={ssh.id} disabled={busy} title="移除 SSH 监控？" target={ssh.name+" · "+ssh.host+":"+ssh.port}
@@ -226,13 +233,13 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
         </>}
       </div>}
     </div>
-    {inList && !inventory && <HostFilters value={filters} options={result?.data.availableTags??[]}
+    {inList && subView==="overview" && <HostFilters value={filters} options={result?.data.availableTags??[]}
       systems={result?.data.availableSystems??[]} onChange={setFilters} invalid={draftQuery===null}/>}
     {error && <p role="alert" className="text-rose-500">{error}</p>}
-    {data && !data.publicKey && <p className="text-amber-500">请先为控制台配置设备加密密钥 OCULA_DEVICE_KEY_FILE。</p>}
+    {!readOnly && data && !data.publicKey && <p className="text-amber-500">请先为控制台配置设备加密密钥 OCULA_DEVICE_KEY_FILE。</p>}
     {!data ? !error && <p className={panel}>正在读取设备…</p> :
       id && !selected ? <p className={panel}>找不到这台设备，请返回列表查看其他设备。</p> :
-      form ? (ssh || data.publicKey) && <DeviceForm key={ssh?.id ?? "new"} pending={view.pending} item={ssh ?? null} publicKey={data.publicKey} close={saved=>{
+      form && !readOnly ? (ssh || data.publicKey) && <DeviceForm key={ssh?.id ?? "new"} pending={view.pending} item={ssh ?? null} publicKey={data.publicKey} close={saved=>{
         if (saved) change(n=>n+1);
         if (window.history.state?.oculaDeviceView?.device?.form) back();
       }}/> :
@@ -241,12 +248,14 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
           <p>{ssh.username}@{ssh.host} · 端口 {ssh.port} · {ssh.authType==="password"?"密码":"密钥"} · 每 60 秒采集</p>
           {ssh.lastError && <p className="text-amber-500">{ssh.lastError}</p>}
         </div>}
-        <HostTagEditor key={selected.id} id={selected.id} tags={selected.tags} options={data.availableTags} saved={()=>change(n=>n+1)}/>
+        {!readOnly && <HostTagEditor key={selected.id} id={selected.id} tags={selected.tags} options={data.availableTags} saved={()=>change(n=>n+1)}/>}
         <HostMetrics item={selected}/>
+        <HostSoftwareCard sshId={ssh?.id} canAudit={ssh ? !ssh.paused : false} summary={selected.advisory} audit={selected.softwareAudit} onAudited={()=>change(n=>n+1)}/>
         <HostHistory key={selected.id} id={selected.id} received={selected.received}/>
       </> :
-      inventory ? <HostInventory refresh={refresh} canConnect={!!data.publicKey}
-        connect={pending=>open({form:true,pending},"")} detail={id=>open({id},"")}/> :
+      subView==="versions" ? <HostVersionsPanel refresh={refresh} onSelectHost={id=>open({id},"")} onAudited={()=>change(n=>n+1)}/> :
+      subView==="inventory" ? <HostInventory refresh={refresh} canConnect={!readOnly && !!data.publicKey}
+        connect={pending=>{ if (!readOnly) open({form:true,pending},""); }} detail={id=>open({id},"")}/> :
       !hosts.length ? <p className={panel}>{applied?"没有符合筛选条件的主机。":"暂无设备。可添加 SSH 设备，或在 Linux 探针启用主机采集。"}</p> :
       <>
         <div aria-busy={result?.query!==query} className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">

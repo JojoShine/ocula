@@ -1,12 +1,12 @@
 import { NextResponse } from "next/server";
 import { listAgentPackages, releaseVersion } from "@/lib/agent-deploy";
-import { jsonError, requireAdminSession } from "@/lib/api-auth";
+import { jsonError, requireReadSession } from "@/lib/api-auth";
 import { appPath } from "@/lib/app-path";
 
 export const runtime = "nodejs";
 
 export async function GET(req: Request) {
-  const auth = requireAdminSession(req);
+  const auth = await requireReadSession(req);
   if (!auth.ok) return auth.response;
 
   try {

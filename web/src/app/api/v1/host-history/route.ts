@@ -1,10 +1,10 @@
 import { Prisma } from "@prisma/client";
-import { jsonError, requireAdminSession } from "@/lib/api-auth";
+import { jsonError, requireReadSession } from "@/lib/api-auth";
 import type { Point } from "@/lib/host-history";
 import prisma from "@/lib/prisma";
 
 export async function GET(req:Request) {
-  const auth = requireAdminSession(req);
+  const auth = await requireReadSession(req);
   if (!auth.ok) return auth.response;
   const params = new URL(req.url).searchParams;
   const source = /^(agent|ssh)-([\w-]{1,64})$/.exec(params.get("id") ?? "");

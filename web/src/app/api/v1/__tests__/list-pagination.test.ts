@@ -4,7 +4,10 @@ import { GET as getBehavior } from "../behavior/route";
 
 const query = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/prisma", () => ({ default: { $queryRaw: query, agentNode:{findMany:async()=>[]} } }));
-vi.mock("@/lib/api-auth", () => ({ requireAdminSession: () => ({ ok: true }) }));
+vi.mock("@/lib/api-auth", () => ({
+  requireAdminSession: () => ({ ok: true, isAdmin: true }),
+  requireReadSession: async () => ({ ok: true, isAdmin: true }),
+}));
 
 it("keeps the group count separate from attack event rows and marks the last page", async () => {
   query.mockResolvedValueOnce([{ total: 21, requests: 3 }]);

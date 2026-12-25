@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { jsonError,parseJsonBody,requireAdminSession } from "@/lib/api-auth";
+import { jsonError,parseJsonBody,requireAdminSession, requireReadSession } from "@/lib/api-auth";
 import { mappingSchema,routeMap } from "@/lib/api-routing";
 import prisma from "@/lib/prisma";
 
 type Context={params:Promise<{id:string}>};
 export async function GET(req:Request,{params}:Context) {
-  const auth=requireAdminSession(req);
+  const auth=await requireReadSession(req);
   if (!auth.ok) return auth.response;
   const {id}=await params;
   if (!await prisma.asset.findFirst({where:{id,inventoryExcluded:false},select:{id:true}})) return jsonError("资产不存在",404);

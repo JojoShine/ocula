@@ -12,9 +12,11 @@ import { LoginView } from "@/components/LoginView";
 import { OculaLogo } from "@/components/ui/OculaLogo";
 import {
   apiFetch,
+  setReadOnlySession,
   type AuthMeResponse,
   type NavTabId,
 } from "@/lib/ui-types";
+import { ReadOnlyProvider } from "@/lib/read-only";
 
 function TabLoading() {
   return <p role="status" className="p-5 text-sm text-slate-500 dark:text-slate-400">正在加载页面…</p>;
@@ -50,6 +52,7 @@ export default function HomePage() {
   const [authLoading, setAuthLoading] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
   const [role,setRole]=useState<string>();
+  const [changingPassword,setChangingPassword]=useState(false);
   const [incidentId,setIncidentId]=useState("");
   const [username, setUsername] = useState("");
 
@@ -187,10 +190,16 @@ export default function HomePage() {
     }
   }, []);
 
+  const isViewer = role === "viewer";
+  useEffect(() => {
+    setReadOnlySession(isViewer);
+    return () => setReadOnlySession(false);
+  }, [isViewer]);
+
   useEffect(() => {
     const restore = (event: PopStateEvent) => {
       const view = event.state?.oculaDeviceView;
-      if (!view || !authenticated || role) return;
+      if (!view || !authenticated || (role && role !== "viewer")) return;
       setActiveTab(view.tab==="overview"?"health":view.tab);
       setDeviceView(view.device);
     };
@@ -309,22 +318,34 @@ export default function HomePage() {
     return <LoginView onLoginSuccess={handleLoginSuccess} />;
   }
 
-  if(role)return <AppShell username={username} role={role} badges={badges} activeTab={activeTab} onLogout={handleLogout}
+  if(role && role !== "viewer")return <AppShell username={username} role={role} badges={badges} activeTab={activeTab} onLogout={handleLogout}
     onTabChange={tab=>{setIncidentId("");setActiveTab(tab);}}>
-    {activeTab==="inbox" && role!=="viewer" && role!=="reset" ? <IncidentInbox onUnread={updateUnread} onOpen={openIncident}/> :
+    {activeTab==="inbox" && role!=="reset" ? <IncidentInbox onUnread={updateUnread} onOpen={openIncident}/> :
       <MemberWorkspace key={activeTab+incidentId+username} role={role} tab={activeTab} initialId={incidentId}/>}
   </AppShell>;
 
+  if (isViewer && changingPassword) {
+    return <AppShell username={username} role={role} badges={badges} activeTab={activeTab} onLogout={handleLogout}
+      onTabChange={tab=>{setChangingPassword(false);handleSidebarTabChange(tab);}}>
+      <MemberWorkspace key="viewer-password" role="reset" tab="health" />
+      <div className="mt-2 text-center">
+        <button type="button" className="text-xs text-cyan-700 hover:underline dark:text-cyan-300" onClick={()=>setChangingPassword(false)}>取消修改，返回控制台</button>
+      </div>
+    </AppShell>;
+  }
+
   return (
+    <ReadOnlyProvider value={isViewer}>
     <AppShell
       activeTab={activeTab}
-      onTabChange={handleSidebarTabChange}
+      onTabChange={tab => { if (isViewer && (tab === "members" || tab === "inbox")) return; handleSidebarTabChange(tab); }}
       username={username} role={role}
       onLogout={handleLogout}
+      onChangePassword={isViewer ? () => setChangingPassword(true) : undefined}
       badges={badges}
-      backHome={fromHome && !dashboard && !role ? ()=>handleSidebarTabChange("health") : undefined}
+      backHome={fromHome && !dashboard ? ()=>handleSidebarTabChange("health") : undefined}
     >
-      {!role && (dashboard || fromHome) && <div hidden={!dashboard}>
+      {(dashboard || fromHome) && <div hidden={!dashboard}>
         <WorkbenchScope scope={boardScope} change={setBoardScope}>
           {filters=><BusinessHealthTab scopeControls={filters} visible={dashboard} onFact={id=>{
             handleSelectFact(id,{focusFromGraph:true});
@@ -350,9 +371,9 @@ export default function HomePage() {
         </WorkbenchScope>
       </div>}
       {activeTab==="members" && !role && <IncidentMembers/>}
-      {activeTab==="inbox" && <IncidentInbox onUnread={updateUnread} onOpen={id=>{setIncidentId(id);setActiveTab("incidents");}}/>}
+      {activeTab==="inbox" && !role && <IncidentInbox onUnread={updateUnread} onOpen={id=>{setIncidentId(id);setActiveTab("incidents");}}/>}
       {activeTab === "incidents" && <IncidentsTab key={incidentScope?.id || incidentId} initialId={incidentId}
-        initialScope={incidentScope} onAttempts={role?undefined:()=>handleSidebarTabChange("attack-attempts")} onFact={role?undefined:id=>handleSelectFact(id,{focusFromGraph:true})}/>}
+        initialScope={incidentScope} onAttempts={()=>handleSidebarTabChange("attack-attempts")} onFact={id=>handleSelectFact(id,{focusFromGraph:true})}/>}
       {(activeTab === "businesses" || activeTab === "topology") &&
         <BusinessTab key={refreshKey+"-"+businessId} initialScope={businessId} topology={activeTab==="topology"} switchView={setActiveTab}
           onIncidents={scope=>{
@@ -390,10 +411,8 @@ export default function HomePage() {
           onInspectInGraph={(assetId) => handleInspectInGraph({ assetId })}
         />
       </>}
-      {activeTab === "ip-guard" && !role && <IpGuardTab/>}
-      {activeTab === "external-alerts" && !role && <ThirdPartyAlertsTab onFact={handleSelectFact}/>}
-      {activeTab==="attack-attempts" && !role &&
-        <FactsTab key={"attempts-"+refreshKey} attemptsOnly onIncident={openIncident} onNavigateTab={handleSidebarTabChange}/>}
+      {activeTab === "ip-guard" && <IpGuardTab/>}
+      {activeTab === "external-alerts" && <ThirdPartyAlertsTab onFact={handleSelectFact}/>}
       {activeTab === "facts" && (
         <FactsTab
           key={`facts-${factNavigation.factId ?? "first"}-${factNavigation.ruleCode ?? ""}-${factNavigation.focusFromGraph ? "graph" : "default"}-${refreshKey}`}
@@ -410,18 +429,21 @@ export default function HomePage() {
       {activeTab === "monitors" && <MonitorsTab key={refreshKey+"-"+monitorId} initialId={monitorId}
         fromBusiness={fromBusiness} backToAlerts={()=>{setMonitorId("");setActiveTab(fromBusiness?"businesses":"alerts");}} />}
       {activeTab === "alerts" && <AlertsTab key={refreshKey+"-"+unlinked} unlinked={unlinked} onFact={handleSelectFact}
+        onOpenFacts={()=>handleSidebarTabChange("facts")}
         onService={id=>{setFromBusiness(false);setMonitorId(id);setActiveTab("monitors");}}
         onDevice={id=>navigateDevice("devices",{id,fromAlerts:true})} />}
       {(activeTab==="baselines"||activeTab==="observations"||activeTab==="behavior")&&
-        <AnalysisWorkspace key={analysisKey} tab={activeTab} navigate={setActiveTab} onConfigure={configureSessions} onFact={handleSelectFact}/>}
+        <AnalysisWorkspace key={analysisKey} tab={activeTab} navigate={setActiveTab} onConfigure={configureSessions}
+          onFact={handleSelectFact} onGuard={()=>handleSidebarTabChange("ip-guard")}/>}
       {(activeTab==="network" || (activeTab==="devices" && !deviceView.id && !deviceView.form)) &&
         <div className="mb-4"><AssetViews section="主机设备" secondary={activeTab==="network"}
           onChange={network=>navigateDevice(network?"network":"devices")}/></div>}
       {activeTab === "devices" && <DevicesTab key={refreshKey} view={deviceView} navigate={navigateDevice} />}
       {activeTab === "network" && <NetworkTab key={refreshKey} username={username}
         onConfigure={configureSessions} />}
-      {activeTab === "attack-events" && <AttackEventsTab initialImpact={priorityView} key={refreshKey} onFact={handleSelectFact}
-        onIncident={openIncident}/>}
+      {(activeTab === "attack-events" || activeTab === "attack-attempts") &&
+        <AttackEventsTab initialImpact={priorityView} initialView={activeTab === "attack-attempts" ? "attempts" : "records"}
+          key={refreshKey + "-" + activeTab} onFact={handleSelectFact} onIncident={openIncident} onNavigateTab={handleSidebarTabChange}/>}
       {activeTab === "scans" && (
         <ActiveScanTab
           key={`scans-${refreshKey}`}
@@ -429,10 +451,11 @@ export default function HomePage() {
           onScanCompleted={handleDataImported}
         />
       )}
-      {activeTab==="agents" && !role && <CollectorsTab key="agents" management sessionAgent={sessionAgent} onConfigure={setSessionAgent}/>}
-      {(activeTab==="collectors"||activeTab==="engines") && !role && (
+      {activeTab==="agents" && <CollectorsTab key="agents" management sessionAgent={sessionAgent} onConfigure={setSessionAgent}/>}
+      {(activeTab==="collectors"||activeTab==="engines") && (
         <CollectorsTab key={activeTab} engines={activeTab==="engines"} onAgents={()=>handleSidebarTabChange("agents")} onDataImported={handleDataImported} onAttacks={()=>handleSidebarTabChange("attack-events")} onFact={id=>handleSelectFact(id,{focusFromGraph:true})} />
       )}
     </AppShell>
+    </ReadOnlyProvider>
   );
 }

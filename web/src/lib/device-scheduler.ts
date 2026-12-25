@@ -4,9 +4,46 @@ import { recordHost } from "./host-history";
 import prisma from "./prisma";
 import { collect, MonitorError } from "./ssh-monitor";
 import { deviceInput } from "./ssh-device";
+import { auditHostSoftware } from "./host-software-audit";
+import { parseSoftwareAudit } from "./host-advisories";
 
 const state = globalThis as typeof globalThis & { oculaDeviceTimer?: NodeJS.Timeout };
 export const PERIOD = 60000;
+const AUDIT_PERIOD_MS = 24 * 3600 * 1000;
+let lastAutoAuditCheck = 0;
+let autoAuditBusy = false;
+
+async function maybeAutoAuditOne() {
+  const now = Date.now();
+  if (autoAuditBusy || now - lastAutoAuditCheck < 120000) return;
+  lastAutoAuditCheck = now;
+  autoAuditBusy = true;
+  try {
+    const candidates = await prisma.sshDevice.findMany({
+      where: { paused: false, lastError: null },
+      orderBy: { sampledAt: "desc" },
+      take: 80,
+    });
+    const stale = candidates.find(d => {
+      const parsed = parseSoftwareAudit(d.softwareAudit);
+      if (!parsed) return true;
+      const t = Date.parse(parsed.auditedAt);
+      return !Number.isFinite(t) || now - t > AUDIT_PERIOD_MS;
+    });
+    if (!stale) return;
+    const device = deviceInput.parse({
+      name: stale.name, host: stale.host, port: stale.port,
+      username: stale.username, authType: stale.authType,
+      fingerprint: stale.fingerprint, iface: stale.iface, disk: stale.disk,
+    });
+    const audit = await auditHostSoftware(device, stale.sealed);
+    await prisma.sshDevice.update({ where: { id: stale.id }, data: { softwareAudit: audit } });
+  } catch {
+    // Low-frequency audit failures never interrupt 60s host monitoring
+  } finally {
+    autoAuditBusy = false;
+  }
+}
 
 // Slow SSH authentication must not block every free sampling slot.
 const active = new Set<string>();
@@ -19,6 +56,7 @@ async function tick() {
     active.add(row.id);
     void sample(row).catch(()=>console.warn("[ocula] device sampling unavailable")).finally(()=>active.delete(row.id));
   }
+  void maybeAutoAuditOne();
 }
 
 async function sample(row:SshDevice){

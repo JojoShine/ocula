@@ -3,7 +3,7 @@ import { posix } from "node:path";
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
-import { jsonError, parseJsonBody, requireAdminSession, writeAuditLog } from "@/lib/api-auth";
+import { jsonError, parseJsonBody, requireAdminSession, requireReadSession, writeAuditLog } from "@/lib/api-auth";
 import { discovery, recommend } from "@/lib/log-discovery";
 import { collections, supportsSmartLogs, logCollection, logCollectionCommand, logSourceQuery, logSourceRequest, logSourceResult, supportsLogSources } from "@/lib/agent-log-sources";
 import prisma from "@/lib/prisma";
@@ -68,7 +68,7 @@ export async function POST(req: Request) {
 }
 
 export async function GET(req: Request) {
-  const auth = requireAdminSession(req);
+  const auth = await requireReadSession(req);
   if (!auth.ok) return auth.response;
   const params = new URL(req.url).searchParams;
   if (!params.has("requestId")) {

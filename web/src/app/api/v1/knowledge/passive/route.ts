@@ -1,4 +1,4 @@
-import {requireAdminSession} from "@/lib/api-auth";
+import {requireReadSession} from "@/lib/api-auth";
 import {entriesOf,latest} from "@/lib/knowledge";
 import {componentInventory,indexChecks,passiveSignals,stage} from "@/lib/passive-analysis";
 import {entryTopic,ruleTopic} from "@/lib/passive-topics";
@@ -6,7 +6,7 @@ import {buildPaginationMeta,parsePaginationParams} from "@/lib/pagination";
 import prisma from "@/lib/prisma";
 
 export async function GET(req:Request){
-  const auth=requireAdminSession(req);
+  const auth=await requireReadSession(req);
   if(!auth.ok)return auth.response;
   const params=new URL(req.url).searchParams;
   const {page,pageSize}=parsePaginationParams(params,{maxPageSize:50});

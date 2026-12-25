@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { jsonError, requireAdminSession } from "@/lib/api-auth";
+import { jsonError, requireAdminSession, requireReadSession } from "@/lib/api-auth";
 import { extractBearerToken, hashAgentToken } from "@/lib/auth";
 import { day } from "@/lib/baseline-rules";
 import { identityReport } from "@/lib/identity";
@@ -26,7 +26,7 @@ const action=z.discriminatedUnion("action",[
 ]);
 const send=(data:unknown)=>Response.json(data,{headers:{"Cache-Control":"private, no-store"}});
 export async function GET(req:Request){
-  const auth=requireAdminSession(req);
+  const auth=await requireReadSession(req);
   if(!auth.ok)return auth.response;
   const q=query.safeParse(Object.fromEntries(new URL(req.url).searchParams)).data;
   if(!q)return jsonError("请检查资产和筛选条件");

@@ -536,9 +536,9 @@ export function FactsTab({
       )}
       {kind==="attack" && !focusFactId && <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
         <span>按接口和规则汇总，包含观察中的尝试。命中请求特征不能证明攻击成功。</span>
-        {onNavigateTab && <button className="font-medium text-cyan-700 hover:underline dark:text-cyan-300"
-          onClick={()=>onNavigateTab(attemptsOnly?"attack-events":"attack-attempts")}>
-          {attemptsOnly?"查看攻击来源与时间分布":"前往事件中心查看全部尝试"} ↗
+        {onNavigateTab && !attemptsOnly && <button className="font-medium text-cyan-700 hover:underline dark:text-cyan-300"
+          onClick={()=>onNavigateTab("attack-attempts")}>
+          前往攻击分析查看全部记录与尝试 ↗
         </button>}
       </div>}
       <div className="relative z-10 flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">

@@ -7,12 +7,12 @@ import { logicalPage } from "@/lib/api-inventory";
 import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { resourceLabels } from "@/lib/endpoint-kind";
-import { jsonError, requireAdminSession } from "@/lib/api-auth";
+import { jsonError, requireReadSession } from "@/lib/api-auth";
 import { buildPaginationMeta, parsePaginationParams } from "@/lib/pagination";
 import { ACTIONABLE_FACT_WHERE } from "@/lib/fact-eligibility";
 
 export async function GET(req: Request) {
-  const auth = requireAdminSession(req);
+  const auth = await requireReadSession(req);
   if (!auth.ok) return auth.response;
 
   const { searchParams } = new URL(req.url);

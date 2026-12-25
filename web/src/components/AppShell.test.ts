@@ -74,12 +74,13 @@ it("limits the demo menu and marks it read-only without granting extra member ac
 it("exposes a dedicated third-party alert destination, preserving drill-down search and permissions",()=>{
   const items=availableItems({});
   const group=(name:string)=>items.filter(i=>i.group===name).map(i=>i.label);
+  expect(group("事件中心")).toEqual(["业务事件","告警明细"]);
   expect(group("安全分析")).toEqual(["风险研判","第三方告警","IP 封禁","攻击分析","行为分析","外联分析"]);
   expect(availableItems({role:"ops"},true).some(i=>i.id==="external-alerts")).toBe(false);
   expect(availableItems({role:"ops"},true).some(i=>i.id==="ip-guard")).toBe(false);
   expect(group("资产中心")).toEqual(["业务系统","API 资产","主机设备","服务监控","主动自查"]);
   expect(group("系统设置")).toEqual(["Agent 管理","检测规则","检测引擎","账号与权限"]);
-  for(const id of ["graph","baselines","topology","field-review","network"] as const){
+  for(const id of ["graph","baselines","topology","field-review","network","attack-attempts"] as const){
     expect(items.some(i=>i.id===id)).toBe(false);
     expect(availableItems({},true).some(i=>i.id===id)).toBe(true);
     expect(availableItems({role:"ops"},true).some(i=>i.id===id)).toBe(false);
@@ -107,8 +108,11 @@ it("keeps one dashboard in navigation and search",()=>{
 });
 
 
-it("restricts temporary and read-only sessions to their own navigation",()=>{
+it("restricts temporary sessions and gives read-only viewers full navigation except members/inbox",()=>{
   expect(availableItems({role:"reset"})).toEqual([]);
-  expect(availableItems({role:"viewer"}).map(item=>item.id).sort()).toEqual(
-    ["health","incidents","assets","devices","facts","alerts","external-alerts"].sort());
+  const viewerIds = availableItems({role:"viewer"}).map(item=>item.id);
+  const adminIds = availableItems({}).map(item=>item.id);
+  expect(viewerIds).not.toContain("members");
+  expect(viewerIds).not.toContain("inbox");
+  expect(viewerIds.sort()).toEqual(adminIds.filter(id=>id!=="members" && id!=="inbox").sort());
 });

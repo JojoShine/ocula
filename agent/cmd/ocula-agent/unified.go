@@ -32,6 +32,7 @@ type moduleManager struct {
 	mu        sync.Mutex
 	applied   protocol.CollectionPolicy
 	host      func() *hostmetrics.Snapshot
+	software  func() *hostmetrics.SoftwareAudit
 	cancel    context.CancelFunc
 	done      chan struct{}
 	state     atomic.Value
@@ -75,6 +76,15 @@ func (m *moduleManager) sample() *hostmetrics.Snapshot {
 	return m.host()
 }
 
+func (m *moduleManager) softwareAudit() *hostmetrics.SoftwareAudit {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.software == nil {
+		return nil
+	}
+	return m.software()
+}
+
 func (m *moduleManager) shutdown() {
 	m.apply(protocol.CollectionPolicy{})
 }
@@ -87,6 +97,7 @@ func (m *moduleManager) apply(p protocol.CollectionPolicy) {
 	}
 	if p.Host != m.applied.Host {
 		m.host = nil
+		m.software = nil
 		if p.Host {
 			c := m.cfg.HostMetrics
 			if c == nil {
@@ -107,6 +118,7 @@ func (m *moduleManager) apply(p protocol.CollectionPolicy) {
 				c = &hostmetrics.Config{Interface: iface}
 			}
 			m.host = hostmetrics.New(c)
+			m.software = hostmetrics.NewSoftwareAuditor(0)
 		}
 	}
 	if p.Network {

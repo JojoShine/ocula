@@ -1,7 +1,7 @@
 import {isIP} from "node:net";
 import {randomBytes} from "node:crypto";
 import prisma from "@/lib/prisma";
-import {requireAdminSession,jsonError,parseJsonBody} from "@/lib/api-auth";
+import {requireAdminSession, requireReadSession,jsonError,parseJsonBody} from "@/lib/api-auth";
 import {engineRequest,engineRow,routeError,sensorError,type Engine,type EngineRequest,type EngineEvent,type EngineInventory} from "@/lib/engines";
 import {catalog,catalogView,certificate,identity,InstallError,origin,ticket,validTicket} from "@/lib/engine-packages";
 import {executeEngine} from "@/lib/engine-ssh";
@@ -10,7 +10,7 @@ import {digest} from "@/lib/external-alerts";
 export const runtime="nodejs";
 const busy=new Set<string>();
 export async function GET(req:Request){
-  const auth=requireAdminSession(req);
+  const auth=await requireReadSession(req);
   if(!auth.ok)return auth.response;
   const [devices,installed,groups,data,cert,assets]=await Promise.all([
     prisma.sshDevice.findMany({orderBy:{name:"asc"},select:{name:true,host:true,port:true,username:true,fingerprint:true}}),

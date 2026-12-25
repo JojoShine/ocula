@@ -4,7 +4,7 @@ import {randomBytes} from "node:crypto";
 import {Prisma} from "@prisma/client";
 import {z} from "zod";
 import {extractBearerToken} from "@/lib/auth";
-import {requireAdminSession,jsonError} from "@/lib/api-auth";
+import {requireAdminSession, requireReadSession,jsonError} from "@/lib/api-auth";
 import {prepareProbes,setProbeMute} from "@/lib/probe-policy";
 import {providers,probeRule} from "@/lib/alert-providers";
 import {AlertError,digest,parseAlerts,keepKnownPaths,withCrowdSources,crowdSources} from "@/lib/external-alerts";
@@ -20,7 +20,7 @@ const managed={inventoryExcluded:false,status:{not:"ignored"}};
 const states=z.enum(["pending","linked","dismissed","observing","archived"]);
 
 export async function GET(req:Request){
-  const auth=requireAdminSession(req);
+  const auth=await requireReadSession(req);
   if(!auth.ok)return auth.response;
   const params=new URL(req.url).searchParams;
   if(params.has("queue")){

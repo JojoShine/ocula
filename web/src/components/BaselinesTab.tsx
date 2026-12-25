@@ -16,7 +16,15 @@ const muted="text-xs leading-5 text-slate-500 dark:text-slate-400";
 const accent="text-cyan-700 dark:text-cyan-300";
 const warn="text-amber-700 dark:text-amber-400";
 const button="rounded-lg border border-slate-200 px-3 py-2 text-xs hover:border-cyan-600 disabled:opacity-40 dark:border-slate-700";
-const states:Record<string,string>={...stages,pending:"偏离待核实",blocked:"样本隔离",frozen:"已冻结",watch:"持续观察",confirmed:"已转事件",recovered:"已恢复"};
+const states:Record<string,string>={
+  waiting:"待采集",learning:"样本学习中",observe:"初期观察",basic:"正常监测",initial:"正常监测",
+  stable:"稳定监测",mature:"稳定监测",pending:"偏离待核实",blocked:"异常样本已隔离",
+  frozen:"已暂停学习",watch:"持续观察",confirmed:"已转业务事件",recovered:"已恢复正常",
+};
+const stateFilterOptions:Record<string,string>={
+  "":"全部状态",pending:"偏离待核实",stable:"稳定监测",learning:"样本学习中",
+  blocked:"异常样本已隔离",watch:"持续观察",frozen:"已暂停学习",confirmed:"已转业务事件",recovered:"已恢复正常",
+};
 const actions:Record<string,string>={normal:"确认正常并纳入学习",exclude:"排除此样本",incident:"确认风险并转事件",known:"标记已知业务依赖",
   activity:"临时业务活动",watch:"持续观察，暂停学习",clear:"解除标记或活动",hours:"设置业务时段",freeze:"冻结学习",resume:"恢复学习",rebuild:"重新建立基线"};
 const descriptions:Record<string,string>={
@@ -143,35 +151,50 @@ function Inspector({row,refresh}:{row:Row;refresh:()=>void}){
       <Select disabled={paging} ariaLabel="查看历史样本" value={String(index)} onChange={v=>select(Number(v))}
         options={data.samples.map((r,i)=>({value:String(i),label:stamp(r.at)+" 起 · "+decisions[r.decision]+" · "+r.period}))}/>
       {paging?<p role="status">正在读取样本…</p>:<>
-      <div className="space-y-1 rounded-lg bg-slate-400/5 p-3 text-xs leading-5">
-        <b className={s.priority?warn:accent}>{decisions[s.decision]}{s.priority>0?" · "+["","一般","重点","优先调查"][s.priority]:""}</b>
-        {s.reference.classification?.length?<p>分类依据 · {s.reference.classification.join("、")}</p>:
-          row.cohort==="unknown"&&<p>该历史窗口未保存分类依据，可在「行为分析 → 流量分类」查看访问记录。</p>}
-        {s.reasons.map(v=><p key={v}>{v}</p>)}
-        {!!s.blockers.length&&<p className={warn}>不纳入正常基线 · {s.blockers.join("、")}。{blockerHelp(s.blockers)}。</p>}
-        <p>{stages[s.reference.state]} · {learningProgress(s.reference)}</p>
-        {!row.control.frozen&&<p className={muted}>{nextStage(s.reference)}</p>}
-        {s.reference.basis&&s.reference.confidence&&s.reference.windows>0&&<p>
-          本次参考 · {{hour:"同类日期同一小时",band:"同类日期相同时段",recent:"近期历史"}[s.reference.basis]}
-          （{{high:"高",medium:"中",low:"低"}[s.reference.confidence]}置信度） · {s.reference.days} 天 / {s.reference.windows} 个窗口
-          {s.reference.observationOnly&&" · 仅参考用途待核实的流量"}</p>}
-        {s.incidentId&&<a className={accent} href={"#incident="+s.incidentId}>查看关联事件 →</a>}
+      <div className={"space-y-2 rounded-lg p-3.5 text-xs leading-5 "+(s.priority?"border border-amber-200 bg-amber-50/70 dark:border-amber-500/30 dark:bg-amber-500/10":"bg-slate-400/5")}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <b className={"text-sm "+(s.priority?warn:accent)}>
+            {s.priority>0?"发现异常偏离 · "+["","一般关注","重点核实","优先调查"][s.priority]:s.decision==="blocked"?"当前窗口存在异常因素，暂不纳入常态基线":"当前窗口处于常态范围"}
+          </b>
+          <span className={muted}>{decisions[s.decision]} · {s.period}</span>
+        </div>
+        {s.reasons.length>0?<ul className="list-disc space-y-1 pl-4 text-slate-800 dark:text-slate-100">
+          {s.reasons.map(v=><li key={v}>{v}</li>)}
+        </ul>:<p className={muted}>{s.blockers.length?"原因："+s.blockers.join("、")+"（"+blockerHelp(s.blockers)+"）":"各项核心指标与历史同期对比未见明显异常偏离。"}</p>}
+        {s.incidentId&&<a className={"inline-block font-medium "+accent} href={"#incident="+s.incidentId}>查看关联业务事件 →</a>}
+        <details className="pt-1">
+          <summary className="cursor-pointer text-slate-500 hover:text-cyan-700 dark:text-slate-400 dark:hover:text-cyan-300">查看学习阶段与算法参考依据</summary>
+          <div className="mt-2 space-y-1 border-t border-slate-200/80 pt-2 text-slate-600 dark:border-slate-700/80 dark:text-slate-300">
+            {s.reference.classification?.length?<p>分类依据：{s.reference.classification.join("、")}</p>:
+              row.cohort==="unknown"&&<p>该历史窗口未保存分类依据，可在「行为分析 → 流量分类」查看访问记录。</p>}
+            {!!s.blockers.length&&<p className={warn}>不纳入正常基线：{s.blockers.join("、")}（{blockerHelp(s.blockers)}）</p>}
+            <p>学习阶段：{stages[s.reference.state]} · {learningProgress(s.reference)}{!row.control.frozen&&" · "+nextStage(s.reference)}</p>
+            {s.reference.basis&&s.reference.confidence&&s.reference.windows>0&&<p>
+              对比参考：{{hour:"同类日期同一小时",band:"同类日期相同时段",recent:"近期历史"}[s.reference.basis]}
+              （{{high:"高",medium:"中",low:"低"}[s.reference.confidence]}置信度） · 已积累 {s.reference.days} 天 / {s.reference.windows} 个有效窗口
+              {s.reference.observationOnly&&" · 仅参考用途待核实的流量"}</p>}
+          </div>
+        </details>
       </div>
       <div className="overflow-auto">
         <table className="w-full whitespace-nowrap text-right text-xs tabular-nums">
-          <thead className={muted}><tr>{["指标","当前","中位数","参考区间","有效窗口","偏离倍数"].map((v,i)=>
+          <thead className={muted}><tr>{["监测指标","当前值","平时中位数","正常参考区间","与平时对比"].map((v,i)=>
             <th key={v} className={"px-2 py-2 font-medium "+(!i?"text-left":"")}>{v}</th>)}</tr></thead>
           <tbody>{keys.map(k=>{
             const b=s.reference.metrics[k],n=s.values[k],ready=b&&metricReady(b,s.reference);
+            const ratio=ready?(b.median?num(n/b.median)+" 倍":n?"平时为 0，本次突增":"持平"):(b&&b.n>=6?"样本天数积累中":`学习中 (${b?.n??0}/6)`);
+            const high=ready&&((b.median>0&&n/b.median>=2)||(b.high>0&&n>b.high));
             return <tr key={k} className={"border-t border-slate-200 dark:border-slate-800 "+(selected===k?"bg-cyan-500/5":"")}>
               <td className="text-left"><button className={"px-2 py-3 "+accent} onClick={()=>pick(k)}>{metrics[k][0]}</button></td>
-              {[display(k,n),b?display(k,b.median):"—",b?display(k,b.low)+" – "+display(k,b.high):"—",b?.n??0,
-                !ready?(b&&b.n>=6?"参考日期不足":(b?.n??0)+" / 6 个窗口"):b.median?num(n/b.median)+" 倍":n?"从 0 增长":"持平"].map((v,i)=><td className="px-2 py-3" key={i}>{v}</td>)}
+              <td className="px-2 py-3 font-medium">{display(k,n)}</td>
+              <td className="px-2 py-3">{b?display(k,b.median):"—"}</td>
+              <td className="px-2 py-3">{b?display(k,b.low)+" – "+display(k,b.high):"—"}</td>
+              <td className={"px-2 py-3 "+(high?warn:"")}>{ratio}</td>
             </tr>;
           })}</tbody>
         </table>
       </div>
-      <p className={muted}>点指标查看趋势。区间取参考样本的第 10 至 90 百分位。每项指标至少需要 6 个有效窗口，使用近期历史时仅提示更明显的偏离。</p>
+      <p className={muted}>点击任意指标名称可切换下方趋势图。参考区间为历史同期常态范围（第 10~90 百分位）。</p>
       {selected&&<Trend samples={data.samples} metric={selected}/>}
       {!!(s.features.length||s.reference.usual.length)&&<details className="space-y-2 text-xs leading-5">
         <summary className="cursor-pointer">当前与常见通信、接口或来源</summary>
@@ -197,34 +220,48 @@ export default function BaselinesTab(){
   useEffect(()=>{
     busy(true);fail("");
     const c=new AbortController();
+    const delay=filters.q?180:0;
     const timer=setTimeout(()=>apiFetch<List>(url+"?"+query,{signal:c.signal})
       .then(v=>{if(!c.signal.aborted)show(v);})
       .catch(e=>{if(!c.signal.aborted)fail(err(e));})
-      .finally(()=>{if(!c.signal.aborted)busy(false);}),180);
+      .finally(()=>{if(!c.signal.aborted)busy(false);}),delay);
     return ()=>{clearTimeout(timer);c.abort();};
-  },[query,rev]);
+  },[query,rev,filters.q]);
   const stats=data?.counts[0],current=data?.rows.find(r=>r.id===id)??data?.rows[0];
   return <div className="space-y-4 text-sm">
     <section className={panel+" space-y-4 p-4 sm:p-5"}>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2"><Activity size={18} className={accent}/><h2 className="font-semibold">基线覆盖与偏离</h2>
-          <span className={muted}>{stats?.latest?"最新窗口 "+stamp(stats.latest)+" 起":"等待完整窗口"}</span></div>
+        <div className="flex items-center gap-2"><Activity size={18} className={accent}/><h2 className="font-semibold">行为基线 · 常态监测与偏离核实</h2>
+          <span className={muted}>{stats?.latest?"更新至 "+stamp(stats.latest):"等待首个完整窗口"}</span></div>
         <button className={button+" inline-flex items-center gap-2"} onClick={()=>update(v=>v+1)}><RefreshCw size={14}/>刷新</button>
       </div>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
-        {([["基线对象",stats?.objects],["有效覆盖率",stats?.objects?num(stats.covered*100/stats.objects)+"%":"—"],
-          ["学习与观察",stats?.learning],["稳定及成熟",stats?.stable],["偏离待核实",stats?.pending],["样本隔离",stats?.blocked]] as const)
-          .map(([k,v])=><div className="space-y-2 rounded-lg bg-slate-400/5 p-3" key={k}>
-            <p className={muted}>{k}</p><p className={"text-xl font-semibold tabular-nums "+(k==="有效覆盖率"?accent:k==="偏离待核实"&&v?warn:"")}>{v??"—"}</p>
-          </div>)}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {([
+          ["偏离待核实",stats?.pending,"需要人工核对是否异常","pending",stats?.pending?warn:""],
+          ["稳定监测中",stats?.stable,"已形成可靠常态基线","stable",accent],
+          ["样本学习中",stats?.learning,"正在积累历史窗口","learning",""],
+          ["监测对象总数",stats?.objects,"有效覆盖率 "+(stats?.objects?num(stats.covered*100/stats.objects)+"%":"—"),"",""],
+        ] as const).map(([k,v,hint,targetState,tone])=>{
+          const activeCard=filters.state===targetState&&targetState!=="";
+          return <button type="button" key={k} onClick={()=>changes({state:filters.state===targetState?"":targetState})}
+            className={"space-y-1 rounded-lg border p-3 text-left transition hover:border-cyan-500 "+(activeCard?"border-cyan-600 bg-cyan-500/5 ring-1 ring-inset ring-cyan-600":"border-transparent bg-slate-400/5")}>
+            <p className={muted}>{k}</p>
+            <p className={"text-xl font-semibold tabular-nums "+tone}>{v??"—"}</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">{hint}</p>
+          </button>;
+        })}
       </div>
-      <p className={muted}>30 分钟初始观察 → 24 小时基础基线 → 3 天初步基线 → 7 天稳定基线 → 30 个有效日成熟基线。达到基础基线后计入覆盖，样本不足时顺延。</p>
-      <p className={muted}>有效覆盖 {stats?.covered??0} / {stats?.objects??0}。每 5 分钟汇总，满 6 个有效窗口后开始观察。优先比较同类日期的同一小时，其次比较相同时段，样本不足时参考近期历史。
-        {!!stats?.rechecking&&<span className={accent}> 正在重评历史记录，还剩 {stats.rechecking} 个节点窗口。</span>}</p>
+      <details className={muted}>
+        <summary className="cursor-pointer hover:text-cyan-700 dark:hover:text-cyan-300">
+          系统每 5 分钟自动对比当前与历史同期波动，发现异常偏离时置顶提示（点此展开计算规则）
+          {!!stats?.rechecking&&<span className={accent}> · 正在重评 {stats.rechecking} 个历史窗口</span>}
+        </summary>
+        <p className="mt-1.5">学习节奏：30 分钟初期观察 → 24 小时基础监测 → 3 天初步基线 → 7 天稳定基线 → 30 个有效日成熟基线。优先对比同类日期同一小时，其次对比相同时段，样本不足时自动参考近期历史。</p>
+      </details>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Select ariaLabel="基线维度" value={filters.kind} onChange={kind=>changes({kind})} options={options({"":"全部维度",...dimensions})}/>
         <Select ariaLabel="采集节点" value={filters.agent} onChange={agent=>changes({agent})} options={[{value:"",label:"全部节点"},...(data?.agents??[]).map(a=>({value:a.id,label:a.name}))]}/>
-        <Select ariaLabel="基线状态" value={filters.state} onChange={state=>changes({state})} options={options({"":"全部状态",...states})}/>
+        <Select ariaLabel="基线状态" value={filters.state} onChange={state=>changes({state})} options={options(stateFilterOptions)}/>
         <Input type="search" aria-label="搜索基线对象" placeholder="搜索业务、地址、接口或进程" maxLength={100} leftIcon={<Search size={15}/>} value={filters.q} onChange={e=>changes({q:e.target.value})}/>
       </div>
     </section>

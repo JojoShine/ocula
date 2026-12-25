@@ -4,14 +4,16 @@ import { recordHost } from "@/lib/host-history";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
-import { jsonError, parseJsonBody, requireAdminSession, writeAuditLog } from "@/lib/api-auth";
+import { jsonError, parseJsonBody, requireAdminSession, requireReadSession, writeAuditLog } from "@/lib/api-auth";
 import { deviceInput, address } from "@/lib/ssh-device";
 import { readSSH, devicePublicKey, MonitorError, collect } from "@/lib/ssh-monitor";
 import { describeDuration } from "@/lib/ssh-diagnostic";
 import { PERIOD } from "@/lib/device-scheduler";
-import { freshHost } from "@/lib/host-metrics";
+import { freshHost, hostSnapshot, type HostSystem } from "@/lib/host-metrics";
+import { evaluateHostAdvisories, parseSoftwareAudit } from "@/lib/host-advisories";
 import { hostFilters, hostTags } from "@/lib/host-filters";
 import { activeHost, hostQuery, monitoredOptions } from "./host-query";
+import { loadActiveCatalog } from "@/lib/cve-catalog-store";
 
 export const runtime = "nodejs";
 const id = z.string().min(1).max(64);
@@ -26,7 +28,7 @@ const actionSchema = z.discriminatedUnion("action",[
 ]);
 
 export async function GET(req: Request) {
-  const auth = requireAdminSession(req);
+  const auth = await requireReadSession(req);
   if (!auth.ok) return auth.response;
   const params = new URL(req.url).searchParams;
   const hosts = params.get("view") === "hosts";
@@ -46,7 +48,7 @@ export async function GET(req: Request) {
       ...(selected ? { where: { id: selected.slice(4) } } : hosts ? { where:ssh, skip: start, take: sshTake } : {}),
       orderBy: [{ name: "asc" }, { id: "asc" }],
       select:{id:true,name:true,host:true,port:true,username:true,authType:true,fingerprint:true,
-        iface:true,disk:true,paused:true,sampledAt:true,lastError:true,snapshot:true,hostTags:hosts},
+        iface:true,disk:true,paused:true,sampledAt:true,lastError:true,snapshot:true,hostTags:hosts,softwareAudit:hosts},
     }),
     !hosts || (selected ? !selected.startsWith("agent-") : sshTake === pageSize || !agentCount) ? [] : prisma.agentNode.findMany({
       where: { ...hostWhere, ...(selected ? { id: selected.slice(6) } : {}) },
@@ -57,13 +59,43 @@ export async function GET(req: Request) {
     hosts && selected!=="new" ? monitoredOptions() : {availableTags:[], availableSystems:[]},
   ]);
   const now = Date.now();
+  const nowDate = new Date(now);
+  const activeCatalog = hosts ? (await loadActiveCatalog()).catalog : undefined;
   const agents = nodes.map(({statsJson, lastHeartbeatAt, ...node}) => {
     const stats = statsJson as Prisma.JsonObject;
+    const snap = hostSnapshot(stats as { host?: unknown; hostReceivedAt?: unknown });
+    const audit = hosts ? parseSoftwareAudit((stats as Record<string, unknown>).softwareAudit) : null;
+    const advisory = hosts && snap ? evaluateHostAdvisories(snap, audit, nowDate, activeCatalog) : undefined;
     return { ...node, online: !!lastHeartbeatAt && now - +lastHeartbeatAt <= 120000,
-      hostFresh: freshHost(stats.hostReceivedAt, now), statsJson: {host: stats.host, hostReceivedAt: stats.hostReceivedAt} };
+      hostFresh: freshHost(stats.hostReceivedAt, now), statsJson: {host: stats.host, hostReceivedAt: stats.hostReceivedAt},
+      ...(hosts ? { softwareAudit: audit } : {}),
+      ...(advisory ? { advisory } : {}) };
   });
-  const devices = rows.map(row => ({...row, fresh:!row.paused && !row.lastError && freshHost(row.sampledAt.getTime(),Date.now())}));
-  return NextResponse.json({devices, publicKey:devicePublicKey(), ...(hosts ? {agents, sshCount, pagination, ...options} : {})},{headers:{"Cache-Control":"no-store"}});
+  const devices = rows.map(({softwareAudit, ...row}) => {
+    const audit = hosts ? parseSoftwareAudit(softwareAudit) : null;
+    const advisory = hosts ? evaluateHostAdvisories((row.snapshot ?? {}) as HostSystem, audit, nowDate, activeCatalog) : undefined;
+    return {
+      ...row,
+      fresh:!row.paused && !row.lastError && freshHost(row.sampledAt.getTime(),now),
+      ...(hosts ? { softwareAudit: audit, advisory } : {}),
+    };
+  });
+  let riskHostCount = 0;
+  if (hosts && !selected) {
+    const [allSsh, allAgents] = await Promise.all([
+      prisma.sshDevice.findMany({ select: { snapshot: true, softwareAudit: true } }),
+      prisma.agentNode.findMany({ where: activeHost, select: { statsJson: true } }),
+    ]);
+    for (const r of allSsh) {
+      if (evaluateHostAdvisories((r.snapshot ?? {}) as HostSystem, parseSoftwareAudit(r.softwareAudit), nowDate, activeCatalog).total > 0) riskHostCount++;
+    }
+    for (const a of allAgents) {
+      const statsObj = (a.statsJson ?? {}) as { host?: unknown; hostReceivedAt?: unknown; softwareAudit?: unknown };
+      const snap = hostSnapshot(statsObj);
+      if (snap && evaluateHostAdvisories(snap, parseSoftwareAudit(statsObj.softwareAudit), nowDate, activeCatalog).total > 0) riskHostCount++;
+    }
+  }
+  return NextResponse.json({devices, publicKey:auth.isAdmin?devicePublicKey():null, ...(hosts ? {agents, sshCount, riskHostCount, pagination, ...options} : {})},{headers:{"Cache-Control":"no-store"}});
 }
 
 export async function POST(req: Request) {

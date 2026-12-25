@@ -10,6 +10,8 @@ export async function register() {
     startServiceMonitor();
     const { startIncidentMonitor } = await import("./lib/incident-scheduler");
     startIncidentMonitor();
+    const { startCveCatalogSync } = await import("./lib/cve-sync");
+    startCveCatalogSync();
     if (process.env.OCULA_DEVICE_KEY_FILE) {
       const { startDeviceMonitor } = await import("./lib/device-scheduler");
       startDeviceMonitor();

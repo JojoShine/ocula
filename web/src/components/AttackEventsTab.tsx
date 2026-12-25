@@ -1,6 +1,7 @@
 "use client";
 
 import { samePageScope } from "@/lib/pagination";
+import dynamic from "next/dynamic";
 import { Fragment, useEffect, useState } from "react";
 import { ChevronDown, Clock3, FileSearch, Layers3, ShieldAlert, ShieldCheck, ShieldQuestion } from "lucide-react";
 import {AttackTraceDrawer,basis} from "./AttackTraceDrawer";
@@ -8,7 +9,11 @@ import { DataTable } from "./ui/DataTable";
 import { DatePicker } from "./ui/DatePicker";
 import { MethodBadge } from "./ui/MethodBadge";
 import { Pagination, PageViewport } from "@/components/ui/Pagination";
-import { apiFetch, formatDateTime } from "@/lib/ui-types";
+import { apiFetch, formatDateTime, type NavTabId } from "@/lib/ui-types";
+
+const FactsTab = dynamic(() => import("./FactsTab").then(m => m.FactsTab), {
+  loading: () => <p role="status" className="py-8 text-center text-sm text-slate-500">正在加载接口攻击尝试汇总…</p>,
+});
 
 interface AttackGroup {
   assetId: string;
@@ -43,8 +48,8 @@ interface AttackEvent {
 }
 
 type Page<T> = { items: T[]; total?: number; start?:string;end?:string;step?:number };
-type Actions={onFact:(id:string)=>void;onIncident:(id:string)=>void};
-type View="records"|"sources"|"targets";
+type Actions={onFact:(id:string)=>void;onIncident:(id:string)=>void;onNavigateTab?:(tab:NavTabId)=>void};
+type View="records"|"attempts"|"sources"|"targets";
 type Focus={kind:"source"|"target";id:string;label:string};
 type Summary=Pick<AttackGroup,"requests"|"paths"|"blocked"|"impacts"|"attempts"|"host"|"observedPort"|"sourceIp"|"sourceBasis"|"location"> & {
   key:string;first:string;last:string;peers:number;clients:number;isp?:string;asn?:number;
@@ -199,9 +204,9 @@ function Analysis({view,query,focus,page,pageSize,setPage,setPageSize}:{
   </>;
 }
 
-export function AttackEventsTab({onFact,onIncident,initialImpact}:Actions & {initialImpact?:boolean}) {
+export function AttackEventsTab({onFact,onIncident,onNavigateTab,initialImpact,initialView="records"}:Actions & {initialImpact?:boolean;initialView?:View}) {
   const [outcome,setOutcome]=useState(initialImpact?"impact":"");
-  const [view,setView]=useState<View>("records");
+  const [view,setView]=useState<View>(initialView);
   const [selected,select]=useState<{group:AttackGroup;event:AttackEvent}|null>(null);
   const [focus,setFocus]=useState<Focus>();
   const [days,setDays]=useState(initialImpact?1:7);
@@ -233,19 +238,22 @@ export function AttackEventsTab({onFact,onIncident,initialImpact}:Actions & {ini
   const result = useAttackPage<AttackGroup>(view==="records"?query.toString():"");
   useEffect(() => { if (page > 1 && !result?.loading && result?.page?.items.length === 0) setPage(1); }, [page, result]);
   return (
-    <section aria-label="攻击事件" className="min-w-0 rounded-xl border border-slate-200 bg-white px-3 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-      <div className="flex flex-wrap items-center justify-between gap-2 py-3">
-        <div className="flex items-center gap-1">
-          <Layers3 size={17} className="mr-1 hidden text-cyan-600 sm:block dark:text-cyan-400"/>
-          {(["records","sources","targets"] as const).map((key,i)=><button key={key} className={tab} aria-pressed={view===key}
-            onClick={()=>{reset();setFocus(undefined);setView(key);}}>{["全部记录","来源分析","目标分析"][i]}</button>)}
-        </div>
+    <section aria-label="攻击事件" className="flex h-full min-h-0 flex-1 flex-col rounded-xl border border-slate-200 bg-white px-3 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 py-3">
         <div className="flex flex-wrap items-center gap-1">
+          <Layers3 size={17} className="mr-1 hidden text-cyan-600 sm:block dark:text-cyan-400"/>
+          {(["records","attempts","sources","targets"] as const).map((key,i)=><button key={key} className={tab} aria-pressed={view===key}
+            onClick={()=>{reset();setFocus(undefined);setView(key);}}>{["全部记录","接口汇总（攻击尝试）","来源分析","目标分析"][i]}</button>)}
+        </div>
+        {view!=="attempts" && <div className="flex flex-wrap items-center gap-1">
           {[1,7,30].map(n=><button key={n} className={tab} aria-pressed={!day&&days===n} onClick={()=>{reset();setDay("");setDays(n);}}>{n===1?"24 小时":n+" 天"}</button>)}
           <DatePicker label="筛选日期" value={day} placeholder="指定日期" resetLabel="清除日期"
             onChange={value=>{setDay(value);reset();}}/>
-        </div>
+        </div>}
       </div>
+      {view==="attempts" ? <div className="flex min-h-0 flex-1 flex-col pt-1 pb-3">
+        <FactsTab attemptsOnly onIncident={onIncident} onNavigateTab={onNavigateTab} />
+      </div> : <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mb-3 flex flex-wrap items-center gap-1" aria-label="按判定结果筛选">
         {Object.entries({"":"全部结果",...outcomeLabels}).map(([value,label])=>
           <button key={value} className={tab} aria-pressed={outcome===value} onClick={()=>{reset();setOutcome(value);}}>{label}</button>)}
@@ -313,6 +321,7 @@ export function AttackEventsTab({onFact,onIncident,initialImpact}:Actions & {ini
       <Pagination className="border-t-0" label="攻击事件分页" page={page} pageSize={pageSize} total={result?.page?.total ?? 0}
         onPageChange={next=>{setPage(next);setOpened(null);}} onPageSizeChange={size=>{setPageSize(size);setOpened(null);}}/>
       </>}
+      </div>}
       {selected && <AttackTraceDrawer id={selected.event.id} title={selected.event.reason==="image_url_denied"?"云元数据 SSRF 探测":ruleNames[selected.group.ruleCode]} time={selected.event.occurredAt}
         host={targetName(selected.group)} rule={selected.group.ruleCode} method={selected.event.method} path={selected.event.normalizedPath}
         status={selected.event.httpStatus} sourceKind={sourceLabels[selected.event.sourceKind]} reason={reasonLabels[selected.event.reason]}

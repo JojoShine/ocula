@@ -1,7 +1,7 @@
 import { queueMark } from "@/lib/baseline-recheck";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { jsonError,parseJsonBody,requireAdminSession } from "@/lib/api-auth";
+import { jsonError,parseJsonBody,requireAdminSession, requireReadSession } from "@/lib/api-auth";
 import { apiMatch,apiScope,specSchema, type MarkSpec } from "@/lib/traffic-marks";
 import prisma from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
@@ -13,7 +13,7 @@ const command=z.union([z.object({action:z.enum(["preview","save"]),edit,token:id
   z.object({action:z.enum(["disable","enable","remove"]),id,revision:z.number().int().positive()}).strict()]);
 const send=(data:unknown)=>Response.json(data,{headers:{"Cache-Control":"private, no-store"}});
 export async function GET(req:Request){
-  const auth=requireAdminSession(req);
+  const auth=await requireReadSession(req);
   if(!auth.ok)return auth.response;
   const params=new URL(req.url).searchParams;
   const page=z.coerce.number().int().min(1).max(10000).safeParse(params.get("page")||1).data;

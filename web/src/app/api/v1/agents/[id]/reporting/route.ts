@@ -6,7 +6,7 @@ import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { desiredPolicy, portPolicy } from "@/lib/agent-policy";
 import { approval,detectorStatus,reportingCatalog,reportingConfig,reportingInput,reportingStats } from "@/lib/agent-reporting";
-import { jsonError,parseJsonBody,requireAdminSession,writeAuditLog } from "@/lib/api-auth";
+import { jsonError,parseJsonBody,requireAdminSession, requireReadSession,writeAuditLog } from "@/lib/api-auth";
 import { packetAgent } from "@/lib/risk-packet";
 
 type Context={params:Promise<{id:string}>};
@@ -33,7 +33,7 @@ async function settings(id:string){
   return {node,view:{draft,options,stats,blocked,legacy,changed,samplingReady,samplePackets:node.samplePackets}};
 }
 export async function GET(req:Request,{params}:Context){
-  const auth=requireAdminSession(req);
+  const auth=await requireReadSession(req);
   if(!auth.ok)return auth.response;
   const result=await settings((await params).id);
   if(!result)return jsonError("请选择有效的统一 Agent",409);

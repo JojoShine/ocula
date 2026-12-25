@@ -4,7 +4,7 @@ import prisma from "@/lib/prisma";
 import {
   jsonError,
   parseJsonBody,
-  requireAdminSession,
+  requireAdminSession, requireReadSession,
   writeAuditLog,
 } from "@/lib/api-auth";
 import { ALL_SCAN_PROFILES } from "@/lib/active-probes";
@@ -26,7 +26,7 @@ const UpdateScheduleSchema = z.object({
 });
 
 export async function GET(req: Request) {
-  const auth = requireAdminSession(req);
+  const auth = await requireReadSession(req);
   if (!auth.ok) return auth.response;
 
   ensureScanSchedulerStarted();

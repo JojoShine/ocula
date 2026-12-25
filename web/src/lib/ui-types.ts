@@ -554,10 +554,25 @@ export class ApiError extends Error {
   }
 }
 
+let readOnlyClient = false;
+export function setReadOnlySession(enabled: boolean) {
+  readOnlyClient = enabled;
+}
+
 export async function apiFetch<T>(
   url: string,
   init: RequestInit = {}
 ): Promise<T> {
+  const method = (init.method ?? "GET").toUpperCase();
+  if (
+    readOnlyClient &&
+    method !== "GET" &&
+    method !== "HEAD" &&
+    !url.startsWith("/api/v1/auth/logout") &&
+    !url.startsWith("/api/v1/auth/password")
+  ) {
+    throw new ApiError("当前为只读账号，无此操作权限。", 403);
+  }
   const headers = new Headers(init.headers);
   const hasBody = init.body !== undefined && init.body !== null;
   const isFormData =

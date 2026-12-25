@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { jsonError, parseJsonBody, requireAdminSession } from "@/lib/api-auth";
+import { jsonError, parseJsonBody, requireAdminSession, requireReadSession } from "@/lib/api-auth";
 import { assignEndpoint, type BusinessRule } from "@/lib/business";
 import { changeField, fieldConcern, FieldConflict, fieldSelection, visibleFields } from "@/lib/field-review";
 import prisma from "@/lib/prisma";
@@ -10,7 +10,7 @@ const filters=z.object({assetId:id,state:z.enum(["active","pending","excluded","
   page:z.coerce.number().int().min(1).max(1000000).default(1)});
 const size=12;
 export async function GET(req:Request) {
-  const auth=requireAdminSession(req);
+  const auth=await requireReadSession(req);
   if(!auth.ok)return auth.response;
   const result=filters.safeParse(Object.fromEntries(new URL(req.url).searchParams));
   if(!result.success)return jsonError("请指定资产和复核状态");

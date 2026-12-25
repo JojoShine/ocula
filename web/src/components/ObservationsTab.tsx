@@ -3,13 +3,14 @@
 import { useEffect,useState } from "react";
 import { Labels,MarkButton,MarkRules } from "./TrafficMarks";
 import type { MarkSpec } from "@/lib/traffic-marks";
-import { RefreshCw,Search } from "lucide-react";
+import { RefreshCw,Search,ShieldBan } from "lucide-react";
 import { categories,clients,isInternal,riskNames,trafficNames } from "@/lib/traffic-class";
 import { apiFetch,formatDateTime as stamp,formatTraffic as bytes } from "@/lib/ui-types";
 import { SessionSetupHint } from "./SessionSetupHint";
 import { Pagination, PageViewport, usePageData } from "./ui/Pagination";
 import { Select } from "./ui/Select";
 import { Input } from "./ui/Input";
+import { ConfirmButton } from "./ui/ConfirmDialog";
 
 export type ObservationView=keyof typeof help;
 type View=ObservationView;
@@ -38,11 +39,81 @@ type Row={mark?:MarkSpec;tags?:string[];ip?:string|null;sourceBasis?:string;port
   agentId:string;id:string;endpointId:string;clientType:string;trafficClass:string;classReason:string;classConfidence:string;
   method:string;host:string;normalizedPath:string;observedPort:number;requests:number;latest:string;manual?:string;note?:string;
   actor:string;at:string;businesses:string[];apis:string[];count:number;total:number;downloads:number;bytes:number;
+  riskLevel?:"high"|"medium"|"normal";conclusion?:string;ips?:string[];hosts?:string[];riskId?:string|null;riskStatus?:string|null;
   baseline:{days:number;windows:number;median:number}|null;codes:string[];status:string;subject:string;firstAt:string;lastAt:string;
   evidence:{reason:string;details:string[];confidence:string;related:string[]};remote:string;internal:boolean;tx:number;rx:number;localPort:number;
   protocol:string;process:string|null;domain:string|null;groups:number;until:string;reason:string};
 type Data={businesses?:{id:string;name:string}[];agents:{id:string;name:string}[];rows:Row[];total:number;summary:{category:string;requests:number;legacy:number;manual:number}[]};
+type GuardEntryLite={ip:string;mode:"allow"|"nginx"|"both";until:string|null};
+type GuardSiteLite={host:string;online:boolean;synced:boolean;nginxSynced?:boolean;firewall:boolean;nodes:{id:string}[];entries:GuardEntryLite[]};
 const choices=categories.map(value=>({value,label:trafficNames[value]}));
+const banDurations=[{value:"15",label:"15 分钟"},{value:"60",label:"1 小时"},{value:"1440",label:"24 小时"},{value:"10080",label:"7 天"}];
+const guardModeNames={allow:"白名单",nginx:"Nginx",both:"Nginx + 防火墙"};
+
+function QuickBan({row,site,onReloadGuard,onGuard}:{
+  row:Row;site?:GuardSiteLite;onReloadGuard:()=>void;onGuard?:()=>void;
+}){
+  const [open,setOpen]=useState(false);
+  const [minutes,setMinutes]=useState("60");
+  const [reason,setReason]=useState(()=>"流量分类命中："+(trafficNames[row.trafficClass]??row.trafficClass)+"（"+(clients[row.clientType]??row.clientType)+"）");
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState("");
+  const [err,setErr]=useState("");
+  if(!row.ip||isInternal(row.ip)||row.sourceBasis==="unknown")return null;
+  const ip=row.ip;
+  const host=row.host.toLowerCase();
+  const existing=site?.entries.find(e=>e.ip===ip);
+  const suspicious=row.trafficClass==="scanner"||["bot","scanner","script"].includes(row.clientType);
+  if(existing){
+    return <span className={"inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium "+(existing.mode==="allow"?"bg-slate-500/10 text-slate-600 dark:text-slate-300":"bg-rose-500/10 text-rose-700 dark:text-rose-300")}>
+      <ShieldBan size={13}/>{existing.mode==="allow"?"站点白名单":"已封禁 · "+guardModeNames[existing.mode]}
+    </span>;
+  }
+  const canNginx=!!site&&site.online&&(!site.nodes.length||!!site.nginxSynced);
+  const canBoth=canNginx&&!!site?.firewall&&row.sourceBasis==="peer"&&(!site.nodes.length||site.synced);
+  async function block(mode:"nginx"|"both"){
+    setBusy(true);setErr("");setNotice("");
+    try{
+      await apiFetch("/api/v1/ip-guard",{method:"POST",body:JSON.stringify({
+        action:"manualBlock",host,ip,mode,minutes:Number(minutes),reason:reason.trim(),
+      })});
+      setOpen(false);
+      setNotice("已提交"+guardModeNames[mode]+"封禁");
+      onReloadGuard();
+    }catch(e){setErr(e instanceof Error?e.message:"封禁失败");}
+    finally{setBusy(false);}
+  }
+  if(!site){
+    return onGuard?<button type="button" className={button+" inline-flex items-center gap-1"} onClick={onGuard}>
+      <ShieldBan size={13}/>前往 IP 封禁接入
+    </button>:null;
+  }
+  if(!canNginx){
+    return <span className={muted}>站点入口{site.online?"同步中":"离线"}，暂不可封禁</span>;
+  }
+  if(!open){
+    return <span className="inline-flex flex-wrap items-center gap-2">
+      <button type="button" className={suspicious?"inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 hover:border-rose-500 dark:border-rose-500/40 dark:bg-rose-950/40 dark:text-rose-300":button+" inline-flex items-center gap-1"}
+        onClick={()=>{setOpen(true);setNotice("");setErr("");}}>
+        <ShieldBan size={13}/>封禁来源 IP
+      </button>
+      {notice&&<span className="text-xs text-emerald-600 dark:text-emerald-400">{notice}</span>}
+    </span>;
+  }
+  return <div className="flex w-full flex-wrap items-center gap-2 rounded-lg bg-slate-50 p-2.5 dark:bg-slate-950/60">
+    <span className="font-mono text-xs font-medium">{ip} → {host}</span>
+    <Select ariaLabel="封禁时长" className="w-28" value={minutes} onChange={setMinutes} options={banDurations}/>
+    <Input containerClassName="min-w-44 flex-1" aria-label="封禁原因" value={reason} maxLength={240} onChange={e=>setReason(e.target.value)}/>
+    <ConfirmButton compact disabled={busy||!reason.trim()} title="限时封禁 · Nginx" target={ip+" → "+host}
+      description={"封禁 "+banDurations.find(d=>d.value===minutes)?.label+"，原因："+reason.trim()+"。仅在所选站点的 Nginx 入口生效。"}
+      confirmLabel="确认封禁" onConfirm={()=>block("nginx")}>Nginx 封禁</ConfirmButton>
+    {canBoth&&<ConfirmButton compact disabled={busy||!reason.trim()} title="限时封禁 · Nginx + 防火墙" target={ip+" → "+host}
+      description={"封禁 "+banDurations.find(d=>d.value===minutes)?.label+"，原因："+reason.trim()+"。防火墙作用于专用入口 IP 与端口，共享出口可能影响其他用户。"}
+      confirmLabel="确认封禁" onConfirm={()=>block("both")}>Nginx + 防火墙</ConfirmButton>}
+    <button type="button" className={button} disabled={busy} onClick={()=>setOpen(false)}>取消</button>
+    {err&&<p role="alert" className="w-full text-xs text-rose-500">{err}</p>}
+  </div>;
+}
 
 function Review({r,view,refresh}:{r:Row;view:View;refresh:()=>void}){
   const [editing,setEditing]=useState(false);
@@ -74,20 +145,31 @@ function Review({r,view,refresh}:{r:Row;view:View;refresh:()=>void}){
   </div>;
 }
 
-export default function ObservationsTab({view,agent,setAgent:node,initialQuery="",onExplore,onConfigure}:{
-  view:View;agent:string;setAgent:(id:string)=>void;initialQuery?:string;onConfigure:(id:string)=>void;
-  onExplore?:(view:Exclude<View,"quality">,query?:string,agent?:string)=>void;
+export default function ObservationsTab({view,agent,setAgent:node,initialQuery="",onExplore,onConfigure,onGuard}:{
+  view:View;agent:string;setAgent:(id:string)=>void;initialQuery?:string;onConfigure:(id:string)=>void;onGuard?:()=>void;
+  onExplore?:(view:Exclude<View,"quality">|"identity",query?:string,agent?:string)=>void;
 }){
   const [category,filter]=useState("");
+  const [profileFilter,setProfileFilter]=useState<"all"|"risky"|"normal">("all");
   const [status,state]=useState(view==="egress"?"open":"");
   const [page,turn]=useState(1);
   const [q,search]=useState(initialQuery);
   const [revision,setRevision]=useState(0);
+  const [guardRev,setGuardRev]=useState(0);
+  const [guardSites,setGuardSites]=useState<GuardSiteLite[]>([]);
   const [data,set,paging]=usePageData<Data>(page,agent,view,q,category,status,revision);
   const [agents,setAgents]=useState<Data["agents"]>([]);
   const [error,fail]=useState("");
   const risk=view==="reading"||view==="egress";
   function refresh(){setRevision(x=>x+1);}
+  useEffect(()=>{
+    if(view!=="traffic")return;
+    const c=new AbortController();
+    apiFetch<{sites:GuardSiteLite[]}>("/api/v1/ip-guard",{signal:c.signal,cache:"no-store"})
+      .then(r=>{if(!c.signal.aborted)setGuardSites(r.sites??[]);})
+      .catch(()=>{});
+    return ()=>c.abort();
+  },[view,guardRev,revision]);
   const params=new URLSearchParams({agent,view,page:String(page),q,...(category?{category}:{}),...(status?{status}:{})}).toString();
   useEffect(()=>{
     const c=new AbortController();
@@ -105,6 +187,14 @@ export default function ObservationsTab({view,agent,setAgent:node,initialQuery="
   const eligible=total-count(r=>r.legacy);
   const unknown=count(r=>r.category==="unknown"?r.requests-r.legacy:0);
   const rate=(n:number,d:number)=>d?Math.round(100*n/d)+"%":"—";
+  const profileRows=view==="profiles"&&data?.rows?data.rows.filter(r=>
+    profileFilter==="all"?true:profileFilter==="risky"?r.riskLevel==="high"||r.riskLevel==="medium":r.riskLevel==="normal"||!r.riskLevel
+  ):data?.rows;
+  const profileCounts=view==="profiles"&&data?.rows?{
+    high:data.rows.filter(r=>r.riskLevel==="high").length,
+    medium:data.rows.filter(r=>r.riskLevel==="medium").length,
+    normal:data.rows.filter(r=>!r.riskLevel||r.riskLevel==="normal").length,
+  }:null;
   return <section className="space-y-4 text-sm">
     <div className={panel+" space-y-4 p-4"}>
       <div className="flex flex-wrap items-center gap-3">
@@ -130,19 +220,32 @@ export default function ObservationsTab({view,agent,setAgent:node,initialQuery="
       {["",...categories].map(c=>{
         const n=c?data.summary.find(s=>s.category===c)?.requests??0:total;
         return <button key={c} aria-pressed={category===c} onClick={()=>{filter(c);turn(1);}}
-          className={panel+" space-y-2 p-4 text-left hover:border-cyan-500 "+(category===c?"ring-2 ring-cyan-600":"")}>
+          className={panel+" space-y-2 p-4 text-left hover:border-cyan-500 "+(category===c?"border-cyan-600 ring-1 ring-inset ring-cyan-600":"")}>
           <span className={muted}>{trafficNames[c]??"全部请求"}</span>
           <span className="flex flex-wrap items-baseline justify-between gap-1"><b className="text-xl tabular-nums">{n.toLocaleString()}</b>
             {!!total&&!!c&&<span className={muted}>{(100*n/total).toFixed(1)}%</span>}</span>
         </button>;
       })}
     </div>}
+    {view==="profiles"&&profileCounts&&<div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      {([
+        ["risky","需重点核查（高/中风险）",profileCounts.high+profileCounts.medium,"高风险 "+profileCounts.high+" · 中风险 "+profileCounts.medium,"text-amber-600 dark:text-amber-400"],
+        ["normal","常态访问主体",profileCounts.normal,"当前读取量未见明显偏离","text-cyan-700 dark:text-cyan-300"],
+        ["all","近 2 小时活跃主体",profileCounts.high+profileCounts.medium+profileCounts.normal,"按风险优先级自动排序",""],
+      ] as const).map(([key,label,n,hint,tone])=><button key={key} type="button" aria-pressed={profileFilter===key}
+        onClick={()=>setProfileFilter(key)}
+        className={panel+" space-y-1 p-4 text-left hover:border-cyan-500 "+(profileFilter===key?"border-cyan-600 ring-1 ring-inset ring-cyan-600":"")}>
+        <span className={muted}>{label}</span>
+        <strong className={"block text-xl tabular-nums "+tone}>{n}</strong>
+        <span className={muted}>{hint}</span>
+      </button>)}
+    </div>}
     {view!=="marks"&&<div className={panel+" divide-y divide-slate-200 dark:divide-slate-800"}>
-      {!data?.rows.length && <p role="status" className={muted+" p-6"}>{error||(!data?"正在加载…":risk?"暂无匹配线索。采集缺口和样本不足可能影响判断。":"暂无匹配记录")}</p>}
+      {!profileRows?.length && <p role="status" className={muted+" p-6"}>{error||(!data?"正在加载…":risk?"暂无匹配线索。采集缺口和样本不足可能影响判断。":"暂无匹配记录")}</p>}
       <PageViewport page={page} pageSize={12} total={data?.total??0} loading={paging} className="divide-y divide-slate-200 dark:divide-slate-800">
-        {data?.rows.map((r,i)=><article key={params+(r.id??i)} className="space-y-3 break-words p-4 sm:p-5">
+        {profileRows?.map((r,i)=><article key={params+(r.id??i)} className="space-y-3 break-words p-4 sm:p-5">
         <div className={"flex flex-wrap items-center gap-3 "+muted}>
-          <b>{data.agents.find(a=>a.id===r.agentId)?.name}</b>
+          <b>{data?.agents.find(a=>a.id===r.agentId)?.name}</b>
           <span>{stamp(r.latest??r.lastAt??r.at??r.until)}{view==="allows"?" 到期":""}</span>
           {risk&&<><span className={badge}>{states[r.status]}</span><span>置信度 · {confidence[r.evidence.confidence]}</span></>}
           {r.codes?.map(c=><span key={c} className={badge}>{riskNames[c]}</span>)}
@@ -167,23 +270,34 @@ export default function ObservationsTab({view,agent,setAgent:node,initialQuery="
         </>}
         {view==="links"&&<>
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className={badge}>{data.agents.find(a=>a.id===r.agentId)?.name}</span>→
+            <span className={badge}>{data?.agents.find(a=>a.id===r.agentId)?.name}</span>→
             <span className="rounded-md bg-slate-500/10 px-3 py-2">{r.process??"进程待核实"}</span>→
             <strong className="break-all">{r.domain??r.remote} · {r.protocol}/{r.port} · {r.internal?"内网":"公网"}</strong>→
-            <span className={badge}>{data.businesses?.find(b=>b.id===r.mark?.businessId)?.name??"业务待标记"}</span>
+            <span className={badge}>{data?.businesses?.find(b=>b.id===r.mark?.businessId)?.name??"业务待标记"}</span>
           </div>
           <p>{r.groups} 组 · 发出 {bytes(r.tx)} · 收到 {bytes(r.rx)}</p>
           <p className={muted}>最近 5 分钟发出 {bytes(r.recent)} · {r.base&&r.base.days>=3&&r.base.windows>=6?"历史中位数 "+bytes(r.base.median):"基线积累中"} · {r.base?.days??0} / 3 天，{r.base?.windows??0} / 6 个窗口 {r.deviation&&" · 偏离基线"}</p>
           <MarkButton target={r} refresh={refresh}/> <button className={button} onClick={()=>onExplore?.("peers",r.subject,r.agentId)}>查看通信记录</button>
         </>}
         {view==="traffic" && <>
-          <div className="flex flex-wrap items-center gap-3"><strong>{trafficNames[r.trafficClass]}</strong>
-            <span className={badge}>{clients[r.clientType]}</span><span>{r.requests.toLocaleString()} 次</span>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <strong>{trafficNames[r.trafficClass]}</strong>
+            <span className={badge}>{clients[r.clientType]}</span>
+            <span className="font-medium tabular-nums">{r.requests.toLocaleString()} 次</span>
+            {r.ip?<button type="button" title="点击按此来源 IP 筛选" onClick={()=>{search(r.ip??"");turn(1);}}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-xs text-slate-800 hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100">
+              <span>{r.ip}</span>
+              <span className="font-sans text-[11px] text-slate-500 dark:text-slate-400">
+                {isInternal(r.ip)?"内网":r.sourceBasis==="proxy"?"代理还原":r.sourceBasis==="peer"?"直连":"未核实"}
+              </span>
+            </button>:<span className={muted}>来源 IP 未知</span>}
             <span className={muted}>{r.mark?.category?"规则分类":r.manual?"人工纠正":"置信度 · "+confidence[r.classConfidence]}</span>
           </div>
           <p className="break-all font-mono text-xs">{r.method} {r.host}{r.observedPort?":"+r.observedPort:""}{r.normalizedPath}</p>
-          <p className={muted}>来源 {r.ip??"未知"} · {r.sourceBasis==="proxy"?"可信代理还原":r.sourceBasis==="peer"?"直连对端":"未核实"}</p>
-          <MarkButton target={r} refresh={refresh}/>
+          <div className="flex flex-wrap items-center gap-2">
+            <MarkButton target={r} refresh={refresh}/>
+            <QuickBan row={r} site={guardSites.find(s=>s.host===r.host.toLowerCase())} onReloadGuard={()=>setGuardRev(v=>v+1)} onGuard={onGuard}/>
+          </div>
           <p className={muted}>{r.note||r.classReason||"历史记录缺少客户端分类依据"}</p>
         </>}
         {risk&&<>
@@ -198,10 +312,48 @@ export default function ObservationsTab({view,agent,setAgent:node,initialQuery="
           <button className={button} onClick={()=>onExplore?.(view==="reading"?"profiles":"peers",r.subject,r.agentId)}>{view==="reading"?"近两小时画像":"查看外联记录"}</button>
         </>}
         {view==="profiles"&&<>
-          <p className="break-all font-mono">{r.actor}</p><p className={muted}>此处按指纹统计。跨会话账号与权限请看 API 资产中的「主体画像与权限」。</p><p>{r.businesses.join("、")}</p>
-          <p>近 30 分钟 · {r.count} 个不同高敏值　近 2 小时 · {r.requests} 次读取或下载，{r.total} 个不同高敏值，{r.downloads} 次下载，响应 {bytes(r.bytes)}</p>
-          <p className={muted}>{r.baseline? "历史中位数 "+r.baseline.median+" 个 · "+r.baseline.days+" 天 "+r.baseline.windows+" 窗口":"暂无历史样本"}</p>
-          {r.apis.map(api=><p className={muted+" break-all font-mono"} key={api}>{api}</p>)}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={"inline-flex rounded-md px-2 py-0.5 text-xs font-medium "+(r.riskLevel==="high"?"bg-rose-500/10 text-rose-700 dark:text-rose-300":r.riskLevel==="medium"?"bg-amber-500/10 text-amber-700 dark:text-amber-300":"bg-emerald-500/10 text-emerald-700 dark:text-emerald-300")}>
+              {r.riskLevel==="high"?"高风险 · 优先核查":r.riskLevel==="medium"?"中风险 · 建议确认":"常态访问"}
+            </span>
+            <strong className="break-all font-mono text-xs">{r.actor}</strong>
+            {r.riskStatus&&<span className={badge}>敏感读取处置：{states[r.riskStatus]??r.riskStatus}</span>}
+          </div>
+          {r.conclusion&&<p className={"rounded-lg p-2.5 text-xs leading-5 "+(r.riskLevel==="high"?"bg-rose-500/5 text-rose-900 dark:text-rose-200":r.riskLevel==="medium"?"bg-amber-500/5 text-amber-900 dark:text-amber-200":"bg-slate-400/5 text-slate-700 dark:text-slate-300")}>
+            <b>研判结论：</b>{r.conclusion}
+          </p>}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+            <span>涉及业务：<b>{r.businesses.join("、")}</b></span>
+            <span>近 30 分钟 <b>{r.count}</b> 个高敏值</span>
+            <span>近 2 小时 <b>{r.requests}</b> 次读取 / <b>{r.total}</b> 个高敏值 / <b>{r.downloads}</b> 次下载 / {bytes(r.bytes)}</span>
+            <span className={muted}>{r.baseline?"历史中位数 "+r.baseline.median+" 个（"+r.baseline.days+" 天）":"暂无历史中位数"}</span>
+          </div>
+          {!!r.ips?.length&&<div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className={muted}>最近来源 IP：</span>
+            {r.ips.map(ipAddr=><button key={ipAddr} type="button" onClick={()=>onExplore?.("traffic",ipAddr,r.agentId)}
+              className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-xs hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800">
+              {ipAddr}
+            </button>)}
+          </div>}
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <button type="button" className={button} onClick={()=>onExplore?.("reading",r.riskId||r.actor,r.agentId)}>
+              {r.riskId?"前往研判处置 / 转事件":"查看关联敏感读取线索"}
+            </button>
+            <button type="button" className={button} onClick={()=>onExplore?.("identity",r.actor,r.agentId)}>
+              核对真实账号与权限
+            </button>
+            {r.ips?.[0]&&<button type="button" className={button} onClick={()=>onExplore?.("traffic",r.ips?.[0],r.agentId)}>
+              排查来源流量与封禁
+            </button>}
+            {onGuard&&r.ips?.some(ipAddr=>!isInternal(ipAddr))&&<button type="button" className={button} onClick={onGuard}>
+              前往 IP 封禁
+            </button>}
+          </div>
+          {r.apis.length<=3?r.apis.map(api=><p className={muted+" break-all font-mono"} key={api}>{api}</p>):
+            <details className="text-xs">
+              <summary className="cursor-pointer text-cyan-700 dark:text-cyan-300">查看涉及接口（{r.apis.length} 个）</summary>
+              <div className="mt-1.5 space-y-1">{r.apis.map(api=><p className={muted+" break-all font-mono"} key={api}>{api}</p>)}</div>
+            </details>}
         </>}
         {view==="peers"&&<>
           <MarkButton target={r} refresh={refresh}/>

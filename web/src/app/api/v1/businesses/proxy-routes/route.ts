@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { jsonError, parseJsonBody, requireAdminSession } from "@/lib/api-auth";
+import { jsonError, parseJsonBody, requireAdminSession, requireReadSession } from "@/lib/api-auth";
 import { reportingOptions,reportingPolicy } from "@/lib/agent-reporting";
 import { changePort,portState } from "@/lib/agent-ports";
 import { assignEndpoint,businessRule } from "@/lib/business";
@@ -8,7 +8,7 @@ import { canApprove, covered, proxyInput, under } from "@/lib/proxy-routes";
 import prisma from "@/lib/prisma";
 
 export async function GET(req:Request){
-  const auth=requireAdminSession(req);
+  const auth=await requireReadSession(req);
   if(!auth.ok)return auth.response;
   const businessId=new URL(req.url).searchParams.get("businessId")??"";
   const business=await prisma.businessSystem.findUnique({where:{id:businessId},select:{rules:true,proxyRoutes:{orderBy:{createdAt:"asc"}}}});

@@ -1,10 +1,10 @@
-import { requireAdminSession,jsonError } from "@/lib/api-auth";
+import { requireReadSession,jsonError } from "@/lib/api-auth";
 import prisma from "@/lib/prisma";
 import { DAY } from "@/lib/behavior-rules";
 import { parsePaginationParams } from "@/lib/pagination";
 
 export async function GET(req:Request){
-  const auth=requireAdminSession(req);
+  const auth=await requireReadSession(req);
   if (!auth.ok) return auth.response;
   const params=new URL(req.url).searchParams;
   const days=Number(params.get("days")||1);

@@ -4,12 +4,12 @@ import { factReview } from "@/lib/risk-review";
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
-import { requireAdminSession } from "@/lib/api-auth";
+import { requireReadSession } from "@/lib/api-auth";
 import { buildPaginationMeta, parsePaginationParams } from "@/lib/pagination";
 import { RISK_EVIDENCE_WHERE, buildFactListWhere } from "@/lib/fact-eligibility";
 
 export async function GET(req: Request) {
-  const auth = requireAdminSession(req);
+  const auth = await requireReadSession(req);
   if (!auth.ok) return auth.response;
 
   const { searchParams } = new URL(req.url);

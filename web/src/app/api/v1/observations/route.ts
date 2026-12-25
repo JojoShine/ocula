@@ -2,7 +2,7 @@ import { queueVisits,queueReview } from "@/lib/baseline-recheck";
 import { insights } from "@/lib/traffic-insights";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
-import { jsonError,parseJsonBody,requireAdminSession } from "@/lib/api-auth";
+import { jsonError,parseJsonBody,requireAdminSession, requireReadSession } from "@/lib/api-auth";
 import { activeMarks,markExpression,peerInfo } from "@/lib/traffic-marks";
 import { profiles } from "@/lib/observation-analysis";
 import { categories } from "@/lib/traffic-class";
@@ -17,7 +17,7 @@ const filters=z.object({
   status:z.enum(["open","confirmed","dismissed","allowed","observed"]).optional(),
 });
 export async function GET(req:Request){
-  const auth=requireAdminSession(req);
+  const auth=await requireReadSession(req);
   if(!auth.ok)return auth.response;
   const parsed=filters.safeParse(Object.fromEntries(new URL(req.url).searchParams));
   if(!parsed.success)return jsonError("无效筛选条件",400);

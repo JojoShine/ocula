@@ -1,6 +1,6 @@
 import { pendingGroups } from "@/lib/external-triage";
 import { apiTotals } from "@/lib/api-routing";
-import { requireAdminSession } from "@/lib/api-auth";
+import { requireReadSession } from "@/lib/api-auth";
 import { unlinkedAlerts } from "@/lib/alert-scope";
 import { ACTIONABLE_FACT_WHERE } from "@/lib/fact-eligibility";
 import prisma from "@/lib/prisma";
@@ -20,7 +20,7 @@ async function outsideIncidents() {
 }
 
 export async function GET(req:Request) {
-  const auth=requireAdminSession(req);
+  const auth=await requireReadSession(req);
   if (!auth.ok) return auth.response;
   const now=new Date();
   const range={gte:new Date(+now-86400000),lte:now};

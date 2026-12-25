@@ -1,5 +1,5 @@
 import { Prisma } from "@prisma/client";
-import { requireAdminSession,jsonError,parseJsonBody } from "@/lib/api-auth";
+import { requireAdminSession, requireReadSession,jsonError,parseJsonBody } from "@/lib/api-auth";
 import prisma from "@/lib/prisma";
 import { buildPaginationMeta,parsePaginationParams } from "@/lib/pagination";
 import { entryTopic } from "@/lib/passive-topics";
@@ -8,7 +8,7 @@ import { CatalogError,changeKnowledge,correlate,editionFields,entriesOf,latest,o
 const respond=(body:unknown)=>Response.json(body,{headers:{"Cache-Control":"private, no-store"}});
 
 export async function GET(req:Request) {
-  const auth=requireAdminSession(req);
+  const auth=await requireReadSession(req);
   if(!auth.ok) return auth.response;
   const params=new URL(req.url).searchParams;
   const {page,pageSize}=parsePaginationParams(params,{maxPageSize:50});

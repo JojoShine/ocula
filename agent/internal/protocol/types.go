@@ -235,11 +235,12 @@ type ModuleStatus struct {
 
 // HeartbeatStats reports runtime health metrics of the capture agent.
 type HeartbeatStats struct {
-	FlowActive *bool                 `json:"flowActive,omitempty"`
-	ClockMs    int64                 `json:"clockMs,omitempty"`
-	Reporting  *ReportingStats       `json:"reporting,omitempty"`
-	Modules    *ModuleStatus         `json:"modules,omitempty"`
-	Host       *hostmetrics.Snapshot `json:"host,omitempty"`
+	FlowActive    *bool                      `json:"flowActive,omitempty"`
+	ClockMs       int64                      `json:"clockMs,omitempty"`
+	Reporting     *ReportingStats            `json:"reporting,omitempty"`
+	Modules       *ModuleStatus              `json:"modules,omitempty"`
+	Host          *hostmetrics.Snapshot      `json:"host,omitempty"`
+	SoftwareAudit *hostmetrics.SoftwareAudit `json:"softwareAudit,omitempty"`
 
 	Queued         int                  `json:"queued"`
 	SentEvents     int64                `json:"sentEvents"`

@@ -2,7 +2,7 @@ import { visibleFields } from "@/lib/field-review";
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
-import { requireAdminSession } from "@/lib/api-auth";
+import { requireReadSession } from "@/lib/api-auth";
 import { buildFactListWhere } from "@/lib/fact-eligibility";
 
 export type GraphNodeType =
@@ -234,7 +234,7 @@ function ruleNode(rule: {
 }
 
 export async function GET(req: Request) {
-  const auth = requireAdminSession(req);
+  const auth = await requireReadSession(req);
   if (!auth.ok) return auth.response;
 
   const { searchParams } = new URL(req.url);

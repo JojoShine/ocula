@@ -607,6 +607,7 @@ model SshDevice {
   lastError   String?
   snapshot    Json
   counters    Json
+  softwareAudit Json @default("{}")
 
   @@unique([host, port])
   @@index([paused, nextPollAt])
@@ -674,6 +675,7 @@ model ServiceMonitor {
   path       String
   ifIndex    Int
   sealed     String?
+  config     Json     @default("{}")
   paused     Boolean  @default(false)
   nextPollAt DateTime @default(now())
   createdAt  DateTime @default(now())
@@ -993,6 +995,8 @@ model BaselineSample {
   incidentId String?
   @@id([objectId,at])
   @@index([decision,at])
+  @@index([objectId,decision])
+  @@index([objectId,priority,at])
   @@index([at])
 }
 
@@ -1084,4 +1088,17 @@ model AlertMailDelivery {
 
   @@unique([kind, sourceId, cycle, slot])
   @@index([nextTry])
+}
+
+model HostAdvisoryCatalog {
+  id                Int       @id @default(1)
+  version           String
+  source            String
+  autoSync          Boolean   @default(true)
+  syncIntervalHours Int       @default(24)
+  lastSyncAt        DateTime?
+  lastSyncStatus    String?
+  lastSyncError     String?
+  updatedAt         DateTime  @updatedAt
+  payload           Json
 }

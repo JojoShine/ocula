@@ -38,9 +38,14 @@ func runLogs(cfg AgentConfig, logger *log.Logger) error {
 	}
 	workers := map[string]*worker{}
 	var mu sync.Mutex
+	var logsSoftwareAudit func() *hostmetrics.SoftwareAudit
+	if cfg.HostMetrics != nil {
+		logsSoftwareAudit = hostmetrics.NewSoftwareAuditor(0)
+	}
 	config := reporter.Config{
-		HostSample: hostmetrics.New(cfg.HostMetrics),
-		ServerURL:  cfg.Server, Token: cfg.Token, Mode: cfg.Mode, AgentVersion: agentVersion,
+		HostSample:    hostmetrics.New(cfg.HostMetrics),
+		SoftwareAudit: logsSoftwareAudit,
+		ServerURL:     cfg.Server, Token: cfg.Token, Mode: cfg.Mode, AgentVersion: agentVersion,
 		HeartbeatInterval: time.Duration(cfg.HeartbeatSec) * time.Second, Logger: logger,
 		LogStats: func() []protocol.LogCollectionStats {
 			mu.Lock()
@@ -63,6 +68,7 @@ func runLogs(cfg AgentConfig, logger *log.Logger) error {
 	if cfg.Mode == protocol.ModeUnified {
 		modules = newModuleManager(ctx, cfg, logger)
 		config.HostSample = modules.sample
+		config.SoftwareAudit = modules.softwareAudit
 		config.Modules = modules.status
 		if !cfg.DryRun {
 			go guard.Start(ctx, cfg.Server, cfg.Token, os.Getenv("OCULA_GUARD_PROFILES"), logger)

@@ -1,4 +1,4 @@
-import { requireAdminSession, jsonError } from "@/lib/api-auth";
+import { requireReadSession, jsonError } from "@/lib/api-auth";
 import prisma from "@/lib/prisma";
 import { activeMarks,peerInfo } from "@/lib/traffic-marks";
 import { flowRow,associationHints,egressSubject } from "@/lib/flow-window";
@@ -7,7 +7,7 @@ import { sessionPage,sessionZones,sessionSorts,type SessionRow } from "@/lib/net
 import { z } from "zod";
 
 export async function GET(req:Request){
-  const auth=requireAdminSession(req);
+  const auth=await requireReadSession(req);
   if (!auth.ok) return auth.response;
   const query=z.object({annotate:z.literal("1").optional(),agentId:z.string().min(1).max(128),hours:z.enum(["1","24","168"]),
     sort:z.enum(sessionSorts).default("total"),order:z.enum(["asc","desc"]).default("desc"),

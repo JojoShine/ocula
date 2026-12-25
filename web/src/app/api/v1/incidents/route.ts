@@ -77,7 +77,7 @@ function summary({signals,...row}:Incident & {signals:ReviewedSignal[]}) {
 export async function GET(req:Request) {
   const user=await incidentAccess(req);
   if (!user) return jsonError("请重新登录",401);
-  const scope=user.businessIds;
+  const scope=user.role==="viewer"?undefined:user.businessIds;
   const params = new URL(req.url).searchParams;
   const parsed = filters.safeParse(Object.fromEntries(params));
   if (!parsed.success) return jsonError("事件筛选条件无效");

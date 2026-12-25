@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { jsonError, requireAdminSession } from "@/lib/api-auth";
+import { jsonError, requireReadSession } from "@/lib/api-auth";
 import { buildScanReportMarkdown } from "@/lib/active-scanner";
 import { RISK_EVIDENCE_WHERE, ELIGIBLE_FACT_WHERE } from "@/lib/fact-eligibility";
 
@@ -8,7 +8,7 @@ export async function GET(
   req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  const auth = requireAdminSession(req);
+  const auth = await requireReadSession(req);
   if (!auth.ok) return auth.response;
 
   const { id } = await context.params;

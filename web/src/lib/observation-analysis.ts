@@ -24,7 +24,7 @@ export function periodic(times:number[]){
   return avg>=10000 && gaps.every(g=>Math.abs(g-avg)<=avg*.15);
 }
 
-type Read={agentId:string;actor:string;at:Date;endpoint:string;api:string;business:string|null;
+type Read={agentId:string;actor:string;at:Date;endpoint:string;api:string;business:string|null;ip?:string|null;host?:string;
   hashes:string[];sensitive:number;bytes:number;download:boolean;codes:string[]};
 type Base={agentId:string;actor:string;median:number;windows:number;days:number};
 export function analyzeReads(rows:Read[],base:Base|undefined,now:number){
@@ -48,10 +48,19 @@ export function analyzeReads(rows:Read[],base:Base|undefined,now:number){
   for(const [rule,code] of [["BEHAVIOR_DOWNLOAD","download"],["BEHAVIOR_PAGED","paged"],["BEHAVIOR_DISTINCT","batch"]]){
     if(recent.some(r=>r.codes.includes(rule))){codes.push(code);reasons.push("同一接口已命中 5 分钟行为规则");}
   }
-  return {agentId:latest.agentId,actor:latest.actor,at:latest.at,start:rows[0].at,codes,reasons,count,total,endpoints,
-    requests:rows.length,downloads:rows.filter(r=>r.download).length,bytes:rows.reduce((n,r)=>n+r.bytes,0),
+  const downloads=rows.filter(r=>r.download).length;
+  const riskLevel:"high"|"medium"|"normal"=codes.length>=2||codes.some(c=>["habit","cross","batch","download"].includes(c))?"high"
+    :codes.length===1||downloads>0||count>=20?"medium":"normal";
+  const conclusion=reasons.length?reasons.join("；")
+    :downloads>0?"近 2 小时执行 "+downloads+" 次下载，暂未触发高危异常，建议确认是否为常规导出"
+    :count>=20?"近 30 分钟读取 "+count+" 个不同高敏值，建议核实业务用途"
+    :"近 2 小时读取 "+total+" 个不同高敏值，当前未见明显偏离常态";
+  return {agentId:latest.agentId,actor:latest.actor,at:latest.at,start:rows[0].at,codes,reasons,riskLevel,conclusion,count,total,endpoints,
+    requests:rows.length,downloads,bytes:rows.reduce((n,r)=>n+r.bytes,0),
     baseline:base?{median:base.median,windows:base.windows,days:base.days}:null,
     businesses:[...new Set(rows.map(r=>r.business??"未归属"))],
+    ips:[...new Set(rows.map(r=>r.ip).filter((v):v is string=>Boolean(v)))].slice(0,6),
+    hosts:[...new Set(rows.map(r=>r.host).filter((v):v is string=>Boolean(v)))].slice(0,4),
     apis:[...new Set(rows.map(r=>r.api))].slice(0,12)};
 }
 
@@ -59,7 +68,7 @@ export async function profiles(db:DB,now:number,agent=""){
   const start=new Date(now-120*minute);
   const rows=await db.$queryRaw<(Omit<Read,"business">&{businessId:string|null;host:string;observedPort:number;normalizedPath:string})[]>`
     SELECT v."agentId",v.actor,v."occurredAt" at,coalesce(i."logicalId",v."endpointId") endpoint,e."businessId",a.host,e."observedPort",e."normalizedPath",
-      e.method||' '||a.host||e."normalizedPath" api,v.hashes,v.sensitive,v.bytes,v.download,
+      v.ip,e.method||' '||a.host||e."normalizedPath" api,v.hashes,v.sensitive,v.bytes,v.download,
       ARRAY(SELECT x->>'code' FROM jsonb_array_elements(v.alerts) x) AS codes
     FROM "ApiVisit" v JOIN "ApiEndpoint" e ON e.id=v."endpointId" JOIN "Asset" a ON a.id=e."assetId"
     LEFT JOIN "ApiIdentity" i ON i.id=e.id
@@ -68,23 +77,35 @@ export async function profiles(db:DB,now:number,agent=""){
       AND NOT a."inventoryExcluded" AND a.exposure<>'internal' AND e."resourceKind" IN ('api','file')
       AND (${agent}='' OR v."agentId"=${agent}) ORDER BY v."occurredAt"`;
   if(!rows.length)return [];
-  const businesses=(await db.businessSystem.findMany({select:{id:true,name:true,rules:true}}))
-    .map(b=>({...b,rules:businessRule.array().safeParse(b.rules).data??[]}));
-  const bases=await db.$queryRaw<Base[]>`
-    WITH active AS (
-      SELECT v."agentId",actor,date_bin('30 min',"occurredAt",timestamp '2000-01-01') AS bucket,
-        count(DISTINCT h) AS amount
-      FROM "ApiVisit" v CROSS JOIN LATERAL unnest(v.hashes) h
-      WHERE "occurredAt">${new Date(now-7*day)} AND "occurredAt"<=${start}
-        AND v."identitySeen" AND NOT v.incomplete AND NOT v.anonymous
-        AND ${learningGate("actor",undefined,now)} AND v."trafficClass"='user' AND v."httpStatus" BETWEEN 200 AND 299
-        AND NOT EXISTS (SELECT 1 FROM "ObservationRisk" r WHERE r.kind='reading'
-          AND r."agentId"=v."agentId" AND r.subject=v.actor AND r.status IN ('open','confirmed','allowed')
-          AND v."occurredAt" BETWEEN r."firstAt" AND r."lastAt")
-        AND actor=ANY(${[...new Set(rows.map(r=>r.actor))]}::text[])
-      GROUP BY 1,2,3)
-    SELECT "agentId",actor,count(*)::int AS windows,count(DISTINCT (bucket+interval '8 hours')::date)::int AS days,
-      percentile_cont(0.5) WITHIN GROUP(ORDER BY amount) AS median FROM active GROUP BY 1,2`;
+  const actors=[...new Set(rows.map(r=>r.actor))];
+  const [businesses,bases,risks]=await Promise.all([
+    db.businessSystem.findMany({select:{id:true,name:true,rules:true}})
+      .then(list=>list.map(b=>({...b,rules:businessRule.array().safeParse(b.rules).data??[]}))),
+    db.$queryRaw<Base[]>`
+      WITH active AS (
+        SELECT v."agentId",actor,date_bin('30 min',"occurredAt",timestamp '2000-01-01') AS bucket,
+          count(DISTINCT h) AS amount
+        FROM "ApiVisit" v CROSS JOIN LATERAL unnest(v.hashes) h
+        WHERE "occurredAt">${new Date(now-7*day)} AND "occurredAt"<=${start}
+          AND v."identitySeen" AND NOT v.incomplete AND NOT v.anonymous
+          AND ${learningGate("actor",undefined,now)} AND v."trafficClass"='user' AND v."httpStatus" BETWEEN 200 AND 299
+          AND NOT EXISTS (SELECT 1 FROM "ObservationRisk" r WHERE r.kind='reading'
+            AND r."agentId"=v."agentId" AND r.subject=v.actor AND r.status IN ('open','confirmed','allowed')
+            AND v."occurredAt" BETWEEN r."firstAt" AND r."lastAt")
+          AND actor=ANY(${actors}::text[])
+        GROUP BY 1,2,3)
+      SELECT "agentId",actor,count(*)::int AS windows,count(DISTINCT (bucket+interval '8 hours')::date)::int AS days,
+        percentile_cont(0.5) WITHIN GROUP(ORDER BY amount) AS median FROM active GROUP BY 1,2`,
+    db.observationRisk.findMany({
+      where:{kind:"reading",subject:{in:actors},lastAt:{gt:new Date(now-30*day)}},
+      orderBy:{lastAt:"desc"},select:{id:true,agentId:true,subject:true,status:true},
+    }),
+  ]);
+  const riskByKey=new Map<string,{id:string;status:string}>();
+  for(const r of risks){
+    const key=r.agentId+"/"+r.subject;
+    if(!riskByKey.has(key))riskByKey.set(key,{id:r.id,status:r.status});
+  }
   const groups=new Map<string,Read[]>();
   for(const r of rows){
     const id=assignEndpoint(r,businesses).id;
@@ -94,7 +115,12 @@ export async function profiles(db:DB,now:number,agent=""){
     groups.set(key,group);
   }
   const reference=new Map(bases.map(b=>[b.agentId+"/"+b.actor,b]));
-  return [...groups].map(([key,values])=>analyzeReads(values,reference.get(key),now)).sort((a,b)=>b.total-a.total);
+  const rank={high:0,medium:1,normal:2};
+  return [...groups].map(([key,values])=>{
+    const item=analyzeReads(values,reference.get(key),now);
+    const linked=riskByKey.get(key);
+    return {...item,riskId:linked?.id??null,riskStatus:linked?.status??null};
+  }).sort((a,b)=>rank[a.riskLevel]-rank[b.riskLevel] || b.codes.length-a.codes.length || b.total-a.total);
 }
 
 type Sample={agentId:string;subject:string;remote:string;port:number;protocol:string;at:Date;first:Date;since:Date;

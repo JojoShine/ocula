@@ -80,7 +80,7 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("only mails new host transitions 
     await open("cpu");
     expect(await prisma.alertMailDelivery.count({where:{nextTry:{not:null}}})).toBe(0);
     expect(sendMail).toHaveBeenCalledTimes(4);
-    const devices=Array.from({length:60},(_,i)=>({...device,snapshot:{},counters:{},id:randomUUID(),host:i+"."+host}));
+    const devices=Array.from({length:60},(_,i)=>({...device,snapshot:{},counters:{},softwareAudit:{},id:randomUUID(),host:i+"."+host}));
     await prisma.sshDevice.createMany({data:devices});
     expect((await save({recipients:["ops@example.test","admin@example.test"]})).ok).toBe(true);
     await prisma.hostAlert.createMany({data:devices.map(d=>({sshId:d.id,metric:"stale",threshold:120,openedAt:earlier,lastSeenAt:now}))});

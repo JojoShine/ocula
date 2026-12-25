@@ -1,12 +1,12 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { requireAdminSession, jsonError, parseJsonBody } from "@/lib/api-auth";
+import { requireAdminSession, requireReadSession, jsonError, parseJsonBody } from "@/lib/api-auth";
 import prisma from "@/lib/prisma";
 import { hostBatch } from "@/lib/host-inventory";
 import { inventoryWithDiagnostics, registerHosts } from "@/lib/inventory-store";
 
 export async function GET(req:Request) {
-  const auth=requireAdminSession(req);
+  const auth=await requireReadSession(req);
   if(!auth.ok) return auth.response;
   const items=await inventoryWithDiagnostics();
   return NextResponse.json({items},{headers:{"Cache-Control":"no-store"}});

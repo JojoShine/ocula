@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { jsonError,parseJsonBody,requireAdminSession,writeAuditLog } from "@/lib/api-auth";
+import { jsonError,parseJsonBody,requireAdminSession,requireReadSession,writeAuditLog } from "@/lib/api-auth";
 import { mailbox,mailConfig } from "@/lib/incident-mail";
 import prisma from "@/lib/prisma";
 
@@ -9,12 +9,12 @@ const input=z.object({
 }).strict();
 
 export async function GET(req:Request) {
-  const auth=requireAdminSession(req);
+  const auth=await requireReadSession(req);
   if (!auth.ok) return auth.response;
   const config=await prisma.alertMailConfig.findUniqueOrThrow({where:{id:1}});
   const {enabled,hosts,risks,recipients,revision}=config;
   const failed=await prisma.alertMailDelivery.count({where:{revision,delivery:"failed"}});
-  return Response.json({enabled,hosts,risks,recipients,failed,smtpReady:!!mailConfig()},{headers:{"Cache-Control":"no-store"}});
+  return Response.json({enabled,hosts,risks,recipients:auth.isAdmin?recipients:[],failed,smtpReady:!!mailConfig()},{headers:{"Cache-Control":"no-store"}});
 }
 
 export async function POST(req:Request) {

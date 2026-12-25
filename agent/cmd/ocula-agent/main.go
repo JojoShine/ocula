@@ -26,7 +26,7 @@ import (
 	"ocula/agent/internal/reporter"
 )
 
-const agentVersion = "0.5.16"
+const agentVersion = "0.5.18"
 
 type AgentConfig struct {
 	RiskHTTPPackets    bool                `json:"riskHttpPackets,omitempty"`
@@ -244,8 +244,13 @@ func main() {
 	if cfg.Mode != protocol.ModeReplay {
 		detector.ConfigureBehaviorKey(cfg.Token)
 	}
+	var softwareAudit func() *hostmetrics.SoftwareAudit
+	if cfg.HostMetrics != nil {
+		softwareAudit = hostmetrics.NewSoftwareAuditor(0)
+	}
 	rep := reporter.New(reporter.Config{
 		HostSample:        hostmetrics.New(cfg.HostMetrics),
+		SoftwareAudit:     softwareAudit,
 		ServerURL:         cfg.Server,
 		Token:             cfg.Token,
 		Mode:              cfg.Mode,

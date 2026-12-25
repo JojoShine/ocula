@@ -1,8 +1,8 @@
-import { jsonError, requireAdminSession } from "@/lib/api-auth";
+import { jsonError, requireReadSession } from "@/lib/api-auth";
 import { collectionQuality } from "@/lib/collection-quality";
 
 export async function GET(req:Request){
-  const auth=requireAdminSession(req);
+  const auth=await requireReadSession(req);
   if(!auth.ok)return auth.response;
   const params=new URL(req.url).searchParams;
   const id=params.get("id"),page=Number(params.get("page")??1);

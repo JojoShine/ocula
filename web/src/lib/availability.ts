@@ -4,6 +4,51 @@ export const kinds = {https:"HTTPS",http:"HTTP",tcp:"TCP",icmp:"ICMP",snmp3:"SNM
 // Keep legacy SNMP formats readable, but expose and schedule only these checks.
 export const enabledMonitorKinds:(keyof typeof kinds)[] = ["https","http","tcp","icmp"];
 export const networkMonitorKinds = enabledMonitorKinds.filter(kind=>!kind.startsWith("http"));
+export const monitorConfig = z.object({
+  method: z.enum(["GET", "HEAD", "POST"]).default("GET"),
+  query: z.string().max(512).regex(/^[^\r\n\x00-\x1f]*$/).default(""),
+  headers: z.record(z.string().min(1).max(64).regex(/^[a-zA-Z0-9-]+$/), z.string().max(512).regex(/^[^\r\n\x00-\x1f]*$/)).refine(h => Object.keys(h).length <= 8).default({}),
+  body: z.string().max(2048).default(""),
+  expectStatus: z.string().max(64).regex(/^[0-9,\-\s]*$/).default(""),
+  expectBody: z.string().max(200).default(""),
+  jsonPath: z.string().max(128).regex(/^[a-zA-Z0-9_.-]*$/).default(""),
+  jsonValue: z.string().max(128).default(""),
+  followRedirect: z.boolean().default(false),
+  maxLatencyMs: z.number().int().min(100).max(30000).optional(),
+  tlsWarnDays: z.number().int().min(1).max(90).optional(),
+}).strict();
+export type MonitorConfig = z.infer<typeof monitorConfig>;
+export function parseMonitorConfig(raw: unknown): MonitorConfig {
+  const parsed = monitorConfig.safeParse(raw && typeof raw === "object" ? raw : {});
+  return parsed.success ? parsed.data : monitorConfig.parse({});
+}
+export function statusMatches(status: number, expectStatus: string): boolean {
+  const spec = expectStatus.trim();
+  if (!spec) return status >= 200 && status < 400;
+  for (const part of spec.split(",").map(s => s.trim()).filter(Boolean)) {
+    const range = part.match(/^(\d{3})-(\d{3})$/);
+    if (range) {
+      if (status >= Number(range[1]) && status <= Number(range[2])) return true;
+    } else if (/^\d{3}$/.test(part) && status === Number(part)) {
+      return true;
+    }
+  }
+  return false;
+}
+export function extractJsonPath(data: unknown, path: string): unknown {
+  let cur: unknown = data;
+  for (const seg of path.split(".").filter(Boolean)) {
+    if (cur === null || typeof cur !== "object") return undefined;
+    if (Array.isArray(cur)) {
+      const idx = Number(seg);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= cur.length) return undefined;
+      cur = cur[idx];
+    } else {
+      cur = (cur as Record<string, unknown>)[seg];
+    }
+  }
+  return cur;
+}
 export const monitorInput = z.object({
   kind:z.enum(["https","http","tcp","icmp","snmp3","snmp2"]),
   name:z.string().trim().min(1).max(100),
@@ -21,12 +66,13 @@ export function monitorBinding(d:{kind:string;host:string;port:number;ifIndex:nu
   return JSON.stringify(["snmp",d.kind,d.host,d.port,d.ifIndex]);
 }
 export type CheckMetrics = {
-  expires?:string; status?:number; uptime?:number; sysName?:string; interfaces?:number;
+  expires?:string; status?:number; daysLeft?:number; tlsWarn?:boolean; slow?:boolean;
+  uptime?:number; sysName?:string; interfaces?:number;
   iface?:string; state?:number; rx?:string; tx?:string; rxBps?:number; txBps?:number;
   inErrors?:number; outErrors?:number;
 };
 export type Check = {at:string;ok:boolean;ms:number;message:string;metrics:CheckMetrics};
-export type Monitor = MonitorInput & {id:string;paused:boolean;checks:Check[];total:number;success:number;avgMs:number|null};
+export type Monitor = MonitorInput & {id:string;paused:boolean;config?:MonitorConfig;checks:Check[];total:number;success:number;avgMs:number|null};
 export function checkState(rows:{at:Date;ok:boolean}[]) {
   const consecutive = (n:number,ok:boolean) => rows.length>=n && rows.slice(0,n).every((row,i)=>
     row.ok===ok && (!i || +rows[i-1].at- +row.at<=120000));

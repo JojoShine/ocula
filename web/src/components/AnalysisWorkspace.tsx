@@ -18,8 +18,8 @@ const outbound={egress:"异常外联",peers:"外联记录",links:"通信拓扑"}
 const tools={allows:"外联白名单",marks:"标记规则",suggest:"待标记",identity:"身份与权限"};
 const action="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs hover:border-cyan-600 dark:border-slate-700";
 
-export function AnalysisWorkspace({tab,navigate,onFact,onConfigure}:{
-  tab:Tab;navigate:(tab:Tab)=>void;onFact:(id:string)=>void;onConfigure:(id:string)=>void;
+export function AnalysisWorkspace({tab,navigate,onFact,onConfigure,onGuard}:{
+  tab:Tab;navigate:(tab:Tab)=>void;onFact:(id:string)=>void;onConfigure:(id:string)=>void;onGuard?:()=>void;
 }){
   const [view,choose]=useState<View>(tab==="observations"?"egress":tab==="baselines"?"baselines":"api");
   const [agent,setAgent]=useState("");
@@ -49,7 +49,7 @@ export function AnalysisWorkspace({tab,navigate,onFact,onConfigure}:{
     </div>}
     <div key={view} className="min-h-0 flex-1 lg:overflow-y-auto">
       {view==="api"?<ApiBehavior onSelectFact={onFact}/>:view==="baselines"?<Baselines/>:view==="identity"?<UserBehavior/>:
-        <Observations view={view} agent={agent} setAgent={setAgent} initialQuery={query} onExplore={explore} onConfigure={onConfigure}/>}
+        <Observations view={view} agent={agent} setAgent={setAgent} initialQuery={query} onExplore={explore} onConfigure={onConfigure} onGuard={onGuard}/>}
     </div>
   </section>;
 }

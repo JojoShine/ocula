@@ -1,6 +1,6 @@
 import {randomBytes} from "node:crypto";
 import {z} from "zod";
-import {requireAdminSession,jsonError} from "@/lib/api-auth";
+import {requireAdminSession, requireReadSession,jsonError} from "@/lib/api-auth";
 import prisma from "@/lib/prisma";
 import {active,address,candidates,digest,eligible,guardBody,online,policy,protectedIP} from "@/lib/ip-guard";
 
@@ -24,10 +24,13 @@ const command=z.discriminatedUnion("action",[
   z.object({action:z.literal("remove"),host,ip,createdAt:z.string().datetime()}).strict(),
   z.object({action:z.literal("block"),host,ip,mode:z.enum(["nginx","both"]),
     minutes:z.union([z.literal(15),z.literal(60),z.literal(1440)])}).strict(),
+  z.object({action:z.literal("manualBlock"),host,ip,mode:z.enum(["nginx","both"]),
+    minutes:z.union([z.literal(15),z.literal(60),z.literal(1440),z.literal(10080)]),
+    reason:z.string().trim().min(1).max(240)}).strict(),
 ]);
 
 export async function GET(req:Request){
-  const auth=requireAdminSession(req);
+  const auth=await requireReadSession(req);
   if(!auth.ok)return auth.response;
   const now=new Date();
   const [sites,sources,agents]=await Promise.all([
@@ -104,7 +107,7 @@ export async function POST(req:Request){
       if(!entry||entry.createdAt.toISOString()!==cmd.createdAt)return jsonError("策略已变化，请刷新",409);
       await tx.guardEntry.delete({where});
     }else{
-      if(cmd.action==="block"){
+      if(cmd.action==="block"||cmd.action==="manualBlock"){
         if(entry?.mode==="allow"||protectedIP(ip)||ip===host)return jsonError("受保护的地址不能封禁",409);
         if(site.bindings.length?!site.bindings.every(b=>ready(b,now)):!online(site.lastSync,now))
           return jsonError("请确认全部入口均已连接",409);
@@ -114,10 +117,14 @@ export async function POST(req:Request){
           if(site.bindings.some(b=>b.applied!==revision&&(cmd.mode==="both"||b.nginxApplied!==revision)))return jsonError("请等待所有节点确认当前策略",409);
         }
         const firewall=site.bindings.length?site.bindings.every(b=>b.firewall):site.firewall;
-        const [source]=await candidates(tx,now,{host,ip});
-        if(!source)return jsonError("当前已不满足高频 SQL 注入阈值",409);
-        if(cmd.mode==="both"&&(!firewall||!source.direct))return jsonError("防火墙仅支持已启用的专用入口和直连来源",409);
-        hits=source.hits;
+        if(cmd.action==="block"){
+          const [source]=await candidates(tx,now,{host,ip});
+          if(!source)return jsonError("当前已不满足高频 SQL 注入阈值",409);
+          if(cmd.mode==="both"&&(!firewall||!source.direct))return jsonError("防火墙仅支持已启用的专用入口和直连来源",409);
+          hits=source.hits;
+        }else if(cmd.mode==="both"&&!firewall){
+          return jsonError("当前站点未启用防火墙封禁，请先使用仅 Nginx 模式",409);
+        }
       }
       await tx.guardEntry.deleteMany({where:{host,until:{lte:now}}});
       if(!await tx.guardEntry.findUnique({where})&&await tx.guardEntry.count({where:{host}})>=500)
@@ -127,7 +134,8 @@ export async function POST(req:Request){
       await tx.guardEntry.upsert({where,create:{host,ip,...data},update:data});
     }
     await tx.auditLog.create({data:{...audit,detailJson:{ip,previous:entry?.mode??null,
-      ...(cmd.action==="block"&&{minutes:cmd.minutes,mode:cmd.mode,hits})}}});
+      ...(cmd.action==="block"&&{minutes:cmd.minutes,mode:cmd.mode,hits,source:"threshold"}),
+      ...(cmd.action==="manualBlock"&&{minutes:cmd.minutes,mode:cmd.mode,reason:cmd.reason,source:"manual"})}}});
     return send({ok:true});
   });
 }

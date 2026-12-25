@@ -1,12 +1,12 @@
 import { z } from "zod";
-import { jsonError, parseJsonBody, requireAdminSession } from "@/lib/api-auth";
+import { jsonError, parseJsonBody, requireAdminSession, requireReadSession } from "@/lib/api-auth";
 import { changePort,portState } from "@/lib/agent-ports";
 import prisma from "@/lib/prisma";
 
 type Context={params:Promise<{id:string}>};
 const select={id:true,statsJson:true,collectionPolicy:true,lastHeartbeatAt:true} as const;
 export async function GET(req:Request,context:Context){
-  const auth=requireAdminSession(req);
+  const auth=await requireReadSession(req);
   if(!auth.ok)return auth.response;
   const {id}=await context.params;
   const node=await prisma.agentNode.findFirst({where:{id,status:"active",mode:"unified"},

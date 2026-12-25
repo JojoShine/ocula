@@ -39,6 +39,7 @@ type Config struct {
 	OnPolicy           func(protocol.CollectionPolicy)
 	Modules            func() protocol.ModuleStatus
 	HostSample         func() *hostmetrics.Snapshot
+	SoftwareAudit      func() *hostmetrics.SoftwareAudit
 	ServerURL          string
 	Token              string
 	Mode               string
@@ -411,6 +412,9 @@ func (r *Reporter) SendHeartbeat(ctx context.Context) error {
 	}
 	if r.cfg.HostSample != nil {
 		payload.Stats.Host = r.cfg.HostSample()
+	}
+	if r.cfg.SoftwareAudit != nil {
+		payload.Stats.SoftwareAudit = r.cfg.SoftwareAudit()
 	}
 	if r.cfg.Flows != nil {
 		active, batch := r.cfg.Flows.Snapshot()

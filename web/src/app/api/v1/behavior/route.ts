@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import { comparable,learningGate } from "@/lib/baseline-admission";
 import { apiPeers, routeMap } from "@/lib/api-routing";
 import { NextResponse } from "next/server";
-import { jsonError, requireAdminSession } from "@/lib/api-auth";
+import { jsonError, requireReadSession } from "@/lib/api-auth";
 import { baseline, DAY } from "@/lib/behavior-rules";
 import { windowReference } from "@/lib/behavior";
 import { ipLocation } from "@/lib/ip-location";
@@ -12,7 +12,7 @@ import { parsePaginationParams } from "@/lib/pagination";
 import prisma from "@/lib/prisma";
 
 export async function GET(req: Request) {
-  const auth = requireAdminSession(req);
+  const auth = await requireReadSession(req);
   if (!auth.ok) return auth.response;
   const params = new URL(req.url).searchParams;
   const endpointId = params.get("endpointId");

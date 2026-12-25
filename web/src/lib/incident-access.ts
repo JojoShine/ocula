@@ -44,9 +44,8 @@ export async function incidentAccess(req:Request,db:Prisma.TransactionClient=pri
 
 export type IncidentUser=NonNullable<Awaited<ReturnType<typeof incidentAccess>>>;
 export function incidentScope(user:IncidentUser):Prisma.IncidentWhereInput {
-  if(user.role==="admin")return {};
-  return {businessId:{in:user.businessIds??[]},...(user.role==="viewer"?{}:
-    {assigneeMemberId:user.memberId,assignee:user.username})};
+  if(user.role==="admin"||user.role==="viewer")return {};
+  return {businessId:{in:user.businessIds??[]},assigneeMemberId:user.memberId,assignee:user.username};
 }
 
 export async function denied(user:IncidentUser,action:string) {

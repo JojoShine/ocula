@@ -13,7 +13,7 @@ import { AgentModeSchema } from "@/lib/protocol";
 import {
   jsonError,
   parseJsonBody,
-  requireAdminSession,
+  requireAdminSession, requireReadSession,
   writeAuditLog,
 } from "@/lib/api-auth";
 
@@ -25,7 +25,7 @@ const CreateAgentSchema = z.object({
 const ONLINE_WINDOW_MS = 2 * 60 * 1000;
 
 export async function GET(req: Request) {
-  const auth = requireAdminSession(req);
+  const auth = await requireReadSession(req);
   if (!auth.ok) return auth.response;
 
   const agents = await prisma.agentNode.findMany({

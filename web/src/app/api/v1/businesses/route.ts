@@ -3,7 +3,7 @@ import { linkCollectors, trafficCollector } from "@/lib/business-collectors";
 import { apiPeers } from "@/lib/api-routing";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { jsonError, parseJsonBody, requireAdminSession, writeAuditLog } from "@/lib/api-auth";
+import { jsonError, parseJsonBody, requireAdminSession, requireReadSession, writeAuditLog } from "@/lib/api-auth";
 import { assignEndpoint, businessRule, type ApiGroup, type Business, type BusinessRule, type Inventory, type Resource } from "@/lib/business";
 import { ACTIONABLE_FACT_WHERE } from "@/lib/fact-eligibility";
 import { businessHealth, healthPage, hourlyTraffic, windowCount, windowMs, type BusinessHealth, type HealthEndpoint } from "@/lib/business-health";
@@ -11,7 +11,7 @@ import { callEdges } from "@/lib/incident-diagnosis";
 import { businessEndpoints, visitBuckets } from "@/lib/business-traffic";
 import { suggestPrefixes } from "@/lib/business-prefixes";
 import { freshHost } from "@/lib/host-metrics";
-import { allowedHosts, checkService } from "@/lib/service-check";
+import { checkService, isHostAllowed, resolveAllowedHostOptions } from "@/lib/service-check";
 import { parseEntry } from "@/lib/business-setup";
 import { checkState, enabledMonitorKinds, kinds, monitorInput } from "@/lib/availability";
 import { buildPaginationMeta, parsePaginationParams } from "@/lib/pagination";
@@ -61,7 +61,7 @@ async function inventory(now:number,health:boolean) {
 let lastHealth: BusinessHealth | undefined;
 
 export async function GET(req:Request) {
-  const auth = requireAdminSession(req);
+  const auth = await requireReadSession(req);
   if (!auth.ok) return auth.response;
   const params = new URL(req.url).searchParams;
   const {page,pageSize} = parsePaginationParams(params,{defaultPageSize:10,maxPageSize:50});
@@ -179,7 +179,8 @@ export async function GET(req:Request) {
     const start=(meta.page-1)*meta.pageSize;
     suggestions={...meta,rows:candidates.slice(start,start+meta.pageSize)};
   }
-  return Response.json({systems,resources,links,monitorHosts:allowedHosts(),apiGroups:[...apiGroups.values()],count:logicalRows.size,unassigned,conflicts,total:matches.length,page:current,
+  const allowed = await resolveAllowedHostOptions(prisma);
+  return Response.json({systems,resources,links,monitorHosts:allowed.hosts,apiGroups:[...apiGroups.values()],count:logicalRows.size,unassigned,conflicts,total:matches.length,page:current,
     suggestions,rows:matches.slice((current-1)*pageSize,current*pageSize)} satisfies Inventory,{headers:{"Cache-Control":"no-store"}});
 }
 
@@ -206,11 +207,11 @@ async function testEntry(url:string) {
   const target = {kind,host,port,path,ifIndex:0};
   const check = monitorInput.safeParse({...target,name:"业务可用性"});
   if (!check.success) return jsonError("该地址不支持可用性检查。");
-  if (!allowedHosts().includes(host)) return jsonError("该主机未获监控授权，请在「服务监控」核对授权目标。",403);
+  if (!await isHostAllowed(host, prisma)) return jsonError("该主机不在已纳管资产或监控授权范围内。",403);
   const where = {kind_host_port_path_ifIndex:target};
   const match = await prisma.serviceMonitor.findUnique({where,select:{paused:true}});
   if (match?.paused) return jsonError("该检查已暂停，请在「服务监控」中确认后恢复。",409);
-  const {ok,message,ms,metrics} = await checkService({...check.data,sealed:null});
+  const {ok,message,ms,metrics} = await checkService({...check.data,sealed:null},{db:prisma,skipAuthCheck:true});
   return {where,target,result:{ok,message,ms,status:metrics.status,existing:!!match}};
 }
 

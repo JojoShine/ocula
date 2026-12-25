@@ -1,7 +1,7 @@
 import { countedErrors,serverErrorPairs } from "@/lib/server-error-pairs";
 import { readFile } from "node:fs/promises";
 import { NextResponse } from "next/server";
-import { jsonError, requireAdminSession } from "@/lib/api-auth";
+import { jsonError, requireReadSession } from "@/lib/api-auth";
 import prisma from "@/lib/prisma";
 import { hostSnapshot } from "@/lib/host-metrics";
 import { parseSamples, summarize } from "@/lib/network";
@@ -59,7 +59,7 @@ async function localNetwork(start:number,end:number,count:number) {
 
 type Traffic = { bucket: number; requests: number; bytes: number; known: number; client: number; server: number };
 export async function GET(req: Request) {
-  const auth = requireAdminSession(req);
+  const auth = await requireReadSession(req);
   if (!auth.ok) return auth.response;
   const hours = Number(new URL(req.url).searchParams.get("hours") || 1);
   if (![1,24,168].includes(hours)) return jsonError("时间范围无效");

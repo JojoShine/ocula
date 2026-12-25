@@ -12,6 +12,7 @@ import { discovery, snapshot } from "@/lib/log-discovery";
 import { collections, supportsSmartLogs, logCollection, logSourceResult, supportsLogSources } from "@/lib/agent-log-sources";
 import { recordHost } from "@/lib/host-history";
 import { stampHost } from "@/lib/host-metrics";
+import { parseSoftwareAudit } from "@/lib/host-advisories";
 import { AgentModeSchema } from "@/lib/protocol";
 import { jsonError, parseJsonBody, requireAgentAuth } from "@/lib/api-auth";
 
@@ -59,7 +60,14 @@ export async function POST(req: Request) {
   const policy = auth.agent.mode==="unified" ? desiredPolicy(auth.agent.collectionPolicy) : undefined;
   const stats=parsed.data.statsJson ?? parsed.data.stats;
   if (stats && policy && !policy.host) delete stats.host;
+  const incomingAudit = stats && "softwareAudit" in stats ? parseSoftwareAudit(stats.softwareAudit) : null;
+  if (stats && "softwareAudit" in stats) delete stats.softwareAudit;
+  const priorAudit = parseSoftwareAudit((auth.agent.statsJson as Record<string, unknown> | null)?.softwareAudit);
   const nextStats = stampHost(stats ? heartbeatStats(stats,auth.agent.statsJson,+at) : undefined, +at);
+  if (nextStats) {
+    const keepAudit = incomingAudit ?? priorAudit;
+    if (keepAudit) nextStats.softwareAudit = keepAudit;
+  }
 
   const update = {
     where: { id: auth.agent.id },

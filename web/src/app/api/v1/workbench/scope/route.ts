@@ -1,5 +1,5 @@
 import { countedErrors,serverErrorPairs } from "@/lib/server-error-pairs";
-import { requireAdminSession } from "@/lib/api-auth";
+import { requireReadSession } from "@/lib/api-auth";
 import { assignEndpoint,businessRule } from "@/lib/business";
 import { businessEndpoints } from "@/lib/business-traffic";
 import { ACTIONABLE_FACT_WHERE } from "@/lib/fact-eligibility";
@@ -9,7 +9,7 @@ type Traffic={requests:number;known:number;failures:number;sensitive:number;byte
 const empty=()=>({requests:0,known:0,failures:0,sensitive:0,bytes:0,risks:0});
 
 export async function GET(req:Request){
-  const auth=requireAdminSession(req);
+  const auth=await requireReadSession(req);
   if(!auth.ok)return auth.response;
   const params=new URL(req.url).searchParams;
   const business=params.get("business"),hours=params.get("hours");

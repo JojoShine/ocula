@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { jsonError, requireAdminSession } from "@/lib/api-auth";
+import { jsonError, requireReadSession } from "@/lib/api-auth";
 import { parsePaginationParams } from "@/lib/pagination";
 import prisma from "@/lib/prisma";
 
@@ -38,7 +38,7 @@ const groupSchema = z.object({
 const WINDOW_MS = 5 * 60 * 1000;
 
 export async function GET(req: Request) {
-  const auth = requireAdminSession(req);
+  const auth = await requireReadSession(req);
   if (!auth.ok) return auth.response;
 
   const { searchParams } = new URL(req.url);

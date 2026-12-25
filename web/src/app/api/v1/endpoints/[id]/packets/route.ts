@@ -2,7 +2,7 @@ import { evidenceSummaries } from "@/lib/evidence-summary";
 import {missingPacketState} from "@/lib/packet-state";
 import {z} from "zod";
 import type {Prisma} from "@prisma/client";
-import {requireAdminSession,jsonError,parseJsonBody} from "@/lib/api-auth";
+import {requireAdminSession, requireReadSession,jsonError,parseJsonBody} from "@/lib/api-auth";
 import {apiPeers} from "@/lib/api-routing";
 import {desiredPolicy} from "@/lib/agent-policy";
 import {reportingPolicy,reportingCatalog} from "@/lib/agent-reporting";
@@ -33,7 +33,7 @@ function summary(meta:Prisma.JsonValue){
     bodyPreview:sanitizeRequestBodyPreview(meta.bodyPreview)};
 }
 export async function GET(req:Request,context:Context){
-  const auth=requireAdminSession(req);
+  const auth=await requireReadSession(req);
   if(!auth.ok)return auth.response;
   const params=query.safeParse(Object.fromEntries(new URL(req.url).searchParams)).data;
   if(!params)return jsonError("请检查分页和查看方式");

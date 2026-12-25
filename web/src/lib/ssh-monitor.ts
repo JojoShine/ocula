@@ -58,7 +58,7 @@ function clientFailure(stage:Phase, err:Error & {level?:string;code?:string|numb
 }
 
 // The enrollment handshake stops before authentication. All later connections pin the confirmed host key.
-export function readSSH(target: Address, login?: Login): Promise<string> {
+export function readSSH(target: Address, login?: Login, command = READ_METRICS, commandTimeoutMs = limits.metrics): Promise<string> {
   return new Promise((resolve,reject) => {
     const client = new Client();
     let done = false;
@@ -71,11 +71,11 @@ export function readSSH(target: Address, login?: Login): Promise<string> {
     };
     let stage:Phase="network";
     let timer:ReturnType<typeof setTimeout>;
-    function enter(next:Phase){
+    function enter(next:Phase, ms?: number){
       if(done) return;
       clearTimeout(timer);
       stage=next;
-      timer=setTimeout(()=>finish(new MonitorError(next,"timeout")),limits[next]);
+      timer=setTimeout(()=>finish(new MonitorError(next,"timeout")),ms ?? limits[next]);
     }
     enter("network");
     client.once("connect",()=>enter("handshake"));
@@ -84,8 +84,8 @@ export function readSSH(target: Address, login?: Login): Promise<string> {
     client.on("close",()=>finish(new MonitorError(stage,"closed")));
     client.once("ready", () => {
       if (!login || done) return;
-      enter("metrics");
-      client.exec(READ_METRICS, (err, stream) => {
+      enter("metrics", commandTimeoutMs);
+      client.exec(command, (err, stream) => {
         if (err) return finish(new MonitorError("metrics","exec", true));
         let output = "";
         stream.stderr.resume();

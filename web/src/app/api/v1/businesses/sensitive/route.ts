@@ -1,5 +1,5 @@
 import {z} from "zod";
-import {jsonError,requireAdminSession} from "@/lib/api-auth";
+import {jsonError,requireReadSession} from "@/lib/api-auth";
 import prisma from "@/lib/prisma";
 import {assignEndpoint,businessRule} from "@/lib/business";
 import {windowMs} from "@/lib/business-health";
@@ -47,7 +47,7 @@ async function details({at,page,auth}:z.infer<typeof query>) {
 export type SensitivePage=Awaited<ReturnType<typeof details>>;
 
 export async function GET(req:Request){
-  const admin=requireAdminSession(req);
+  const admin=await requireReadSession(req);
   if(!admin.ok)return admin.response;
   const input=query.safeParse(Object.fromEntries(new URL(req.url).searchParams));
   if(!input.success)return jsonError("请检查时间和筛选条件");

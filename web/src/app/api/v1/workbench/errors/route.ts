@@ -1,7 +1,7 @@
 import { countedErrors,serverErrorPairs } from "@/lib/server-error-pairs";
 import { Prisma,type ApiVisit } from "@prisma/client";
 import { z } from "zod";
-import { requireAdminSession, jsonError } from "@/lib/api-auth";
+import { requireReadSession, jsonError } from "@/lib/api-auth";
 import { assignEndpoint, businessRule } from "@/lib/business";
 import { buildPaginationMeta } from "@/lib/pagination";
 import prisma from "@/lib/prisma";
@@ -111,7 +111,7 @@ async function report(q:Query,pairs:Map<string,string>){
 export type ErrorReport=Awaited<ReturnType<typeof report>>;
 
 export async function GET(req:Request){
-  const admin=requireAdminSession(req);
+  const admin=await requireReadSession(req);
   if(!admin.ok)return admin.response;
   const q=params.safeParse(Object.fromEntries(new URL(req.url).searchParams)).data;
   if(!q || q.at>Date.now() || q.at<Date.now()-8*86400000 || (q.agent&&q.business))return jsonError("请刷新看板并检查筛选条件");

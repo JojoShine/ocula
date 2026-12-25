@@ -1,7 +1,7 @@
 import { apiTotals } from "@/lib/api-routing";
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { requireAdminSession } from "@/lib/api-auth";
+import { requireReadSession } from "@/lib/api-auth";
 import { evaluateWhitelistHealth, hasLocalOverride } from "@/lib/governance";
 import { RISK_EVIDENCE_WHERE, ACTIONABLE_FACT_WHERE, ELIGIBLE_FACT_WHERE } from "@/lib/fact-eligibility";
 
@@ -23,7 +23,7 @@ function formatUtcDateKey(date: Date): string {
 }
 
 export async function GET(req: Request) {
-  const auth = requireAdminSession(req);
+  const auth = await requireReadSession(req);
   if (!auth.ok) return auth.response;
 
   const shadowCount = () => prisma.asset.count({ where: { inventoryExcluded: false, status: "shadow" } });

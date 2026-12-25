@@ -48,7 +48,13 @@ it("deduplicates repeated sensitive values and requires sufficient history",()=>
     api:"a",business:null,hashes:Array.from({length:12},(_,j)=>i+"-"+j),sensitive:12,bytes:80,download:false,codes:[]}));
   const p=analyzeReads(rows,{actor:"credential",agentId:"a",days:3,windows:6,median:5},now);
   expect(p.codes).toEqual(["cross","slow","offhours","habit"]);
-  expect(analyzeReads(rows.map(r=>({...r,hashes:["same"]})),undefined,now).codes).toEqual([]);
+  expect(p.riskLevel).toBe("high");
+  expect(p.conclusion).toContain("30 分钟跨至少 3 个接口");
+  const normal=analyzeReads(rows.map(r=>({...r,hashes:["same"],ip:"203.0.113.9",host:"demo.test"})),undefined,now);
+  expect(normal.codes).toEqual([]);
+  expect(normal.riskLevel).toBe("normal");
+  expect(normal.ips).toEqual(["203.0.113.9"]);
+  expect(normal.hosts).toEqual(["demo.test"]);
 });
 
 it("scopes CIDR membership to a deployment and retains independent volume checks",()=>{

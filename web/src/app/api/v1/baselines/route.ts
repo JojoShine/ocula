@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { jsonError,parseJsonBody,requireAdminSession } from "@/lib/api-auth";
+import { jsonError,parseJsonBody,requireAdminSession, requireReadSession } from "@/lib/api-auth";
 import { initialDispatch } from "@/lib/incident-scheduler";
 import { baselineLock } from "@/lib/baseline-engine";
 import { controlSchema,day,step } from "@/lib/baseline-rules";
@@ -13,7 +13,7 @@ const filters=z.object({id:id.optional(),page,kind:z.enum(["api","business","act
   agent:z.string().max(128).optional(),q:z.string().trim().max(100).default(""),pending:z.literal("1").optional()});
 const send=(data:unknown)=>Response.json(data,{headers:{"Cache-Control":"private, no-store"}});
 export async function GET(req:Request){
-  const auth=requireAdminSession(req);
+  const auth=await requireReadSession(req);
   if(!auth.ok)return auth.response;
   const q=filters.safeParse(Object.fromEntries(new URL(req.url).searchParams)).data;
   if(!q)return jsonError("请检查筛选条件");
@@ -31,36 +31,60 @@ export async function GET(req:Request){
     return send({obj,samples,total,audit,businesses});
   }
   const now=Date.now();
-  const base=Prisma.sql`WITH entries AS (
-    SELECT o.*,s.decision,s.reasons,s.blockers,s.priority,s.period,s.reference->>'state' stage,
-      (s.reference->>'days')::int days,(s.reference->>'windows')::int windows,
-      (s.reference->>'elapsed')::float8 elapsed,(s.reference->>'eligible')::int eligible,
-      (s.reference->>'observationOnly')::boolean "observationOnly",s.reference->>'basis' basis,s.reference->>'confidence' confidence,
-      p.pending,p.peak,coalesce(n.name,d.name,'历史节点') AS node,
-      CASE WHEN o.control ? 'frozen' THEN 'frozen'
-        WHEN (o.control->>'since')::bigint>extract(epoch from o.latest)*1000 THEN 'waiting'
-        WHEN o.latest<${new Date(now-86400000)} THEN 'waiting'
-        WHEN s.reference->>'state'='waiting' AND s.decision IN ('ready','normal') THEN 'learning'
-        ELSE s.reference->>'state' END AS state
-    FROM "BaselineObject" o JOIN "BaselineSample" s ON s."objectId"=o.id AND s.at=o.latest
-    LEFT JOIN "AgentNode" n ON n.id=o."agentId" LEFT JOIN "SshDevice" d ON 'ssh:'||d.id=o."agentId"
-    CROSS JOIN LATERAL (SELECT count(*)::int pending,coalesce(max(priority),0) peak FROM "BaselineSample"
-      WHERE "objectId"=o.id AND decision='pending') p
-    WHERE (s.decision<>'moved' OR p.pending>0) AND (${q.kind??""}='' OR o.kind=${q.kind??""}) AND (${q.agent??""}='' OR o."agentId"=${q.agent??""})
-      AND strpos(lower(o.label||' '||o.cohort||' '||o.zone),lower(${q.q}))>0),
-    summary AS (SELECT *,CASE WHEN pending>0 THEN 'pending'
-      WHEN state='frozen' THEN 'frozen' WHEN decision IN ('blocked','watch','confirmed') THEN decision
-      WHEN decision IN ('ready','normal') AND EXISTS(SELECT FROM "BaselineSample" old WHERE old."objectId"=entries.id
-        AND old.at<entries.latest AND old.priority>0 AND old.decision IN ('confirmed','normal','excluded')) THEN 'recovered' ELSE state END AS status FROM entries)`;
+  const kindFilter=q.kind?Prisma.sql`AND o.kind=${q.kind}`:Prisma.empty;
+  const agentFilter=q.agent?Prisma.sql`AND o."agentId"=${q.agent}`:Prisma.empty;
+  const searchFilter=q.q?Prisma.sql`AND strpos(lower(o.label||' '||o.cohort||' '||o.zone),lower(${q.q}))>0`:Prisma.empty;
   const condition=q.state?Prisma.sql`WHERE ${["mature","stable","initial","basic","observe","learning","waiting","frozen"].includes(q.state)?Prisma.sql`state`:Prisma.sql`status`}=${q.state}`:Prisma.empty;
-  const [counts,rows,agents]=await Promise.all([
-    prisma.$queryRaw`${base} SELECT (SELECT count(*)::int FROM "BaselineRecheck" WHERE (${q.agent??""}='' OR "agentId"=${q.agent??""})) rechecking,
-      count(*)::int objects,count(*) FILTER(WHERE state IN ('mature','stable','initial','basic'))::int covered,
-      count(*) FILTER(WHERE state IN ('stable','mature'))::int stable,count(*) FILTER(WHERE state IN ('learning','observe'))::int learning,
-      count(*) FILTER(WHERE status='pending')::int pending,count(*) FILTER(WHERE status='blocked')::int blocked,
-      count(*) FILTER(${q.state?condition:Prisma.sql`WHERE true`})::int total,max(latest) latest FROM summary`,
-    prisma.$queryRaw`${base} SELECT * FROM summary ${condition} ORDER BY peak DESC,latest DESC,id LIMIT ${take} OFFSET ${skip}`,
+  const [bundle,agents]=await Promise.all([
+    prisma.$queryRaw<{counts:unknown[];rows:unknown[]}[]>`
+      WITH pending_agg AS (
+        SELECT "objectId",count(*)::int pending,coalesce(max(priority),0) peak
+        FROM "BaselineSample" WHERE decision='pending' GROUP BY 1
+      ),
+      entries AS (
+        SELECT o.*,s.decision,s.reasons,s.blockers,s.priority,s.period,s.reference->>'state' stage,
+          (s.reference->>'days')::int days,(s.reference->>'windows')::int windows,
+          (s.reference->>'elapsed')::float8 elapsed,(s.reference->>'eligible')::int eligible,
+          (s.reference->>'observationOnly')::boolean "observationOnly",s.reference->>'basis' basis,s.reference->>'confidence' confidence,
+          coalesce(p.pending,0) pending,coalesce(p.peak,0) peak,coalesce(n.name,d.name,'历史节点') AS node,
+          CASE WHEN o.control ? 'frozen' THEN 'frozen'
+            WHEN (o.control->>'since')::bigint>extract(epoch from o.latest)*1000 THEN 'waiting'
+            WHEN o.latest<${new Date(now-86400000)} THEN 'waiting'
+            WHEN s.reference->>'state'='waiting' AND s.decision IN ('ready','normal') THEN 'learning'
+            ELSE s.reference->>'state' END AS state
+        FROM "BaselineObject" o
+        JOIN "BaselineSample" s ON s."objectId"=o.id AND s.at=o.latest
+        LEFT JOIN pending_agg p ON p."objectId"=o.id
+        LEFT JOIN "AgentNode" n ON n.id=o."agentId"
+        LEFT JOIN "SshDevice" d ON 'ssh:'||d.id=o."agentId"
+        WHERE (s.decision<>'moved' OR coalesce(p.pending,0)>0) ${kindFilter} ${agentFilter} ${searchFilter}
+      ),
+      summary AS (
+        SELECT *,CASE WHEN pending>0 THEN 'pending'
+          WHEN state='frozen' THEN 'frozen' WHEN decision IN ('blocked','watch','confirmed') THEN decision
+          WHEN decision IN ('ready','normal') AND EXISTS(
+            SELECT 1 FROM "BaselineSample" old
+            WHERE old."objectId"=entries.id AND old.priority>0 AND old.at<entries.latest
+              AND old.decision IN ('confirmed','normal','excluded')
+          ) THEN 'recovered' ELSE state END AS status
+        FROM entries
+      ),
+      stats AS (
+        SELECT (SELECT count(*)::int FROM "BaselineRecheck" WHERE (${q.agent??""}='' OR "agentId"=${q.agent??""})) rechecking,
+          count(*)::int objects,count(*) FILTER(WHERE state IN ('mature','stable','initial','basic'))::int covered,
+          count(*) FILTER(WHERE state IN ('stable','mature'))::int stable,count(*) FILTER(WHERE state IN ('learning','observe'))::int learning,
+          count(*) FILTER(WHERE status='pending')::int pending,count(*) FILTER(WHERE status='blocked')::int blocked,
+          count(*) FILTER(${q.state?condition:Prisma.sql`WHERE true`})::int total,max(latest) latest
+        FROM summary
+      ),
+      paged AS (
+        SELECT * FROM summary ${condition} ORDER BY peak DESC,latest DESC,id LIMIT ${take} OFFSET ${skip}
+      )
+      SELECT coalesce((SELECT json_agg(stats) FROM stats),'[]'::json) AS counts,
+        coalesce((SELECT json_agg(paged) FROM paged),'[]'::json) AS rows`,
     prisma.$queryRaw`SELECT id,name FROM "AgentNode" WHERE status='active' UNION ALL SELECT 'ssh:'||id,name FROM "SshDevice" WHERE NOT paused ORDER BY name`]);
+  const counts=bundle[0]?.counts??[];
+  const rows=bundle[0]?.rows??[];
   return send({counts,rows,agents});
 }
 

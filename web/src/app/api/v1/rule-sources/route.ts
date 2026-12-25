@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { jsonError, parseJsonBody, requireAdminSession } from "@/lib/api-auth";
+import { jsonError, parseJsonBody, requireAdminSession, requireReadSession } from "@/lib/api-auth";
 import { optionalPagination } from "@/lib/pagination";
 import prisma from "@/lib/prisma";
 import { SourceError, maxBytes } from "@/lib/rule-source-pack";
@@ -17,7 +17,7 @@ const command = z.union([
 ]);
 
 export async function GET(req: Request) {
-  const auth = requireAdminSession(req);
+  const auth = await requireReadSession(req);
   if (!auth.ok) return auth.response;
   const {range,pagination} = await optionalPagination(new URL(req.url).searchParams,()=>prisma.ruleSource.count());
   const sources = await prisma.ruleSource.findMany({

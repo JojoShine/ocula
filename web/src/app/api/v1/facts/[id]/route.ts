@@ -17,7 +17,7 @@ import { getBatchPersistentRawEvidenceStatus } from "@/lib/ephemeral-vault";
 import {
   jsonError,
   parseJsonBody,
-  requireAdminSession,
+  requireAdminSession, requireReadSession,
   writeAuditLog,
 } from "@/lib/api-auth";
 import {
@@ -46,7 +46,7 @@ export async function GET(
   req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  const auth = requireAdminSession(req);
+  const auth = await requireReadSession(req);
   if (!auth.ok) return auth.response;
 
   const { id } = await context.params;

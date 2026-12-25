@@ -11,7 +11,7 @@ async function poll(row:ServiceMonitor) {
     where:{id:row.id,paused:false,nextPollAt:row.nextPollAt},data:{nextPollAt},
   });
   if (!claim.count) return;
-  const result = await checkService(row);
+  const result = await checkService(row, { db: prisma });
   const monitorId = row.id;
   await prisma.$transaction(async tx=>{
     const lock = await tx.serviceMonitor.updateMany({where:{id:monitorId,paused:false,nextPollAt},data:{nextPollAt}});
@@ -34,6 +34,15 @@ async function poll(row:ServiceMonitor) {
       if (!updated.count) await tx.hostAlert.create({data:{...where,openedAt:result.at,lastSeenAt:result.at,threshold:3}});
     } else if (action==="recover") {
       await tx.hostAlert.updateMany({where,data:{resolvedAt:result.at}});
+    }
+    if (row.kind==="https" && current.daysLeft!==undefined) {
+      const tlsWhere = {monitorId,resolvedAt:null,metric:"tls"};
+      if (current.tlsWarn) {
+        const updated = await tx.hostAlert.updateMany({where:tlsWhere,data:{lastSeenAt:result.at,value:current.daysLeft}});
+        if (!updated.count) await tx.hostAlert.create({data:{...tlsWhere,openedAt:result.at,lastSeenAt:result.at,value:current.daysLeft,threshold:15}});
+      } else {
+        await tx.hostAlert.updateMany({where:tlsWhere,data:{resolvedAt:result.at}});
+      }
     }
   });
 }

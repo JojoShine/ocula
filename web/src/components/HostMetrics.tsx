@@ -2,9 +2,10 @@
 
 import { HostTagList } from "./HostTags";
 import type { DeviceRow } from "@/lib/ssh-device";
-import { ArrowDown, ArrowUp, ChevronRight, Cpu, HardDrive, MemoryStick, Server, type LucideIcon } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, ChevronRight, Cpu, HardDrive, MemoryStick, Server, type LucideIcon } from "lucide-react";
 import type { AgentNodeDTO, PaginationMeta } from "@/lib/ui-types";
 import { hostSnapshot, systemLabel, usage, type HostSystem } from "@/lib/host-metrics";
+import type { HostAdvisorySummary, HostSoftwareAudit } from "@/lib/host-advisories";
 import { appPath } from "@/lib/app-path";
 import { storageRows } from "@/lib/host-storage";
 
@@ -63,8 +64,9 @@ export type HostPage = {
   publicKey: string | null;
   availableTags: string[];
   availableSystems: string[];
-  devices: (DeviceRow & {hostTags:string[]})[];
-  agents: (Pick<AgentNodeDTO, "id" | "name" | "status" | "version" | "online" | "hostFresh" | "statsJson"> & {hostTags:string[]})[];
+  riskHostCount?: number;
+  devices: (DeviceRow & {hostTags:string[]; softwareAudit?: HostSoftwareAudit | null; advisory?: HostAdvisorySummary})[];
+  agents: (Pick<AgentNodeDTO, "id" | "name" | "status" | "version" | "online" | "hostFresh" | "statsJson"> & {hostTags:string[]; softwareAudit?: HostSoftwareAudit | null; advisory?: HostAdvisorySummary})[];
   sshCount: number;
   pagination: PaginationMeta;
 };
@@ -74,6 +76,7 @@ export function monitoredHosts(data: HostPage) {
     ...data.devices.map(d => ({
       device:d, tags:d.hostTags, id:"ssh-"+d.id, name:d.name, source:"SSH · " + d.host, received:Date.parse(d.sampledAt),
       host:d.snapshot, fresh:d.fresh, status:d.lastError?(d.paused?"连接异常 · 已暂停":"连接异常 · 上次快照"):d.paused?"监控已暂停":d.fresh?"SSH 采集正常":"快照已过期",
+      advisory:d.advisory, softwareAudit:d.softwareAudit ?? null,
     })),
     ...data.agents.flatMap(agent => {
       const host = hostSnapshot(agent.statsJson);
@@ -81,6 +84,7 @@ export function monitoredHosts(data: HostPage) {
       return host && agent.status === "active" ? [{
         device:undefined, tags:agent.hostTags, id:"agent-"+agent.id, name:agent.name, source:"探针 v"+agent.version+(host.interfaceIp?" · "+host.interfaceIp:""), received:agent.statsJson?.hostReceivedAt,
         host, fresh, status:fresh?"探针在线":agent.online?"主机指标已过期":"心跳超时 · 上次快照",
+        advisory:agent.advisory, softwareAudit:agent.softwareAudit ?? null,
       }] : [];
     }),
   ];
@@ -200,6 +204,14 @@ export function HostMetrics({ item, onSelect }: { item: Item; onSelect?: () => v
       </span>
     </span>
     <SystemInfo host={host}/>
+    {item.advisory && item.advisory.total > 0 && <span
+      title={item.advisory.advisories.map(a => a.title).join("；")}
+      className={"flex min-w-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium " + (item.advisory.highest === "critical" || item.advisory.highest === "high"
+        ? "bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
+        : "bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300")}>
+      <AlertTriangle size={14} className="shrink-0"/>
+      <span className="truncate">{item.advisory.total} 项升级提醒 · {item.advisory.topTitle}</span>
+    </span>}
     <span className="grid grid-cols-3 gap-2 2xl:gap-3">
       <SummaryMeter title="CPU" pct={v.cpuPct} color="bg-cyan-500" total={value(v.cores, " 核")}/>
       <SummaryMeter title="内存" pct={memory} color="bg-indigo-400" total={shortCapacity(v.memTotal)}/>

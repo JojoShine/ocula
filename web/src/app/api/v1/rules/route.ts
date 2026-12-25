@@ -9,7 +9,7 @@ import { thresholdSchema } from "@/lib/runtime-rules";
 import {
   jsonError,
   parseJsonBody,
-  requireAdminSession,
+  requireAdminSession, requireReadSession,
   writeAuditLog,
 } from "@/lib/api-auth";
 import { ELIGIBLE_FACT_WHERE } from "@/lib/fact-eligibility";
@@ -36,7 +36,7 @@ const CreateRuleSchema = z.object({
 });
 
 export async function GET(req: Request) {
-  const auth = requireAdminSession(req);
+  const auth = await requireReadSession(req);
   if (!auth.ok) return auth.response;
 
   const params = new URL(req.url).searchParams;

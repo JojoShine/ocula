@@ -54,13 +54,13 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("enforces assignment, viewer scop
     const list=async(token:string,q="status=all")=>(await get(token,q)).json();
     expect((await list(a)).total).toBe(1);
     expect((await list(b)).total).toBe(0);
-    expect((await list(v)).total).toBe(2);
+    expect((await list(v)).total).toBe(3);
     expect((await get(a,"id="+second.id)).status).toBe(404);
-    expect((await get(v,"id="+third.id)).status).toBe(404);
+    expect((await get(v,"id="+third.id)).status).toBe(200);
     expect((await list(v,detail)).allowed).toEqual([]);
     expect((await perform(v,"claim",0)).status).toBe(403);
     expect((await read(request(v,{all:true}))).status).toBe(403);
-    expect((await devices(request(v))).status).toBe(401);
+    expect((await devices(request(v))).status).toBe(200);
     expect((await members(request(v))).status).toBe(401);
     expect((await viewer(request(a,undefined,"section=health"))).status).toBe(403);
     for(const section of ["health","assets","devices","facts","alerts","external-alerts"]){

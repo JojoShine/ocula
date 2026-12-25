@@ -1,11 +1,11 @@
 import { networkMonitorKinds } from "@/lib/availability";
 import { Prisma } from "@prisma/client";
-import { jsonError, parseJsonBody, requireAdminSession, requireAgentAuth, writeAuditLog } from "@/lib/api-auth";
+import { jsonError, parseJsonBody, requireAdminSession, requireReadSession, requireAgentAuth, writeAuditLog } from "@/lib/api-auth";
 import { operation } from "@/lib/diagnosis";
 import prisma from "@/lib/prisma";
 
 export async function GET(req:Request) {
-  const auth = requireAdminSession(req);
+  const auth = await requireReadSession(req);
   if (!auth.ok) return auth.response;
   const businessId = new URL(req.url).searchParams.get("businessId");
   if (!businessId || businessId.length>100) return jsonError("请选择业务");
