@@ -62,7 +62,7 @@ class EngineTests(unittest.TestCase):
         routes.append(dict(Iface='eth0',Address='192.0.2.1',Port=6002))
         with tempfile.TemporaryDirectory() as folder:
             template = Path(folder)/'base.yaml'
-            template.write_text(''.join(k+': {}\n' for k in
+            template.write_text('vars:\n  address-groups:\n    HOME_NET: "10.0.0.0/8"\n    EXTERNAL_NET: "!$HOME_NET"\n  port-groups:\n    HTTP_PORTS: "80"\n'+''.join(k+': {}\n' for k in
                 ('af-packet','capture','unix-command','stats','outputs','logging','threading','mpm-algo','spm-algo','coredump')))
             script = Path(__file__).parent/'live/config.py'
             render = lambda: manage.run('python3',str(script),'--routes',json.dumps(routes),str(template))
@@ -72,13 +72,18 @@ class EngineTests(unittest.TestCase):
             self.assertIn('tpacket-v3: yes',lo)
             self.assertIn('block-size: 1048576',lo)
             self.assertIn('tpacket-v3: no',eth)
-            self.assertNotIn('6002',lo)
+            self.assertNotIn('dst port 6002',lo)
+            self.assertIn('HOME_NET: "[127.0.0.1,192.0.2.1]"',lo)
+            self.assertIn('EXTERNAL_NET: "any"',lo)
+            self.assertIn('HTTP_PORTS: "[3218,31012,6002]"',lo)
             self.assertIn('dst host 192.0.2.1 and dst port 6002',eth)
             self.assertNotIn('31012',eth)
             template.write_text(render()+'\nextra: keep\n')
             routes.pop()
             updated = manage.run('python3',str(script),'--update-routes',json.dumps(routes+[routes[0]]),str(template))
             self.assertNotIn('6002',updated)
+            self.assertIn('HTTP_PORTS: "[3218,31012]"',updated)
+            self.assertIn('HOME_NET: "[127.0.0.1]"',updated)
             self.assertEqual(updated.count('dst port 3218'),1)
             self.assertIn('extra: keep',updated)
             routes[0]['Iface']='lo\n  - interface: any'

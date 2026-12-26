@@ -1198,6 +1198,10 @@ func BuildEvent(ex HTTPExchange) protocol.IngestEvent {
 	}
 
 	findings := agg.list()
+	responseType, _, _ := mime.ParseMediaType(ex.ResponseHeaders.Get("Content-Type"))
+	if len(responseType) > 128 || !strings.Contains(responseType, "/") {
+		responseType = ""
+	}
 	securitySignals := DetectWebSecuritySignals(
 		rawPath,
 		rawQuery,
@@ -1207,6 +1211,7 @@ func BuildEvent(ex HTTPExchange) protocol.IngestEvent {
 		ex.RequestBody,
 		statusCode,
 		ex.ResponseBody,
+		responseType,
 	)
 	var traversalResponse *protocol.TraversalResponse
 	var attackRequestID string
@@ -1246,10 +1251,6 @@ func BuildEvent(ex HTTPExchange) protocol.IngestEvent {
 		ephemeralRaw = buildEphemeralRaw(ex, method, rawPath, rawQuery, statusCode)
 	}
 
-	responseType, _, _ := mime.ParseMediaType(ex.ResponseHeaders.Get("Content-Type"))
-	if len(responseType) > 128 || !strings.Contains(responseType, "/") {
-		responseType = ""
-	}
 	return protocol.IngestEvent{
 		OccurredAt:               occurred.Format(time.RFC3339Nano),
 		Host:                     truncateUTF8(host, 255),

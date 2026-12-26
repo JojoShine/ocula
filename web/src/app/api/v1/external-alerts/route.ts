@@ -17,12 +17,25 @@ const id=z.string().regex(/^[a-f0-9]{64}$/);
 const respond=(v:unknown)=>Response.json(v,{headers:{"Cache-Control":"private, no-store"}});
 const endpointSelect={id:true,method:true,normalizedPath:true,observedPort:true,asset:{select:{host:true}},business:{select:{name:true}}} as const;
 const managed={inventoryExcluded:false,status:{not:"ignored"}};
+const count=z.number().int().nonnegative().safe();
+const liveCounters=z.object({
+  started:count.positive().max(253402300799),packets:count,http:count,kernelDrops:count,hits:count,
+  client:count.default(0),protocol:count,address:count,port:count,domain:count,path:count,invalid:count,malformed:count,
+  queued:count,added:count,duplicates:count,failures:count,lost:count,
+}).strict().refine(m=>m.client+m.protocol+m.address+m.port+m.domain+m.path+m.invalid+m.added+m.duplicates+m.lost+m.queued<=m.hits);
+export type LiveNode={host:string;port:number;metrics:(z.infer<typeof liveCounters>&{receivedAt:string})|null};
 const states=z.enum(["pending","linked","dismissed","observing","archived"]);
 
 export async function GET(req:Request){
   const auth=await requireReadSession(req);
   if(!auth.ok)return auth.response;
   const params=new URL(req.url).searchParams;
+  if(params.get("metrics")==="1"&&params.get("provider")==="suricata"){
+    const nodes=await prisma.$queryRaw<LiveNode[]>`
+      SELECT host, port, snapshot->'metrics' AS metrics FROM "EngineInstallation"
+      WHERE engine='live' AND provider='suricata' AND snapshot->>'running' IS DISTINCT FROM 'false' ORDER BY host,port`;
+    return respond(nodes);
+  }
   if(params.has("queue")){
     const key=params.get("queue");
     const status=params.get("view")==="observing"?"observing":"pending";
@@ -68,15 +81,25 @@ export async function GET(req:Request){
       skip:(pagination.page-1)*pageSize,take:pageSize}):[];
     return respond({rows,exact,pagination});
   }
-  const provider=source.safeParse(params.get("provider"));
+  const requested=z.union([source,z.literal("auto")]).safeParse(params.get("provider"));
   const status=states.safeParse(params.get("status")||"pending");
-  if(!provider.success||!status.success)return jsonError("请检查来源和状态");
-  const {page,pageSize}=parsePaginationParams(params,{maxPageSize:50});
-  const where={provider:provider.data,status:status.data};
-  const [feed,groups,pending]=await Promise.all([
-    prisma.alertFeed.findUnique({where:{provider:provider.data}}),
-    prisma.externalAlert.groupBy({by:["status"],where:{provider:provider.data},_count:true}),
+  if(!requested.success||!status.success)return jsonError("请检查来源和状态");
+  const [totals,stopped]=await Promise.all([
     prisma.externalAlert.groupBy({by:["provider"],where:{status:"pending"},_count:true}),
+    // Live and offline engines may share a provider across multiple nodes.
+    prisma.$queryRaw<{provider:string}[]>`
+      SELECT provider FROM "EngineInstallation" GROUP BY provider
+      HAVING bool_and(snapshot->>'running' IS NOT DISTINCT FROM 'false')`,
+  ]);
+  const pending=Object.fromEntries(totals.map(g=>[g.provider,g._count]));
+  const cards=providers.filter(p=>pending[p]>0&&!stopped.some(row=>row.provider===p));
+  const provider=requested.data==="auto"?cards[0]:requested.data;
+  if(!provider)return respond({pending,cards,rows:[]});
+  const {page,pageSize}=parsePaginationParams(params,{maxPageSize:50});
+  const where={provider,status:status.data};
+  const [feed,groups]=await Promise.all([
+    prisma.alertFeed.findUnique({where:{provider}}),
+    prisma.externalAlert.groupBy({by:["status"],where:{provider},_count:true}),
   ]);
   const counts=Object.fromEntries(groups.map(g=>[g.status,g._count]));
   const pagination=buildPaginationMeta(counts[status.data]??0,page,pageSize);
@@ -85,7 +108,7 @@ export async function GET(req:Request){
   const keys=rows.flatMap(r=>r.probeKey?[r.probeKey]:[]);
   const mutes=new Map(keys.length?(await prisma.probeMute.findMany({where:{key:{in:keys},until:{gt:new Date()}}})).map(m=>[m.key,m.until]):[]);
   const items=(await withCrowdSources(prisma,rows)).map(r=>({...r,mutedUntil:r.probeKey?mutes.get(r.probeKey):undefined}));
-  return respond({rows:items,pagination,counts,pending:Object.fromEntries(pending.map(g=>[g.provider,g._count])),feed:{enabled:!!feed?.tokenHash,revision:feed?.revision??0,lastPushAt:feed?.lastPushAt}});
+  return respond({rows:items,pagination,counts,pending,cards,feed:{enabled:!!feed?.tokenHash,revision:feed?.revision??0,lastPushAt:feed?.lastPushAt}});
 }
 
 async function body(req:Request,limit:number){
@@ -132,6 +155,19 @@ export async function POST(req:Request){
     actor=auth.username;
   }
   try{
+    if(new URL(req.url).searchParams.get("metrics")==="1"){
+      if(!installation||key!=="suricata"||!hash)return jsonError("仅实时引擎可上报统计",403);
+      const text=await body(req,2048);
+      let input:unknown;
+      try{input=JSON.parse(text);}catch{return jsonError("统计格式错误");}
+      const parsed=liveCounters.safeParse(input);
+      if(!parsed.success)return jsonError("请检查实时引擎统计");
+      const metrics=JSON.stringify({...parsed.data,receivedAt:new Date().toISOString()});
+      const changed=await prisma.$executeRaw`
+        UPDATE "EngineInstallation" SET snapshot=jsonb_set(snapshot,'{metrics}',${metrics}::jsonb)
+        WHERE id=${installation} AND "tokenHash"=${hash} AND provider='suricata' AND engine='live'`;
+      return changed?respond({ok:true}):jsonError("仅实时引擎可上报统计",403);
+    }
     const refs=new Map<string,string>();
     const {rows,skipped}=parseAlerts(key,await body(req,2*1024*1024),hash?refs:undefined);
     const captures=await readCaptures(rows,refs);

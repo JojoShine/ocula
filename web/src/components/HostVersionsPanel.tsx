@@ -5,9 +5,9 @@ import { AlertTriangle, ChevronDown, Clock, Cpu, Database, RefreshCw, RotateCcw,
 import { apiFetch, formatDateTime, type PaginationMeta } from "@/lib/ui-types";
 import { useReadOnly } from "@/lib/read-only";
 import { systemLabel } from "@/lib/host-metrics";
-import type { AdvisoryCategory, AdvisorySeverity, HostAdvisory, HostAdvisorySummary, HostSoftwareAudit } from "@/lib/host-advisories";
+import type { AdvisoryCategory, AdvisorySeverity, HostAdvisory, HostAdvisoryGroup, HostAdvisorySummary, HostSoftwareAudit } from "@/lib/host-advisories";
 import { Input } from "./ui/Input";
-import { Pagination } from "./ui/Pagination";
+import { Pagination, usePageData } from "./ui/Pagination";
 import { Select } from "./ui/Select";
 
 const panel = "rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900";
@@ -79,93 +79,106 @@ interface AuditResponse {
   rows: AuditRow[];
 }
 
-function AdvisoryGroup({ items }: { items: HostAdvisory[] }) {
+function AdvisoryGroup({ hostId, group }: { hostId: string; group: HostAdvisoryGroup }) {
   const [open, setOpen] = useState(false);
-  const [page, setPage] = useState(1);
-  const first = items[0];
-  const matches = items.find(a => a.cveMatches)?.cveMatches;
-  const suggestions = items.filter(a => !a.componentId).length;
-  const levels = new Set(items.map(a => a.severity));
-  if (matches) levels.add(matches.highest);
-  const severity = severityStyle[levels.has("critical") ? "critical" : levels.has("high") ? "high" : levels.has("medium") ? "medium" : "low"];
+  const severity = severityStyle[group.severity];
   const label = [
-    matches && `${matches.total} 条 CVE`,
-    suggestions > 0 && `${suggestions} 条升级建议`,
+    group.cves > 0 && `${group.cves} 条 CVE`,
+    group.suggestions > 0 && `${group.suggestions} 条升级建议`,
   ].filter(Boolean).join(" · ");
-  const size = 5;
-  const current = Math.min(page, Math.ceil(items.length / size));
-  const visible = items.slice((current - 1) * size, current * size);
   return <div>
     <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
       className="flex w-full flex-wrap items-center gap-2 rounded-lg px-2 py-3 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800/60">
       <ChevronDown size={15} aria-hidden className={open ? "text-cyan-600" : "-rotate-90 text-slate-500"} />
       <span className={"rounded px-2 py-0.5 font-medium " + severity.cls}>{severity.label}</span>
-      <strong className="break-all">{first.component}</strong>
-      <span className={muted}>{categoryLabel[first.category]}</span>
-      <span className="min-w-0 break-all font-mono">{first.currentVersion}</span>
-      {items.some(a => a.kev) && <span className="rounded bg-rose-600 px-1.5 py-0.5 text-white">在野利用</span>}
+      <strong className="break-all">{group.component}</strong>
+      <span className={muted}>{categoryLabel[group.category]}</span>
+      <span className="min-w-0 break-all font-mono">{group.currentVersion}</span>
+      {group.kev && <span className="rounded bg-rose-600 px-1.5 py-0.5 text-white">在野利用</span>}
       <span className="ml-auto font-medium text-cyan-700 dark:text-cyan-300">{label}</span>
     </button>
-    {open && <div className="rounded-lg bg-slate-50 px-3 pb-2 dark:bg-slate-950/60">
-      {matches && matches.total > items.length - suggestions && <p className={muted + " pt-2"}>
-        共匹配 {matches.total} 条 CVE，按优先级展示前 {items.length - suggestions} 条明细。
-      </p>}
-      <div className="overflow-x-auto">
-        <table className="w-full text-left text-xs [overflow-wrap:anywhere]">
-          <thead className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
-            <tr>
-              <th className="w-16 py-2 pr-3 font-medium">级别</th>
-              <th className="py-2 pr-3 font-medium">风险与说明</th>
-              <th className="w-1/4 py-2 font-medium">建议升级目标</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-            {visible.map(a => {
-              const sev = severityStyle[a.severity];
-              return <tr key={a.id} className="align-top">
-                <td className="whitespace-nowrap py-2.5 pr-3">
-                  <span className={"inline-flex rounded px-2 py-0.5 font-medium " + sev.cls}>{sev.label}</span>
-                </td>
-                <td className="py-2.5 pr-3">
-                  <div className="font-medium text-slate-800 dark:text-slate-200">{a.title}</div>
-                  {a.cveIds && a.cveIds.length > 0 && <div className="mt-1 flex flex-wrap items-center gap-1">
-                    {a.kev && <span className="inline-flex rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">CISA KEV 在野利用</span>}
-                    {a.cveIds.filter(cve => !a.title.includes(cve)).map(cve => <span key={cve} className="inline-flex rounded bg-rose-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-rose-700 dark:text-rose-300">{cve}</span>)}
-                    {a.cvss !== undefined && <span className="inline-flex rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:bg-slate-800 dark:text-slate-300">CVSS {a.cvss.toFixed(1)}</span>}
-                  </div>}
-                  <div className={muted + " mt-0.5"}>{a.reason}</div>
-                </td>
-                <td className="py-2.5 font-medium text-cyan-700 dark:text-cyan-300">{a.recommendedVersion}</td>
-              </tr>;
-            })}
-          </tbody>
-        </table>
-      </div>
-      {items.length > size && <Pagination compact page={current} pageSize={size} total={items.length}
-        label={first.component + " 风险明细分页"} onPageChange={setPage} />}
-    </div>}
+    {open && <AdvisoryDetails hostId={hostId} group={group} />}
+  </div>;
+}
+
+type AdvisoryPage = { rows: HostAdvisory[]; pagination: PaginationMeta };
+
+function AdvisoryDetails({ hostId, group }: { hostId: string; group: HostAdvisoryGroup }) {
+  const [page, setPage] = useState(1);
+  const [data, setData, loading] = usePageData<AdvisoryPage>(page, hostId, group.id, group.cves, group.suggestions);
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    const params = new URLSearchParams({ hostId, group: group.id, page: String(page) });
+    setError("");
+    apiFetch<AdvisoryPage>("/api/v1/devices/audit?" + params, {
+      signal: controller.signal, cache: "no-store",
+    }).then(res => {
+      if (!controller.signal.aborted) setData(res);
+    }).catch(e => {
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "加载风险明细失败");
+    });
+    return () => controller.abort();
+  }, [hostId, group.id, page, retry, setData]);
+
+  if (error) return <p className="flex items-center gap-2 py-2 text-xs text-rose-500" role="alert">
+    {error}<button type="button" className={button} onClick={() => setRetry(n => n + 1)}>重试</button>
+  </p>;
+  if (!data) return <p role="status" className={muted + " p-3"}>正在读取风险明细…</p>;
+  const { pagination } = data;
+  return <div className="rounded-lg bg-slate-50 px-3 pb-2 dark:bg-slate-950/60">
+    <div aria-busy={loading} className="overflow-x-auto aria-busy:opacity-50">
+      <table className="w-full text-left text-xs [overflow-wrap:anywhere]">
+        <thead className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
+          <tr>
+            <th className="w-16 py-2 pr-3 font-medium">级别</th>
+            <th className="py-2 pr-3 font-medium">风险与说明</th>
+            <th className="w-1/4 py-2 font-medium">建议升级目标</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+          {data.rows.map(a => {
+            const sev = severityStyle[a.severity];
+            return <tr key={a.id} className="align-top">
+              <td className="whitespace-nowrap py-2.5 pr-3">
+                <span className={"inline-flex rounded px-2 py-0.5 font-medium " + sev.cls}>{sev.label}</span>
+              </td>
+              <td className="py-2.5 pr-3">
+                <div className="font-medium text-slate-800 dark:text-slate-200">{a.title}</div>
+                {a.cveIds && a.cveIds.length > 0 && <div className="mt-1 flex flex-wrap items-center gap-1">
+                  {a.kev && <span className="inline-flex rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">CISA KEV 在野利用</span>}
+                  {a.cveIds.filter(cve => !a.title.includes(cve)).map(cve => <span key={cve} className="inline-flex rounded bg-rose-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-rose-700 dark:text-rose-300">{cve}</span>)}
+                  {a.cvss !== undefined && <span className="inline-flex rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:bg-slate-800 dark:text-slate-300">CVSS {a.cvss.toFixed(1)}</span>}
+                </div>}
+                <div className={muted + " mt-0.5"}>{a.reason}</div>
+              </td>
+              <td className="py-2.5 font-medium text-cyan-700 dark:text-cyan-300">{a.recommendedVersion}</td>
+            </tr>;
+          })}
+        </tbody>
+      </table>
+    </div>
+    {pagination.totalPages > 1 && <Pagination compact {...pagination} page={loading ? page : pagination.page}
+      label={group.component + " 风险明细分页"} onPageChange={setPage} />}
   </div>;
 }
 
 function AdvisoryTable({
+  hostId,
   summary,
   defaultPageSize = 5,
   compact = false,
 }: {
+  hostId: string;
   summary: HostAdvisorySummary;
   defaultPageSize?: number;
   compact?: boolean;
 }) {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(defaultPageSize);
-  const groups = new Map<string, HostAdvisory[]>();
-  for (const item of summary.advisories) {
-    const key = item.componentId ?? item.id;
-    const group = groups.get(key);
-    if (group) group.push(item);
-    else groups.set(key, [item]);
-  }
-  const total = groups.size;
+  const { groups } = summary;
+  const total = groups.length;
 
   if (!total) {
     return <p className="inline-flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-300">
@@ -174,11 +187,11 @@ function AdvisoryTable({
   }
 
   const currentPage = Math.min(page, Math.max(1, Math.ceil(total / pageSize)));
-  const visible = Array.from(groups).slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const visible = groups.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
   return <div className="space-y-1">
     <div className="divide-y divide-slate-200 dark:divide-slate-800">
-      {visible.map(([key, items]) => <AdvisoryGroup key={key} items={items} />)}
+      {visible.map(group => <AdvisoryGroup key={group.id} hostId={hostId} group={group} />)}
     </div>
     {(total > defaultPageSize || pageSize !== defaultPageSize) && (
       <Pagination
@@ -227,12 +240,14 @@ function ComponentList({ audit }: { audit: HostSoftwareAudit }) {
 }
 
 export function HostSoftwareCard({
+  hostId,
   sshId,
   canAudit,
   summary,
   audit,
   onAudited,
 }: {
+  hostId: string;
   sshId?: string;
   canAudit?: boolean;
   summary?: HostAdvisorySummary;
@@ -281,7 +296,7 @@ export function HostSoftwareCard({
           : "当前基于探针系统/内核快照评估；将统一 Agent 升级至 v0.5.17+ 后将每 6 小时自动低频上报固件、宿主机中间件与 Docker 容器清单。"}
     </p>
     {error && <p role="alert" className="text-xs text-rose-500">{error}</p>}
-    {summary && <AdvisoryTable summary={summary} defaultPageSize={10} />}
+    {summary && <AdvisoryTable hostId={hostId} summary={summary} defaultPageSize={10} />}
     {audit && <ComponentList audit={audit} />}
   </section>;
 }
@@ -619,7 +634,7 @@ export function HostVersionsPanel({
                 <button type="button" className={button} onClick={() => onSelectHost(r.id)}>查看主机详情</button>
               </div>
             </div>
-            <AdvisoryTable summary={r.summary} defaultPageSize={5} compact />
+            <AdvisoryTable hostId={r.id} summary={r.summary} defaultPageSize={5} compact />
             {r.audit && <ComponentList audit={r.audit} />}
           </article>)}
         </div>

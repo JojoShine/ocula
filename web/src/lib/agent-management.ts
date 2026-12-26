@@ -77,7 +77,7 @@ export function nodeStatus(agent: Pick<AgentNodeDTO, "mode"|"version"|"online"|"
   const applied=moduleStatus.safeParse(agent.statsJson?.modules).data?.applied;
   const policy=agent.collectionPolicy;
   if (agent.mode==="unified" && agent.online && agent.status==="active" && policy && applied &&
-      (policy.host!==applied.host || policy.logs!==applied.logs || policy.discovery!==applied.discovery || policy.network!==applied.network)) {
+      (policy.host!==applied.host || !!policy.security!==!!applied.security || !!policy.nginxErrors!==!!applied.nginxErrors || !!policy.dockerLogs!==!!applied.dockerLogs || policy.logs!==applied.logs || policy.discovery!==applied.discovery || policy.network!==applied.network)) {
     health.state="等待同步";
     health.reason="等待下一次心跳确认";
   }

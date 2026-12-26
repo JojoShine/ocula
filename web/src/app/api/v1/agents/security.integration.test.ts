@@ -1,0 +1,78 @@
+import {randomUUID} from "node:crypto";
+import {expect,it} from "vitest";
+import {createSessionToken,getAdminCredentials,SESSION_COOKIE_NAME} from "@/lib/auth";
+import prisma from "@/lib/prisma";
+import {POST as create} from "./route";
+import {PATCH} from "./[id]/route";
+import {POST as heartbeat} from "./heartbeat/route";
+import {GET as alerts} from "../alerts/route";
+
+it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("gates security checks, deduplicates alerts and never resolves a missing signal",async()=>{
+  const db=new URL(process.env.DATABASE_URL!);
+  expect([db.hostname,db.pathname]).toEqual(["127.0.0.1","/unified"]);
+  const cookie=SESSION_COOKIE_NAME+"="+createSessionToken(getAdminCredentials().username);
+  const post=(data:object,token?:string)=>new Request("https://localhost/api/v1/agents",{method:"POST",headers:{
+    "content-type":"application/json",...(token?{authorization:"Bearer "+token}:{cookie})},body:JSON.stringify(data)});
+  const mode="unified";
+  const {agent,token}=await (await create(post({mode,name:randomUUID()}))).json();
+  const policy={host:true,logs:true,discovery:true,network:false};
+  const set=(security:boolean)=>PATCH(post({...policy,security}),{params:Promise.resolve({id:agent.id})});
+  const pulse=async(security:object)=>{
+    const res=await heartbeat(post({mode,version:"0.5.22",stats:{host:{interface:"",disk:"",values:{cores:2},security}}},token));
+    expect(res.status).toBe(200);
+  };
+  const active=()=>prisma.hostAlert.findMany({where:{agentId:agent.id,resolvedAt:null}});
+  const stats=async()=>JSON.stringify((await prisma.agentNode.findUniqueOrThrow({where:{id:agent.id}})).statsJson);
+  try{
+    await pulse({sshFailures:20});
+    expect(await active()).toHaveLength(0);
+    expect(await stats()).not.toContain("sshFailures");
+    expect((await set(true)).status).toBe(200);
+    await pulse({sshFailures:9,passwdChanged:0,tempPid:0});
+    expect(await active()).toHaveLength(0);
+    await pulse({sshFailures:10,passwdChanged:1,tempPid:123});
+    await pulse({sshFailures:12,passwdChanged:1,tempPid:123});
+    expect(await active()).toHaveLength(3);
+    const list=await (await alerts(new Request("https://localhost/api/v1/alerts?source=host",{headers:{cookie}}))).json();
+    const titles=list.rows.filter((row:{deviceId:string})=>row.deviceId==="agent-"+agent.id).map((row:{title:string})=>row.title).join(" ");
+    expect(titles).toContain("SSH");
+    expect(titles).toContain("PID 123");
+    expect(titles).toContain("/etc/passwd");
+    expect(titles).not.toContain("%");
+    await pulse({sshFailures:-1,raw:"private"});
+    expect(await stats()).not.toContain("private");
+    expect(await active()).toHaveLength(3);
+    await pulse({sshFailures:0,tempPid:0});
+    expect(await active()).toMatchObject([{metric:"passwdChanged"}]);
+    await pulse({passwdChanged:0});
+    expect(await active()).toHaveLength(0);
+    await pulse({logSource:1,oomKills:0,serviceFailures:2,diskErrors:0,sudoDenied:2});
+    expect(await active()).toHaveLength(0);
+    const batch={logSource:1,oomKills:1,serviceFailures:3,diskErrors:2,sudoDenied:3};
+    await pulse(batch);
+    await pulse(batch);
+    expect((await active()).map(a=>a.metric).sort()).toEqual(["diskErrors","oomKills","serviceFailures","sudoDenied"]);
+    await pulse({sshFailures:0});
+    expect(await active()).toHaveLength(4);
+    await pulse({logSource:2,oomKills:0,serviceFailures:0,diskErrors:0,sudoDenied:0});
+    expect(await active()).toHaveLength(0);
+    const config=async(nginxErrors:boolean,dockerLogs:boolean)=>PATCH(post({...policy,nginxErrors,dockerLogs}),{params:Promise.resolve({id:agent.id})});
+    const send=async(serviceLogs:object)=>heartbeat(post({mode,version:"0.5.25",stats:{host:{interface:"",disk:"",values:{cores:2},serviceLogs}}},token));
+    const counters={nginx:{nginxTimeout:3,nginxRefused:1,nginxBroken:0},docker:{dockerCrash:1,dockerMemory:0,dockerDB:3},read:1,total:1,containers:["orders"]};
+    await send(counters);
+    expect(await stats()).not.toContain("orders");
+    expect((await config(true,false)).status).toBe(200);
+    await send(counters);
+    expect(await stats()).not.toContain("orders");
+    expect((await active()).map(a=>a.metric)).toEqual(["nginxTimeout"]);
+    expect((await config(true,true)).status).toBe(200);
+    await send(counters);await send(counters);
+    expect((await active()).map(a=>a.metric).sort()).toEqual(["dockerCrash","dockerDB","nginxTimeout"]);
+    await send({...counters,containers:["private text"],raw:"private"});
+    expect(await stats()).not.toContain("private");
+    await send({read:0,total:1,docker:{dockerCrash:0,dockerMemory:0,dockerDB:0}});
+    expect(await active()).toHaveLength(3);
+    await send({read:1,total:1,docker:{dockerCrash:0,dockerMemory:0,dockerDB:0},nginx:{nginxTimeout:0,nginxRefused:0,nginxBroken:0}});
+    expect(await active()).toHaveLength(0);
+  }finally{await prisma.agentNode.delete({where:{id:agent.id}});}
+});

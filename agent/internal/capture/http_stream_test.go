@@ -91,6 +91,8 @@ func TestHTTPStreamReassemblerSkipsOculaSubpathReports(t *testing.T) {
 		"/api/v1/ingest/batch",
 		"/ocula/api/v1/ingest/batch",
 		"/ocula/api/v1/agents/heartbeat",
+		"/ocula/api/v1/agents/log-evidence",
+		"/api/v1/agents/log-evidence",
 		"/ocula/api/v1/ip-guard/sync",
 		"/api/v1/ip-guard/sync",
 		"/other/api/v1/ingest/batch",
@@ -167,7 +169,7 @@ func TestHTTPStreamReassemblerKeepsRawEvidenceOnlyForConfiguredHost(t *testing.T
 	}
 }
 
-func TestHTTPStreamReassemblerDedupFragmentGzipPhoneAndReflectedXSS(t *testing.T) {
+func TestHTTPStreamReassemblerDedupFragmentGzipPhoneAndJSONEcho(t *testing.T) {
 	sink := newMemorySink()
 	reassembler := NewHTTPStreamReassembler(StreamConfig{
 		Ports:               []uint16{31012},
@@ -262,7 +264,7 @@ func TestHTTPStreamReassemblerDedupFragmentGzipPhoneAndReflectedXSS(t *testing.T
 		t.Fatalf("expected cn_phone findings in request & gzipped response, got %+v", ev.Findings)
 	}
 
-	// Verify SecuritySignals (xss_payload + xss_reflected)
+	// JSON echo is not evidence of HTML reflection.
 	foundXSSPayload, foundXSSReflected := false, false
 	for _, s := range ev.SecuritySignals {
 		if s.SignalType == protocol.SignalXSSPayload {
@@ -272,8 +274,8 @@ func TestHTTPStreamReassemblerDedupFragmentGzipPhoneAndReflectedXSS(t *testing.T
 			foundXSSReflected = true
 		}
 	}
-	if !foundXSSPayload || !foundXSSReflected {
-		t.Fatalf("expected xss_payload and xss_reflected signals, got %+v", ev.SecuritySignals)
+	if !foundXSSPayload || foundXSSReflected {
+		t.Fatalf("expected only xss_payload for JSON, got %+v", ev.SecuritySignals)
 	}
 
 	// Verify zero plaintext leakage in serialized JSON

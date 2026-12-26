@@ -3,7 +3,7 @@ import { createTransport } from "nodemailer";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { getAdminCredentials } from "./auth";
-import { actions } from "./incident-workflow";
+import { actions, samplingOnly } from "./incident-workflow";
 import prisma from "./prisma";
 
 export const mailbox=z.string().trim().max(254).email();
@@ -43,40 +43,79 @@ export async function addressesFor(tx:Prisma.TransactionClient,businessId:string
   return mailRecipients(names,{username:getAdminCredentials().username,email:process.env.OCULA_ADMIN_EMAIL},members);
 }
 
+// Match actual deliveries for this mailbox, including the host channel's grace period and retries.
+async function hostMailCoverage(to:string|undefined,sources:string[]) {
+  const covered=new Set<string>();
+  if (!to || !sources.length) return covered;
+  const config=await prisma.alertMailConfig.findUnique({where:{id:1}});
+  if (!config?.enabled || !config.hosts) return covered;
+  const slot=config.recipients.findIndex(address=>address.toLowerCase()===to.toLowerCase())+1;
+  if (!slot) return covered;
+  const rows=await prisma.alertMailDelivery.findMany({
+    where:{revision:config.revision,slot,sourceId:{in:sources},delivery:{not:"failed"}},
+    select:{kind:true,sourceId:true}});
+  for (const row of rows) covered.add(row.kind+":"+row.sourceId);
+  return covered;
+}
+
 export async function flushMail() {
   const config=mailConfig();
   if (!config) return;
   const now=new Date();
-  const rows=await prisma.incidentEmail.findMany({where:{nextTry:{lte:now}},orderBy:{nextTry:"asc"},take:10,
-    include:{activity:{select:{action:true,incidentId:true,incident:{select:{businessName:true,businessId:true}}}}}});
-  if (!rows.length) return;
+  const due=await prisma.incidentEmail.findMany({where:{nextTry:{lte:now}},orderBy:[{nextTry:"asc"},{activityId:"asc"}],
+    select:{recipient:true,activityId:true},take:500});
+  if (!due.length) return;
   const {from,...options}=config;
   const transport=createTransport({...options,connectionTimeout:10000,greetingTimeout:10000,socketTimeout:15000,
     disableFileAccess:true,disableUrlAccess:true});
   try {
-    for (const {recipient,activityId,activity,attempts} of rows) {
-      const key={recipient,activityId,attempts};
-      const lease=await prisma.incidentEmail.updateMany({where:{...key,nextTry:{lte:now}},
-        data:{attempts:{increment:1},nextTry:new Date(Date.now()+120000)}});
-      if (!lease.count) continue;
-      // Recheck authorization after claiming the job. No addresses or credentials are stored in the queue.
-      const {businessName,businessId}=activity.incident;
-      const assigned=recipient===getAdminCredentials().username || await prisma.incident.count({
-        where:{id:activity.incidentId,assignee:recipient,assigneeMemberId:{not:null}}});
-      const to=assigned && (await addressesFor(prisma,businessId,[recipient])).get(recipient);
-      let delivery="skipped";
-      if (to) {
-        const subject=["Ocula",businessName.replace(/[\r\n]/g," "),actions[activity.action]].join(" · ");
-        try {
-          await transport.sendMail({from,to,subject,text:[subject,"事件编号 "+activity.incidentId,"请登录 Ocula，在「我的通知」查看详情。"].join("\n")});
-          delivery="sent";
-        } catch {
-          // SMTP errors can contain addresses and credentials. Report only the delivery state.
-          delivery=attempts<4?"retry":"failed";
+    for (const recipient of new Set(due.map(r=>r.recipient))) {
+      const ids=due.filter(r=>r.recipient===recipient).map(r=>r.activityId);
+      const lease=new Date(Date.now()+120000);
+      const claimed=await prisma.incidentEmail.updateManyAndReturn({
+        where:{recipient,activityId:{in:ids},nextTry:{lte:now}},data:{attempts:{increment:1},nextTry:lease}});
+      if (!claimed.length) continue;
+      const finish=(activityIds:string[],delivery:string,nextTry:Date|null=null)=>prisma.incidentEmail.updateMany({
+        where:{recipient,activityId:{in:activityIds},nextTry:lease},data:{delivery,nextTry}});
+
+      // Check both assignment and business access again after the lease, before combining messages.
+      const admin=recipient===getAdminCredentials().username;
+      const member=admin?null:await prisma.incidentMember.findFirst({
+        where:{username:recipient,enabled:true,accountType:"collaborator"},select:{id:true,email:true,businessIds:true}});
+      const to=mailbox.safeParse(admin?process.env.OCULA_ADMIN_EMAIL:member?.email).data;
+      const rows=to && (admin||member)?await prisma.incidentActivity.findMany({
+        where:{id:{in:claimed.map(r=>r.activityId)},...(member&&{incident:{
+          assignee:recipient,assigneeMemberId:member.id,businessId:{in:member.businessIds}}})},
+        select:{id:true,action:true,incidentId:true,incident:{select:{businessName:true,endedAt:true,
+          signals:{select:{kind:true,sourceId:true,fingerprint:true}}}}},orderBy:{at:"asc"}}):[];
+
+      const sources=rows.flatMap(r=>r.incident.signals.filter(s=>s.kind==="host").map(s=>s.sourceId));
+      const covered=await hostMailCoverage(to,sources);
+      const send=rows.filter(({action,incident:{signals,endedAt}})=>{
+        if (samplingOnly(action,signals)) return false;
+        let kind:string;
+        if (action==="create" || action==="attached") kind="host";
+        else if (action==="inactive" || (action==="escalate" && endedAt)) kind="recovery";
+        else return true;
+        return !signals.length || signals.some(s=>s.kind!=="host" || (!s.fingerprint.endsWith(":stale") && !covered.has(kind+":"+s.sourceId)));
+      });
+      const sentIds=send.map(r=>r.id);
+      await finish(claimed.filter(r=>!sentIds.includes(r.activityId)).map(r=>r.activityId),"skipped");
+      if (!to || !send.length) continue;
+      const lines=send.map(r=>[r.incident.businessName.replace(/[\r\n]/g," "),actions[r.action]].join(" · "));
+      const subject="Ocula · "+(lines.length===1?lines[0]:"事件动态 · "+lines.length+" 条");
+      const text=send.map((r,i)=>lines[i]+" · 事件编号 "+r.incidentId).join("\n")+"\n请登录 Ocula，在「我的通知」查看详情。";
+      try {
+        await transport.sendMail({from,to,subject,text});
+      } catch {
+        for (const attempts of new Set(claimed.map(r=>r.attempts))) {
+          const retry=claimed.filter(r=>r.attempts===attempts&&sentIds.includes(r.activityId)).map(r=>r.activityId);
+          if (attempts>=5) await finish(retry,"failed");
+          else await finish(retry,"retry",new Date(Date.now()+60000*2**(attempts-1)));
         }
+        continue;
       }
-      await prisma.incidentEmail.updateMany({where:{...key,attempts:attempts+1},
-        data:{delivery,nextTry:delivery==="retry"?new Date(Date.now()+60000*2**attempts):null}});
+      await finish(sentIds,"sent");
     }
   } finally {transport.close();}
 }

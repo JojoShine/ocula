@@ -51,7 +51,7 @@ SecAuditEngine Off
 SecRequestBodyAccess On
 SecResponseBodyAccess On
 SecResponseBodyMimeType text/plain text/html application/json
-SecRule REQUEST_HEADERS:Content-Type "@beginsWith application/json" "id:100001,phase:1,pass,nolog,t:lowercase,ctl:requestBodyProcessor=JSON"
+SecRule REQUEST_HEADERS:Content-Type "@rx ^application/(?:[a-z0-9._+-]+[+])?json(?:[ ;]|$)" "id:100001,phase:1,pass,nolog,t:lowercase,ctl:requestBodyProcessor=JSON"
 Include /etc/modsecurity/crs/crs-setup.conf
 Include /usr/share/modsecurity-crs/rules/*.conf
 """

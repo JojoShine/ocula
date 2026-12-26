@@ -50,7 +50,7 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("separates ordinary visits, maske
     const member=post(reveal);
     member.headers.set("cookie",SESSION_COOKIE_NAME+"="+createSessionToken("member",300,Date.now(),{memberId:"team",revision:1}));
     expect((await GET(member,context())).status).toBe(401);
-    expect((await POST(member,context())).status).toBe(401);
+    expect((await POST(member,context())).status).toBe(403);
     const foreign=post(reveal);
     foreign.headers.set("sec-fetch-site","cross-site");
     expect((await POST(foreign,context())).status).toBe(403);

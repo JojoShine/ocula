@@ -2,7 +2,7 @@ import { BULK_MIN, isBulkRule, responsePhones } from "./bulk-evidence";
 import { resolveProxyRoute } from "./proxy-routes";
 import { visitSource } from "./attack-trace";
 import { changeField, detectorVersion, fieldConcern, signalRank } from "./field-review";
-import { requestAssessment, REQUEST_RULES, REQUEST_ATTACKS, WEAK_RULE, bindingIssuance, singleProfileRead, accessId, KEY_LABEL, keyReview, QUERY_RULE, queryAssessment, AUTH_REVIEW, PII_REVIEW, authClue, businessIdentifier, passiveReview, ambiguousNumber, observedCredentialContext, distinctResponseCount, passwordMetadata, isMetadataField, RESPONSE_RULES, responsePageReview, stackReview, reviewHit, SHADOW_FLOW, type RiskReview } from "./risk-review";
+import { exchangeAssessment, requestAssessment, REQUEST_RULES, REQUEST_ATTACKS, WEAK_RULE, bindingIssuance, singleProfileRead, accessId, KEY_LABEL, keyReview, QUERY_RULE, queryAssessment, AUTH_REVIEW, PII_REVIEW, authClue, businessIdentifier, passiveReview, ambiguousNumber, observedCredentialContext, distinctResponseCount, passwordMetadata, isMetadataField, RESPONSE_RULES, responsePageReview, stackReview, reviewHit, SHADOW_FLOW, type RiskReview } from "./risk-review";
 import { runtimeRules, matchThresholds } from "./runtime-rules";
 import type { BehaviorRuleCode } from "./behavior-rules";
 import { classify, responseKind } from "./endpoint-kind";
@@ -1719,6 +1719,13 @@ export async function ingestEvents(
         review=attempt.review;
         hit.titleOverride=attempt.title+` (${method} ${normalizedPath})`;
         if (watchAttempt) hit.severityOverride="low";
+      }
+      if (rule.isBuiltin && !page && hit.matchedSignals?.length) {
+        const exchange=exchangeAssessment(hit.code,sanitizedSignals);
+        if (exchange) {
+          review=exchange;
+          if (hit.code==="XSS_REFLECTED_CONFIRMED") hit.titleOverride=`疑似脚本回显，需复核执行上下文 (${method} ${normalizedPath})`;
+        }
       }
       const pendingOnly=hintsOnly && hit.matchedFindings.length>0 && !hit.matchedSignals?.length;
       if(pendingOnly){

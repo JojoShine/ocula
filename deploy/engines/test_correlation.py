@@ -23,3 +23,22 @@ class CorrelationTest(unittest.TestCase):
         self.assertEqual(crs.pop("_oculaRef"), "second")
         worker.correlate("crs", [crs], entries[1:]*2, ["first", "second"])
         self.assertNotIn("_oculaRef", crs)
+
+    def test_counters_and_public_status(self):
+        from unittest.mock import patch
+        state = dict(errors=["visits.TimeoutExpired"], crs=dict(checked=11, at=1, private="hidden"))
+        with patch.object(worker, 'detect', return_value=[{}]), patch.object(worker, 'push', return_value=0), \
+                patch.object(worker, 'web') as web, patch.object(worker, 'enabled', {'crs', 'sigma'}):
+            worker.record(state, 'crs', b'', 2)
+            first = state['crs']['since']
+            worker.record(state, 'crs', b'', 3)
+            state["crs"]["private"] = "hidden"
+            worker.publish_http_status(state)
+            status = json.loads(web.call_args.args[-1])
+            self.assertEqual(status['enabled'], ['crs'])
+            self.assertEqual(status['batches']['crs']['totalChecked'], 5)
+            self.assertEqual(status['batches']['crs']['totalHits'], 2)
+            self.assertEqual(status['batches']['crs']['since'], first)
+            self.assertNotIn("private", status['batches']['crs'])
+            self.assertTrue(status['batches']['sigma']['failed'])
+            self.assertNotIn('zap', status['batches'])

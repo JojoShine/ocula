@@ -1,12 +1,12 @@
-import type { AlertMailDelivery } from "@prisma/client";
+import { Prisma, type AlertMailDelivery } from "@prisma/client";
 import { createTransport } from "nodemailer";
 import { monitored } from "./alert-scope";
 import { ACTIONABLE_FACT_WHERE } from "./fact-eligibility";
+import {nginxMetrics,securityDetail} from "./host-security";
 import { labels } from "./host-history";
 import { mailConfig } from "./incident-mail";
 import prisma from "./prisma";
 
-const staleMailGraceMs=5 * 60_000;
 const time=(at:Date)=>at.toLocaleString("zh-CN",{timeZone:"Asia/Shanghai"});
 const clean=(name:string)=>name.replace(/[\r\n]/g," ").slice(0,160);
 const levels:Record<string,string>={critical:"严重",high:"高危",medium:"中危",low:"低危"};
@@ -15,7 +15,7 @@ async function summaries(rows:AlertMailDelivery[]) {
   const hosts=rows.filter(r=>r.kind!=="risk").map(r=>r.sourceId);
   const risks=rows.filter(r=>r.kind==="risk").map(r=>r.sourceId);
   const [alerts,facts]=await Promise.all([
-    prisma.hostAlert.findMany({where:{...monitored,id:{in:hosts}},
+    prisma.hostAlert.findMany({where:{...monitored,metric:{not:"stale"},id:{in:hosts}},
       select:{id:true,metric:true,value:true,threshold:true,openedAt:true,resolvedAt:true,
         agent:{select:{name:true}},ssh:{select:{name:true,host:true}}}}),
     prisma.riskFact.findMany({where:{...ACTIONABLE_FACT_WHERE,id:{in:risks}},
@@ -30,11 +30,19 @@ async function summaries(rows:AlertMailDelivery[]) {
     }
     const a=alerts.find(a=>a.id===row.sourceId);
     if (!a || !!a.resolvedAt!==(row.kind==="recovery")) continue;
-    // A sampling gap that cleared during the grace period needs no standalone recovery.
-    if (a.metric==="stale" && a.resolvedAt && a.resolvedAt.getTime()-a.openedAt.getTime()<staleMailGraceMs) continue;
     const name=a.ssh?a.ssh.name+" ("+a.ssh.host+")":a.agent!.name;
     const metric=labels[a.metric as keyof typeof labels];
-    const detail=a.metric==="stale"?"超过 "+a.threshold+" 秒未更新":a.value?.toFixed(1)+"% ≥ "+a.threshold+"%";
+    const signal=securityDetail(a.metric,a.value);
+    if (nginxMetrics.includes(a.metric)) {
+      if (!a.resolvedAt) lines.set(row.id,["服务异常",clean(name),signal,"持续至少 10 分钟",time(a.openedAt)].join(" · "));
+      continue;
+    }
+    const detail=a.value?.toFixed(1)+"% ≥ "+a.threshold+"%";
+    if(signal){
+      lines.set(row.id,[a.resolvedAt?"主机异常信号已消退，仍需复核":"主机安全提醒",clean(name),signal,
+        time(a.openedAt)+(a.resolvedAt?" 至 "+time(a.resolvedAt):"")].join(" · "));
+      continue;
+    }
     lines.set(row.id,[a.resolvedAt?"主机恢复":"主机告警",clean(name),metric,
       a.resolvedAt?time(a.openedAt)+" 至 "+time(a.resolvedAt):detail+" · "+time(a.openedAt)].join(" · "));
   }
@@ -49,14 +57,22 @@ export async function flushAlertMail() {
   const {revision,recipients}=config;
   const now=new Date();
   const due={revision,nextTry:{lte:now}};
-  // Defer before leasing so brief sampling gaps use neither retry attempts nor batch slots.
+  // Only upstream errors need a grace period. Sampling gaps are skipped by summaries.
   const batch=await prisma.$queryRaw<{id:number;slot:number}[]>`
     SELECT d.id,d.slot FROM "AlertMailDelivery" d
     WHERE d.revision=${revision} AND d."nextTry"<=${now}
       AND NOT EXISTS (
         SELECT FROM "HostAlert" a WHERE d.kind='host' AND a.id=d."sourceId"
-          AND a.metric='stale' AND a."resolvedAt" IS NULL
-          AND a."openedAt">${new Date(now.getTime()-staleMailGraceMs)}
+          AND a."resolvedAt" IS NULL AND a.metric IN (${Prisma.join(nginxMetrics)}) AND (
+              a."lastSeenAt" < a."openedAt" + interval '10 minutes'
+              OR a."lastSeenAt" < ${new Date(+now-120000)}
+              OR EXISTS (
+                SELECT FROM "HostAlert" prior JOIN "AlertMailDelivery" sent ON sent."sourceId"=prior.id
+                WHERE prior.metric=a.metric AND (prior."agentId"=a."agentId" OR prior."sshId"=a."sshId")
+                  AND prior."resolvedAt" > ${new Date(+now-3600000)}
+                  AND sent.kind='host' AND sent.delivery='sent' AND sent.slot=d.slot AND sent.revision=d.revision
+              )
+          )
       )
     ORDER BY d.id LIMIT 2000`;
   if (!batch.length) return;

@@ -1,3 +1,4 @@
+import {securityDetail} from "./host-security";
 import type { Incident, IncidentSignal, Prisma } from "@prisma/client";
 import { ATTACK_RULES } from "./risk-review";
 import { windowMs } from "./business-health";
@@ -59,12 +60,13 @@ export async function recovery(tx:Tx,item:Watched,at:Date,traffic:Traffic) {
   }
   const resources=item.signals.filter(s=>s.kind==="host" || s.kind==="service");
   if (resources.length) {
-    const bound={businesses:{some:{id:item.businessId}}};
+    const bound=item.businessId.startsWith("unassigned:host:")?{}:{businesses:{some:{id:item.businessId}}};
     const alerts=await tx.hostAlert.findMany({where:{id:{in:resources.map(s=>s.sourceId)},resolvedAt:{lte:range.gt},
       OR:[{monitor:{...bound,paused:false}},{agent:{...bound,status:"active"}},{ssh:{...bound,paused:false,lastError:null}}]}});
     if (alerts.length!==resources.length) return {ok:false,message:"资源未恢复满 10 分钟，或监控不可用"};
     for (const a of alerts) {
       const metric=a.metric;
+      if(securityDetail(metric,a.value))return {ok:false,message:"主机安全信号消退后仍需核实登录、进程或文件变更，请人工复核结案"};
       const points=a.monitorId ? await tx.serviceCheck.findMany({where:{monitorId:a.monitorId,at:range},
         orderBy:{at:"asc"},select:{at:true,ok:true}}) :
         (await tx.hostSample.findMany({where:{agentId:a.agentId,sshId:a.sshId,at:range},
@@ -145,7 +147,8 @@ async function reconcileEnded(tx:Tx,at:Date){
 
 export async function advanceWorkflows(tx:Tx,at:Date,traffic:Traffic) {
   await reconcileEnded(tx,at);
-  const overdue=await tx.incident.findMany({where:{stage:{in:["pending","working"]},dueAt:{lte:at},escalatedAt:null}});
+  const overdue=await tx.incident.findMany({where:{stage:{in:["pending","working"]},dueAt:{lte:at},escalatedAt:null,
+    NOT:{endedAt:{not:null},signals:{some:{kind:"host"},every:{kind:"host"}}}}});
   for (const item of overdue) {
     await tx.incident.update({where:{id:item.id},data:{escalatedAt:at,revision:{increment:1}}});
     await record(tx,item,"escalate",item.stage==="pending"?"超过 15 分钟未接手":"处置超过 60 分钟",at,"系统");

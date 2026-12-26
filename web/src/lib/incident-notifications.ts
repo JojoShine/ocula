@@ -1,7 +1,7 @@
 import { addressesFor, mailConfig } from "./incident-mail";
 import type { Incident, Prisma } from "@prisma/client";
 import { getAdminCredentials } from "./auth";
-import { incidentLink, webhookBody } from "./incident-workflow";
+import { incidentLink, samplingOnly, webhookBody } from "./incident-workflow";
 import prisma from "./prisma";
 
 export function team(tx:Prisma.TransactionClient,businessId:string) {
@@ -11,13 +11,13 @@ export function team(tx:Prisma.TransactionClient,businessId:string) {
 }
 
 export async function record(tx:Prisma.TransactionClient,item:Pick<Incident,"id"|"owner"|"assignee"|"businessId">,
-  action:string,body:string,at:Date,actor="系统") {
+  action:string,body:string,at:Date,actor="系统",inAppOnly=false) {
   const recipients=new Set([getAdminCredentials().username]);
   if (item.assignee) recipients.add(item.assignee);
 
   recipients.delete(actor);
-  const notify=action!=="note" && !!process.env.OCULA_INCIDENT_WEBHOOK;
-  const emails=mailConfig()?await addressesFor(tx,item.businessId,[...recipients]):new Map<string,string>();
+  const notify=!inAppOnly && action!=="note" && !!process.env.OCULA_INCIDENT_WEBHOOK;
+  const emails=!inAppOnly && mailConfig()?await addressesFor(tx,item.businessId,[...recipients]):new Map<string,string>();
   return tx.incidentActivity.create({data:{incidentId:item.id,action,body,at,actor,recipients:[...recipients],
     ...(emails.size && {emails:{create:[...emails.keys()].map(recipient=>({recipient,nextTry:at}))}}),
     ...(notify && {delivery:"pending",nextTry:at})}});
@@ -38,12 +38,16 @@ export async function flushNotifications() {
   if (!process.env.OCULA_INCIDENT_WEBHOOK) return;
   const now=new Date();
   const rows=await prisma.incidentActivity.findMany({where:{nextTry:{lte:now}},take:20,orderBy:{nextTry:"asc"},
-    select:{id:true,incidentId:true,action:true,attempts:true}});
+    select:{id:true,incidentId:true,action:true,attempts:true,incident:{select:{signals:{select:{kind:true,fingerprint:true}}}}}});
   await Promise.all(rows.map(async row=>{
     // Lease before network I/O so another scheduler can recover after a crash.
     const lease=await prisma.incidentActivity.updateMany({where:{id:row.id,nextTry:{lte:now},attempts:row.attempts},
       data:{nextTry:new Date(+now+60000),attempts:{increment:1}}});
     if (!lease.count) return;
+    if (samplingOnly(row.action,row.incident.signals)) {
+      await prisma.incidentActivity.updateMany({where:{id:row.id,attempts:row.attempts+1},data:{delivery:"skipped",nextTry:null}});
+      return;
+    }
     const summary="Ocula · 事件进展已更新，请登录控制台查看";
     const link=incidentLink(process.env.OCULA_CONSOLE_URL,row.incidentId).split("#")[0];
     const message=link ? summary+"\n查看事件 "+link : summary;

@@ -10,7 +10,7 @@ import { readSSH, devicePublicKey, MonitorError, collect } from "@/lib/ssh-monit
 import { describeDuration } from "@/lib/ssh-diagnostic";
 import { PERIOD } from "@/lib/device-scheduler";
 import { freshHost, hostSnapshot, type HostSystem } from "@/lib/host-metrics";
-import { evaluateHostAdvisories, parseSoftwareAudit } from "@/lib/host-advisories";
+import { summarizeHostAdvisories, parseSoftwareAudit } from "@/lib/host-advisories";
 import { hostFilters, hostTags } from "@/lib/host-filters";
 import { activeHost, hostQuery, monitoredOptions } from "./host-query";
 import { loadActiveCatalog } from "@/lib/cve-catalog-store";
@@ -65,15 +65,15 @@ export async function GET(req: Request) {
     const stats = statsJson as Prisma.JsonObject;
     const snap = hostSnapshot(stats as { host?: unknown; hostReceivedAt?: unknown });
     const audit = hosts ? parseSoftwareAudit((stats as Record<string, unknown>).softwareAudit) : null;
-    const advisory = hosts && snap ? evaluateHostAdvisories(snap, audit, nowDate, activeCatalog) : undefined;
-    return { ...node, online: !!lastHeartbeatAt && now - +lastHeartbeatAt <= 120000,
+    const advisory = hosts && snap ? summarizeHostAdvisories(snap, audit, nowDate, activeCatalog) : undefined;
+    return { ...node, logEvidence:stats.logEvidence===true, online: !!lastHeartbeatAt && now - +lastHeartbeatAt <= 120000,
       hostFresh: freshHost(stats.hostReceivedAt, now), statsJson: {host: stats.host, hostReceivedAt: stats.hostReceivedAt},
       ...(hosts ? { softwareAudit: audit } : {}),
       ...(advisory ? { advisory } : {}) };
   });
   const devices = rows.map(({softwareAudit, ...row}) => {
     const audit = hosts ? parseSoftwareAudit(softwareAudit) : null;
-    const advisory = hosts ? evaluateHostAdvisories((row.snapshot ?? {}) as HostSystem, audit, nowDate, activeCatalog) : undefined;
+    const advisory = hosts ? summarizeHostAdvisories((row.snapshot ?? {}) as HostSystem, audit, nowDate, activeCatalog) : undefined;
     return {
       ...row,
       fresh:!row.paused && !row.lastError && freshHost(row.sampledAt.getTime(),now),
@@ -87,12 +87,12 @@ export async function GET(req: Request) {
       prisma.agentNode.findMany({ where: activeHost, select: { statsJson: true } }),
     ]);
     for (const r of allSsh) {
-      if (evaluateHostAdvisories((r.snapshot ?? {}) as HostSystem, parseSoftwareAudit(r.softwareAudit), nowDate, activeCatalog).total > 0) riskHostCount++;
+      if (summarizeHostAdvisories((r.snapshot ?? {}) as HostSystem, parseSoftwareAudit(r.softwareAudit), nowDate, activeCatalog).total > 0) riskHostCount++;
     }
     for (const a of allAgents) {
       const statsObj = (a.statsJson ?? {}) as { host?: unknown; hostReceivedAt?: unknown; softwareAudit?: unknown };
       const snap = hostSnapshot(statsObj);
-      if (snap && evaluateHostAdvisories(snap, parseSoftwareAudit(statsObj.softwareAudit), nowDate, activeCatalog).total > 0) riskHostCount++;
+      if (snap && summarizeHostAdvisories(snap, parseSoftwareAudit(statsObj.softwareAudit), nowDate, activeCatalog).total > 0) riskHostCount++;
     }
   }
   return NextResponse.json({devices, publicKey:auth.isAdmin?devicePublicKey():null, ...(hosts ? {agents, sshCount, riskHostCount, pagination, ...options} : {})},{headers:{"Cache-Control":"no-store"}});

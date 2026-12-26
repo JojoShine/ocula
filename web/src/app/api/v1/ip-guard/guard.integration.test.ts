@@ -142,7 +142,15 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("authorizes each unified node sep
     const nextIP="8.8.8.8";
     await seed(nextIP);
     expect((await POST(request({action:"block",ip:nextIP,mode:"nginx",minutes:15},{cookie}))).status).toBe(200);
+    const until=new Date(Date.now()+7*86400000);
+    await prisma.guardEntry.update({where:{host_ip:{host,ip:nextIP}},data:{until}});
     const updated=await (await pull(a.token)).json();
+    const leases=updated.blocks.map((b:{until:number})=>b.until-Math.floor(Date.now()/1000)).sort((a:number,b:number)=>a-b);
+    expect(leases[0]).toBeGreaterThan(850);
+    expect(leases[0]).toBeLessThanOrEqual(900);
+    expect(leases[1]).toBeGreaterThan(86340);
+    expect(leases[1]).toBeLessThanOrEqual(86400);
+    expect((await prisma.guardEntry.findUniqueOrThrow({where:{host_ip:{host,ip:nextIP}}})).until).toEqual(until);
     expect(updated.blocks).toEqual(expect.arrayContaining([
       expect.objectContaining({ip,mode:"both"}),expect.objectContaining({ip:nextIP,mode:"nginx"})]));
     await pull(a.token,true,updated.revision);

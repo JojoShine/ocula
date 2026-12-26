@@ -3,7 +3,7 @@ import { z } from "zod";
 import prisma from "@/lib/prisma";
 import { jsonError, parseJsonBody, requireAdminSession, requireReadSession, writeAuditLog } from "@/lib/api-auth";
 import { hostSnapshot, type HostSystem } from "@/lib/host-metrics";
-import { evaluateHostAdvisories, parseSoftwareAudit, type AdvisorySeverity } from "@/lib/host-advisories";
+import { evaluateHostAdvisories, parseSoftwareAudit, summarizeHostAdvisories, type AdvisorySeverity, type HostSoftwareAudit } from "@/lib/host-advisories";
 import { advisoryCatalogSchema, BUNDLED_CATALOG, mergeCatalogs } from "@/lib/cve-catalog";
 import { loadActiveCatalog } from "@/lib/cve-catalog-store";
 import { syncLiveCveCatalog } from "@/lib/cve-sync";
@@ -15,10 +15,45 @@ export const runtime = "nodejs";
 
 const sevRank: Record<AdvisorySeverity, number> = { critical: 0, high: 1, medium: 2, low: 3 };
 
+async function groupDetails(params: URLSearchParams) {
+  const hostId = params.get("hostId") ?? "";
+  const group = params.get("group");
+  if (!/^(ssh|agent)-[\w-]{1,64}$/.test(hostId) || !group || group.length > 512) {
+    return jsonError("请指定主机和版本分组。");
+  }
+  const id = hostId.slice(hostId.indexOf("-") + 1);
+  let host: HostSystem;
+  let audit: HostSoftwareAudit | null;
+  if (hostId.startsWith("ssh-")) {
+    const device = await prisma.sshDevice.findUnique({ where: { id }, select: { snapshot: true, softwareAudit: true } });
+    if (!device) return jsonError("主机不存在。", 404);
+    host = (device.snapshot ?? {}) as HostSystem;
+    audit = parseSoftwareAudit(device.softwareAudit);
+  } else {
+    const agent = await prisma.agentNode.findFirst({ where: { ...activeHost, id }, select: { statsJson: true } });
+    const stats = agent?.statsJson as Record<string, unknown> | undefined;
+    const snapshot = hostSnapshot(stats ?? null);
+    if (!snapshot) return jsonError("主机不存在或暂无快照。", 404);
+    host = snapshot;
+    audit = parseSoftwareAudit(stats?.softwareAudit);
+  }
+  const { catalog } = await loadActiveCatalog();
+  const { advisories } = evaluateHostAdvisories(host, audit, new Date(), catalog, group);
+  if (!advisories.length) return jsonError("此分组已变化，请刷新主机列表。", 404);
+  const { page } = parsePaginationParams(params);
+  const pagination = buildPaginationMeta(advisories.length, page, 10);
+  const start = (pagination.page - 1) * pagination.pageSize;
+  return NextResponse.json({ rows: advisories.slice(start, start + pagination.pageSize), pagination },
+    { headers: { "Cache-Control": "no-store" } });
+}
+
 export async function GET(req: Request) {
   const auth = await requireReadSession(req);
   if (!auth.ok) return auth.response;
 
+  const searchParams = new URL(req.url).searchParams;
+  if (searchParams.has("group") || searchParams.has("hostId")) return groupDetails(searchParams);
+  const kw = (searchParams.get("q") ?? "").trim().toLowerCase();
   const [catalogState, sshRows, agentRows] = await Promise.all([
     loadActiveCatalog(),
     prisma.sshDevice.findMany({
@@ -37,11 +72,16 @@ export async function GET(req: Request) {
 
   const { catalog, custom } = catalogState;
   const now = new Date();
+  function review(host: HostSystem, audit: HostSoftwareAudit | null) {
+    const { advisories, ...summary } = evaluateHostAdvisories(host, audit, now, catalog);
+    const matches = !!kw && advisories.some(a =>
+      [a.component, a.title, a.currentVersion, a.reason, ...(a.cveIds ?? [])].some(value => value.toLowerCase().includes(kw)));
+    return { summary, matches, hasCve: advisories.some(a => a.cveIds?.length) };
+  }
   const rows = [
     ...sshRows.map(d => {
       const snap = (d.snapshot ?? {}) as HostSystem;
       const audit = parseSoftwareAudit(d.softwareAudit);
-      const summary = evaluateHostAdvisories(snap, audit, now, catalog);
       return {
         id: "ssh-" + d.id,
         sshId: d.id,
@@ -57,7 +97,7 @@ export async function GET(req: Request) {
         osVersion: snap.osVersion ?? "",
         kernel: snap.kernel ?? "",
         audit,
-        summary,
+        ...review(snap, audit),
       };
     }),
     ...agentRows.flatMap(a => {
@@ -65,7 +105,6 @@ export async function GET(req: Request) {
       const snap = hostSnapshot(statsObj);
       if (!snap) return [];
       const audit = parseSoftwareAudit(statsObj.softwareAudit);
-      const summary = evaluateHostAdvisories(snap, audit, now, catalog);
       return [{
         id: "agent-" + a.id,
         sshId: null as string | null,
@@ -81,7 +120,7 @@ export async function GET(req: Request) {
         osVersion: snap.osVersion ?? "",
         kernel: snap.kernel ?? "",
         audit,
-        summary,
+        ...review(snap, audit),
       }];
     }),
   ].sort((a, b) => {
@@ -94,27 +133,24 @@ export async function GET(req: Request) {
     hostsTotal: rows.length,
     hostsWithRisk: rows.filter(r => r.summary.total > 0).length,
     criticalHighHosts: rows.filter(r => r.summary.highest === "critical" || r.summary.highest === "high").length,
-    firmwareHosts: rows.filter(r => r.summary.advisories.some(a => a.category === "firmware")).length,
-    middlewareHosts: rows.filter(r => r.summary.advisories.some(a => a.category === "middleware" || a.category === "container")).length,
-    cveHosts: rows.filter(r => r.summary.advisories.some(a => (a.cveIds?.length ?? 0) > 0)).length,
+    firmwareHosts: rows.filter(r => r.summary.groups.some(a => a.category === "firmware")).length,
+    middlewareHosts: rows.filter(r => r.summary.groups.some(a => a.category === "middleware" || a.category === "container")).length,
+    cveHosts: rows.filter(r => r.hasCve).length,
     auditedHosts: rows.filter(r => Boolean(r.audit)).length,
   };
 
-  const searchParams = new URL(req.url).searchParams;
   const filterMode = searchParams.get("filter") ?? "all";
   const category = searchParams.get("category") ?? "";
-  const kw = (searchParams.get("q") ?? "").trim().toLowerCase();
   const filtered = rows.filter(r => {
     if (filterMode === "risk" && r.summary.total === 0) return false;
     if (filterMode === "high" && r.summary.highest !== "critical" && r.summary.highest !== "high") return false;
-    if (filterMode === "cve" && !r.summary.advisories.some(a => (a.cveIds?.length ?? 0) > 0)) return false;
-    if (filterMode === "firmware" && !r.summary.advisories.some(a => a.category === "firmware")) return false;
-    if (filterMode === "middleware" && !r.summary.advisories.some(a => a.category === "middleware" || a.category === "container")) return false;
-    if (category && !r.summary.advisories.some(a => a.category === category)) return false;
-    if (kw) {
+    if (filterMode === "cve" && !r.hasCve) return false;
+    if (filterMode === "firmware" && !r.summary.groups.some(a => a.category === "firmware")) return false;
+    if (filterMode === "middleware" && !r.summary.groups.some(a => a.category === "middleware" || a.category === "container")) return false;
+    if (category && !r.summary.groups.some(a => a.category === category)) return false;
+    if (kw && !r.matches) {
       const hay = [
         r.name, r.host, r.osName, r.kernel, ...r.tags,
-        ...r.summary.advisories.flatMap(a => [a.component, a.title, a.currentVersion, a.reason, ...(a.cveIds ?? [])]),
         ...(r.audit?.components.flatMap(c => [c.name, c.version, c.detail ?? ""]) ?? []),
       ].join(" ").toLowerCase();
       if (!hay.includes(kw)) return false;
@@ -142,7 +178,7 @@ export async function GET(req: Request) {
     },
     stats,
     pagination,
-    rows: pagedRows,
+    rows: pagedRows.map(({ matches, hasCve, ...row }) => row),
   }, { headers: { "Cache-Control": "no-store" } });
 }
 
@@ -250,7 +286,7 @@ export async function POST(req: Request) {
         actor: auth.username, action: "device.audit", targetType: "sshDevice", targetId: device.id,
         detailJson: { status: "ok", components: audit.components.length, virtualization: audit.virtualization },
       });
-      const summary = evaluateHostAdvisories((device.snapshot ?? {}) as HostSystem, audit, new Date(), catalog);
+      const summary = summarizeHostAdvisories((device.snapshot ?? {}) as HostSystem, audit, new Date(), catalog);
       return NextResponse.json({ ok: true, audit, summary });
     } catch (e) {
       await writeAuditLog({

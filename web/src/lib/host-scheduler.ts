@@ -26,6 +26,7 @@ async function checkHosts() {
       ...source,metric:"stale",threshold:staleMs/1000,openedAt:new Date(now),lastSeenAt:new Date(now),
     }))});
   });
+  await prisma.hostLogEvidence.deleteMany({where:{expiresAt:{lte:new Date(now)}}});
   if (now >= cleanupAt) {
     await prisma.egressSample.deleteMany({where:{at:{lt:new Date(now-7*86400000)}}});
     await prisma.egressAllow.deleteMany({where:{until:{lt:new Date(now)}}});

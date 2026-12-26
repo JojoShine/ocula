@@ -1,7 +1,7 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { feedNames, providers } from "@/lib/alert-providers";
+import { feedNames } from "@/lib/alert-providers";
 import { LogSourcesPanel } from "./LogSourcesPanel";
 import { CollectorsTab } from "./CollectorsTab";
 import { ExternalAlertsPanel } from "./ExternalAlertsPanel";
@@ -34,12 +34,10 @@ describe("collection navigation", () => {
     expect(html).not.toMatch(/0\.3\.0|验证日志源|发现日志/);
   });
 
-  it("offers every alert source as a button with a single active selection", () => {
+  it("does not flash empty source cards or guess a source before loading", () => {
     const html = renderToStaticMarkup(React.createElement(ExternalAlertsPanel, {}));
-    const group = html.match(/role="group" aria-label="告警来源"[^>]*>(.*?)<\/div>/s)?.[1] ?? "";
-    expect(group.match(/<button /g)).toHaveLength(providers.length);
-    expect(group.match(/aria-pressed="true"/g)).toHaveLength(1);
-    expect(group.match(/待研判/g)).toHaveLength(providers.length);
-    for (const provider of providers) expect(group).toContain(feedNames[provider]);
+    expect(html).not.toContain('aria-label="告警来源"');
+    expect(html).not.toContain("导入 CrowdSec");
+    expect(html).toContain("历史与接入");
   });
 });

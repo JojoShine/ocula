@@ -64,3 +64,38 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("authorizes each stream independe
     vi.unstubAllEnvs();
   }
 });
+
+it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("removes only deleted scopes, keeps stale approvals paused and disables the last scope",async()=>{
+  const db=new URL(process.env.DATABASE_URL!);
+  expect([db.hostname,db.pathname]).toEqual(["127.0.0.1","/unified"]);
+  const {POST}=await import("../businesses/route");
+  const cookie=SESSION_COOKIE_NAME+"="+createSessionToken(getAdminCredentials().username);
+  const remove=(id:string)=>POST(new Request("http://localhost/api/v1/businesses",{method:"POST",
+    headers:{cookie,"content-type":"application/json"},body:JSON.stringify({action:"remove",id})}));
+  const systems=["/a","/b"].map(path=>({id:randomUUID(),name:randomUUID(),owner:"",unit:"",environment:"测试",importance:"一般",rules:[{host:"demo.test",path}]}))
+    .sort((a,b)=>a.id<b.id?-1:1);
+  const ids=systems.map(x=>x.id),options=reportingOptions(systems);
+  const nodes=[ids,ids,ids.slice(1)].map((businessIds,i)=>({id:randomUUID(),mode:"unified",name:randomUUID(),
+    tokenHash:randomUUID(),tokenPrefix:"test",samplePackets:true,collectionPolicy:{...desiredPolicy(null),network:true,host:false,
+      reporting:{passive:true,packets:true,revision:"initial",businessIds,fingerprint:i===1?"stale":approval(options,businessIds)!.fingerprint}}}));
+  const get=(index:number)=>prisma.agentNode.findUniqueOrThrow({where:{id:nodes[index].id}});
+  try{
+    await prisma.businessSystem.createMany({data:systems});
+    await prisma.agentNode.createMany({data:nodes});
+    const routes=["initial",null,"revoked"].map((packetRevision,i)=>({agentId:nodes[0].id,host:"demo.test",port:8000+i,
+      businessId:ids[1],backendPrefix:"/api",publicPrefix:systems[1].rules[0].path+"/api",packetRevision}));
+    await prisma.proxyRoute.createMany({data:routes});
+    expect((await remove(ids[0])).status).toBe(200);
+    expect(await get(0)).toMatchObject({samplePackets:true,collectionPolicy:{network:true,host:false,reporting:{
+      revision:expect.not.stringMatching(/^initial$/),passive:true,packets:true,businessIds:[ids[1]],fingerprint:approval(options,[ids[1]])!.fingerprint}}});
+    const retained=await prisma.proxyRoute.findMany({where:{agentId:nodes[0].id},orderBy:{port:"asc"}});
+    expect(retained.map(r=>r.packetRevision)).toEqual([reportingConfig((await get(0)).collectionPolicy)?.revision,null,"revoked"]);
+    expect(reportingConfig((await get(1)).collectionPolicy)?.fingerprint).toBe("");
+    expect((await get(2)).collectionPolicy).toEqual(nodes[2].collectionPolicy);
+    expect((await remove(ids[1])).status).toBe(200);
+    expect(await get(0)).toMatchObject({samplePackets:false,collectionPolicy:{reporting:{businessIds:[],passive:false,packets:false}}});
+  }finally{
+    await prisma.agentNode.deleteMany({where:{id:{in:nodes.map(n=>n.id)}}});
+    await prisma.businessSystem.deleteMany({where:{id:{in:ids}}});
+  }
+});

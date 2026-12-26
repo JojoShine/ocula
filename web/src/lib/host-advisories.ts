@@ -44,7 +44,6 @@ export type HostSoftwareAudit = z.infer<typeof hostSoftwareAuditSchema>;
 export interface HostAdvisory {
   id: string;
   componentId?: string;
-  cveMatches?: { total: number; highest: AdvisorySeverity };
   category: AdvisoryCategory;
   severity: AdvisorySeverity;
   component: string;
@@ -59,6 +58,17 @@ export interface HostAdvisory {
   running?: boolean;
 }
 
+export interface HostAdvisoryGroup {
+  id: string;
+  category: AdvisoryCategory;
+  component: string;
+  currentVersion: string;
+  severity: AdvisorySeverity;
+  kev: boolean;
+  cves: number;
+  suggestions: number;
+}
+
 export interface HostAdvisorySummary {
   total: number;
   groupCount: number;
@@ -67,7 +77,7 @@ export interface HostAdvisorySummary {
   topTitle: string | null;
   auditedAt: string | null;
   virtualization: string | null;
-  advisories: HostAdvisory[];
+  groups: HostAdvisoryGroup[];
 }
 
 const severityRank: Record<AdvisorySeverity, number> = {
@@ -360,25 +370,14 @@ function evaluateMiddlewareCves(comp: SoftwareComponent, catalog: AdvisoryCatalo
   const cat: AdvisoryCategory = comp.source === "container" ? "container" : baseComps.has(name) ? "base" : "middleware";
   const isDistroPkg = /ky10|ubuntu|deb\d+u|\.el\d+_\d+/i.test(ver);
 
-  const ranked = [...matched].sort((a, b) =>
-    Number(Boolean(b.kev)) - Number(Boolean(a.kev)) ||
-    severityRank[a.severity] - severityRank[b.severity] ||
-    (b.cvss ?? 0) - (a.cvss ?? 0) ||
-    b.cveId.localeCompare(a.cveId)
-  );
   const componentId = componentKey(comp);
-  const highest = ranked.reduce((level, r) =>
-    severityRank[r.severity] < severityRank[level] ? r.severity : level, ranked[0].severity);
-
-  // Keep the response bounded, but count all matches before trimming the detail list.
-  return ranked.slice(0, 15).map((rule, index) => {
+  return matched.map(rule => {
     const buildNote = isDistroPkg && comp.builtAt && rule.published && comp.builtAt < rule.published
       ? `（该发行版包构建于 ${comp.builtAt}，早于漏洞披露日 ${rule.published}，未包含回溯补丁）`
       : "";
     return {
       id: `cve:${componentId}:${rule.cveId}`,
       componentId,
-      ...(index === 0 ? { cveMatches: { total: ranked.length, highest } } : {}),
       category: cat,
       severity: rule.severity,
       component: compLabel,
@@ -400,7 +399,8 @@ export function evaluateHostAdvisories(
   audit: HostSoftwareAudit | null,
   now = new Date(),
   catalog: AdvisoryCatalog = BUNDLED_CATALOG,
-): HostAdvisorySummary {
+  groupId?: string,
+): HostAdvisorySummary & { advisories: HostAdvisory[] } {
   const advisories: HostAdvisory[] = [];
   const osId = (host.osId ?? "").toLowerCase();
   const osName = host.osName ?? "";
@@ -590,6 +590,7 @@ export function evaluateHostAdvisories(
     }
 
     for (const comp of audit.components) {
+      if (groupId && groupId !== "os:kylin:stale-core-pkgs" && componentKey(comp) !== groupId) continue;
       // 1. Exact structured CVE range matching from active catalog (buildtime-aware for distro backports)
       for (const cveAdv of evaluateMiddlewareCves(comp, catalog)) {
         cveHitComponents.add(comp.name.toLowerCase());
@@ -634,27 +635,44 @@ export function evaluateHostAdvisories(
     }
   }
 
-  advisories.sort((a, b) =>
+  const results = groupId ? advisories.filter(a => (a.componentId ?? a.id) === groupId) : advisories;
+  results.sort((a, b) =>
     Number(Boolean(b.kev)) - Number(Boolean(a.kev)) ||
     severityRank[a.severity] - severityRank[b.severity] ||
     (b.cvss ?? 0) - (a.cvss ?? 0) ||
-    a.component.localeCompare(b.component)
+    a.component.localeCompare(b.component) || b.id.localeCompare(a.id)
   );
   const counts: Record<AdvisorySeverity, number> = { critical: 0, high: 0, medium: 0, low: 0 };
+  const groups = new Map<string, HostAdvisoryGroup>();
   let highest: AdvisorySeverity | null = null;
-  for (const a of advisories) {
+  for (const a of results) {
     counts[a.severity]++;
-    const level = a.cveMatches?.highest ?? a.severity;
-    if (!highest || severityRank[level] < severityRank[highest]) highest = level;
+    if (!highest || severityRank[a.severity] < severityRank[highest]) highest = a.severity;
+    const id = a.componentId ?? a.id;
+    const group = groups.get(id) ?? {
+      id, component: a.component, currentVersion: a.currentVersion, category: a.category,
+      severity: a.severity, kev: false, cves: 0, suggestions: 0,
+    };
+    if (severityRank[a.severity] < severityRank[group.severity]) group.severity = a.severity;
+    if (a.kev) group.kev = true;
+    if (a.componentId) group.cves++;
+    else group.suggestions++;
+    groups.set(id, group);
   }
   return {
-    total: advisories.length,
-    groupCount: new Set(advisories.map(a => a.componentId ?? a.id)).size,
+    total: results.length,
+    groupCount: groups.size,
+    groups: [...groups.values()],
     highest,
     counts,
-    topTitle: advisories[0]?.title ?? null,
+    topTitle: results[0]?.title ?? null,
     auditedAt: audit?.auditedAt ?? null,
     virtualization: virtLabel,
-    advisories,
+    advisories: results,
   };
+}
+
+export function summarizeHostAdvisories(...args: Parameters<typeof evaluateHostAdvisories>): HostAdvisorySummary {
+  const { advisories, ...summary } = evaluateHostAdvisories(...args);
+  return summary;
 }

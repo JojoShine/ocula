@@ -1,7 +1,7 @@
 import React, { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, expect, it, vi } from "vitest";
-import { evaluateHostAdvisories, hostSoftwareAuditSchema, type SoftwareComponent } from "@/lib/host-advisories";
+import { summarizeHostAdvisories, hostSoftwareAuditSchema, type SoftwareComponent } from "@/lib/host-advisories";
 import { HostSoftwareCard } from "./HostVersionsPanel";
 
 vi.stubGlobal("React", React);
@@ -9,7 +9,7 @@ afterAll(() => vi.unstubAllGlobals());
 
 function render(components: SoftwareComponent[], count: number) {
   const audit = hostSoftwareAuditSchema.parse({ auditedAt: "2026-12-26", components });
-  const summary = evaluateHostAdvisories({}, audit, new Date("2026-12-26"), {
+  const summary = summarizeHostAdvisories({}, audit, new Date("2026-12-26"), {
     version: "test", updatedAt: "2026-12-26", sources: [],
     cves: Array.from({ length: count }, (_, i) => ({
       component: "nginx", cveId: "CVE-2026-" + (1000 + i), kev: i === 0,
@@ -17,10 +17,10 @@ function render(components: SoftwareComponent[], count: number) {
       fixedVersion: "1.28.3", ranges: [{ maxExclusive: "1.28.3" }],
     })),
   });
-  return renderToStaticMarkup(createElement(HostSoftwareCard, { summary, onAudited: () => {} }));
+  return renderToStaticMarkup(createElement(HostSoftwareCard, { hostId: "ssh-test", summary, onAudited: () => {} }));
 }
 
-it("collapses a version before pagination and counts all matches beyond the detail limit", () => {
+it("collapses a version before pagination and counts all matches across detail pages", () => {
   const html = render([{ name: "nginx", version: "1.28.1", source: "host" }], 99);
   expect(html).toContain("1 组升级提醒");
   expect(html).toContain("99 条 CVE");

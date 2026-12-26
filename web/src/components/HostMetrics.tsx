@@ -1,5 +1,7 @@
 "use client";
 
+import {fileLabels,logLabels,logSources,securityKeys,securityLabels,securityDetail,securityLimit} from "@/lib/host-security";
+import { ArchivedLogs, LogEvidence } from "./LogEvidence";
 import { HostTagList } from "./HostTags";
 import type { DeviceRow } from "@/lib/ssh-device";
 import { AlertTriangle, ArrowDown, ArrowUp, ChevronRight, Cpu, HardDrive, MemoryStick, Server, type LucideIcon } from "lucide-react";
@@ -66,7 +68,7 @@ export type HostPage = {
   availableSystems: string[];
   riskHostCount?: number;
   devices: (DeviceRow & {hostTags:string[]; softwareAudit?: HostSoftwareAudit | null; advisory?: HostAdvisorySummary})[];
-  agents: (Pick<AgentNodeDTO, "id" | "name" | "status" | "version" | "online" | "hostFresh" | "statsJson"> & {hostTags:string[]; softwareAudit?: HostSoftwareAudit | null; advisory?: HostAdvisorySummary})[];
+  agents: (Pick<AgentNodeDTO, "id" | "name" | "status" | "version" | "online" | "hostFresh" | "statsJson"> & {logEvidence?:boolean;hostTags:string[]; softwareAudit?: HostSoftwareAudit | null; advisory?: HostAdvisorySummary})[];
   sshCount: number;
   pagination: PaginationMeta;
 };
@@ -82,7 +84,7 @@ export function monitoredHosts(data: HostPage) {
       const host = hostSnapshot(agent.statsJson);
       const fresh = agent.online && agent.hostFresh;
       return host && agent.status === "active" ? [{
-        device:undefined, tags:agent.hostTags, id:"agent-"+agent.id, name:agent.name, source:"探针 v"+agent.version+(host.interfaceIp?" · "+host.interfaceIp:""), received:agent.statsJson?.hostReceivedAt,
+        device:undefined, logEvidence:agent.logEvidence, tags:agent.hostTags, id:"agent-"+agent.id, name:agent.name, source:"探针 v"+agent.version+(host.interfaceIp?" · "+host.interfaceIp:""), received:agent.statsJson?.hostReceivedAt,
         host, fresh, status:fresh?"探针在线":agent.online?"主机指标已过期":"心跳超时 · 上次快照",
         advisory:agent.advisory, softwareAudit:agent.softwareAudit ?? null,
       }] : [];
@@ -177,6 +179,11 @@ function SystemInfo({host}:{host:HostSystem}) {
 
 export function HostMetrics({ item, onSelect }: { item: Item; onSelect?: () => void }) {
   const {id, name, source, status, received, host, fresh} = item;
+  const logs="serviceLogs" in host?host.serviceLogs:undefined;
+  const security="security" in host?host.security:undefined;
+  const evidence="logEvidence" in item && item.logEvidence;
+  const findings=securityKeys.filter(k=>(security?.[k]??0)>=securityLimit(k));
+  const missing=securityKeys.filter(k=>security?.[k]===undefined);
   const v = host.values;
   const memUsed = v.memTotal !== undefined && v.memAvailable !== undefined ? v.memTotal - v.memAvailable : undefined;
   const memory = usage(memUsed, v.memTotal);
@@ -221,10 +228,11 @@ export function HostMetrics({ item, onSelect }: { item: Item; onSelect?: () => v
       <span className="inline-flex items-center gap-1"><ArrowDown size={14} className="text-cyan-500"/>入站 {rate(v.rxBps,true)}</span>
       <span className="inline-flex items-center gap-1"><ArrowUp size={14} className="text-teal-500"/>出站 {rate(v.txBps,true)}</span>
     </span>
+    {!!findings.length&&<span className="text-xs text-amber-600">{fresh?"":"上次快照 · "}主机安全线索 {findings.length} 项</span>}
     <HostTagList tags={item.tags} compact/>
     <span className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
       <span className={muted}>快照 {time}</span>
-      <span className="inline-flex items-center gap-1 text-cyan-700 dark:text-cyan-300"><HardDrive size={14}/>磁盘与挂载详情<ChevronRight size={15} /></span>
+      <span className="inline-flex items-center gap-1 text-cyan-700 dark:text-cyan-300"><HardDrive size={14}/>查看主机详情<ChevronRight size={15} /></span>
     </span>
   </button>;
   return <section className="space-y-4 break-words">
@@ -235,6 +243,30 @@ export function HostMetrics({ item, onSelect }: { item: Item; onSelect?: () => v
       <span className={muted}>{source} · 快照接收时间 {time}（北京时间）</span>
     </div>
     <SystemInfo host={host}/>
+    {logs&&<section className={panel+" space-y-2 text-sm"}>
+      <h3 className="font-medium">服务日志 · {fresh?"":"上次快照 · "}近 5 分钟</h3>
+      {logs.nginx!==undefined && (logs.nginx?<p>Nginx · 上游超时 {logs.nginx.nginxTimeout} · 连接失败 {logs.nginx.nginxRefused} · 响应异常 {logs.nginx.nginxBroken}</p>
+        :<p className="text-amber-600">未读到 Nginx 错误日志，请核对路径和权限。</p>)}
+      {logs.docker!==undefined && (logs.docker?<p>Docker · 已读 {logs.read}/{logs.total} 个运行中容器 · 程序异常 {logs.docker.dockerCrash} · 内存不足 {logs.docker.dockerMemory} · 数据库连接异常 {logs.docker.dockerDB}</p>
+        :<p className="text-amber-600">Docker 等待采样或本机接口不可用。</p>)}
+      {logs.docker && logs.read!==logs.total && <p className="text-amber-600">部分容器未采集，计数仅覆盖已读日志。</p>}
+      {!!logs.containers?.length && <p className={muted}>命中容器（最多 8 个） · {logs.containers.join("、")}</p>}
+      {evidence&&<ArchivedLogs key={"archive-"+id} agentId={id.slice(6)} archive="service"/>}
+      {evidence&&<LogEvidence key={id} agentId={id.slice(6)} metrics={Object.keys({...logs.nginx,...logs.docker})}/>}
+    </section>}
+    {security&&<section className={panel+" space-y-2 text-sm"}>
+      <h3 className="font-medium">主机入侵检测 · {fresh?"":"上次快照 · "}{findings.length} 项待核实</h3>
+      {findings.map(k=><p key={k} className="text-amber-700 dark:text-amber-400">{securityDetail(k,security[k]!)}</p>)}
+      <p className={muted}>近 5 分钟 SSH 认证失败 {value(security.sshFailures)} 次 · 临时目录程序 {security.tempPid===undefined?"覆盖不完整":security.tempPid?"有记录":"未发现"} · 关键文件监测 {securityKeys.filter(k=>k in fileLabels && security[k]!==undefined).length} / {Object.keys(fileLabels).length}</p>
+      <p className={muted}>系统日志 · {security.logSource?logSources[security.logSource]:"未上报"} · 近 5 分钟
+        {securityKeys.filter(k=>k in logLabels && security[k]!==undefined).map(k=><span key={k}> · {securityLabels[k]} {security[k]} 次</span>)}
+      </p>
+      {evidence&&<ArchivedLogs key={"archive-"+id} agentId={id.slice(6)} archive="security"/>}
+      {evidence&&<LogEvidence key={id} agentId={id.slice(6)}
+        metrics={["sshFailures",...Object.keys(logLabels)].filter(k=>k in security)}/>}
+      {!!missing.length&&<p className="text-xs text-amber-600">采集不足 · {missing.map(k=>securityLabels[k]).join("、")}。请核对日志来源及读取权限。</p>}
+      <p className={muted}>按心跳抽样，可能漏掉短时进程。文件以本次启用或重启后的首次读取为基准。正常运维也可能触发提醒。</p>
+    </section>}
     <div className="grid gap-4 md:grid-cols-3">
       <Meter icon={Cpu} title="CPU 使用率" pct={v.cpuPct} detail={value(v.cores, " 个逻辑核") + " · 不含 I/O 等待"} />
       <Meter icon={MemoryStick} title="内存使用率" pct={memory} detail={capacity(v.memAvailable) + " 可用 / 共 " + capacity(v.memTotal)} />

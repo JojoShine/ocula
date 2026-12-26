@@ -93,7 +93,8 @@ export async function incidentDiagnosis(item:Incident & {signals:ReviewedSignal[
   const end=peak?.observedAt??item.lastSeenAt;
   if (businessId.startsWith("unassigned:")) return {
     at:+end,since:+end-windowMs,current:null,before:null,network:[],paths:[],versions:[],changes:[],
-    tips:[...gatewayTips,...riskGuidance(riskCodes),"暂未确定业务归属，请从事件时间线核对告警或风险证据。确认接口归属后，可在业务系统中配置匹配规则。"],
+    tips:businessId.startsWith("unassigned:host:")?["多个业务共用这台主机。请在主机详情核对告警与日志，结合业务监控确认实际影响。"]:
+      [...gatewayTips,...riskGuidance(riskCodes),"暂未确定业务归属，请从事件时间线核对告警或风险证据。确认接口归属后，可在业务系统中配置匹配规则。"],
   };
   const start=new Date(+end-windowMs);
   const [trend,changes,allEdges]=await Promise.all([

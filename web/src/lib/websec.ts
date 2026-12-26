@@ -239,6 +239,7 @@ export interface WebSecurityDetectInput {
   headers?: NameValuePair[] | Record<string, string>;
   requestBody?: string | null;
   responseBody?: string | null;
+  responseContentType?: string;
   statusCode: number;
   authType?: AuthType | string;
 }
@@ -374,8 +375,7 @@ export function detectWebSecuritySignals(input: WebSecurityDetectInput): Securit
       const xssMatch = matchFirstPattern(candidate, XSS_PATTERNS);
       if (xssMatch) {
         addSignal("xss_payload", direction, location, xssMatch);
-        xssPayloadsFound.push(xssMatch);
-        if (candidate.length <= 256) {
+        if (xssPayloadsFound.length<16 && candidate.length<=1024 && candidate.includes("<") && candidate.includes(">")) {
           xssPayloadsFound.push(candidate);
         }
         break;
@@ -547,17 +547,10 @@ export function detectWebSecuritySignals(input: WebSecurityDetectInput): Securit
   // 5. Response body checks: Reflected XSS (200), SQL error leak, Stack trace leak
   const resBody = input.responseBody ?? "";
   if (resBody) {
-    if (input.statusCode === 200 && xssPayloadsFound.length > 0) {
-      const lowerRes = resBody.toLowerCase();
-      for (const payload of xssPayloadsFound) {
-        const trimmedPayload = payload.trim();
-        if (trimmedPayload.length < 6) continue;
-        // Must contain raw unescaped dangerous characters (< or javascript:) and appear unescaped in 200 response
-        if (resBody.includes(trimmedPayload) || lowerRes.includes(trimmedPayload.toLowerCase())) {
-          addSignal("xss_reflected", "response_body", "$.response_body", trimmedPayload);
-          break;
-        }
-      }
+    const markup = input.responseContentType ? ["text/html","application/xhtml+xml","image/svg+xml"].includes(input.responseContentType)
+      : resBody.trimStart().startsWith("<");
+    if (input.statusCode === 200 && markup && xssPayloadsFound.some(raw=>raw.trim().length>8 && resBody.includes(raw.trim()))) {
+      addSignal("xss_reflected", "response_body", "$.response_body", "脚本特征原样回显");
     }
 
     const sqlErrorMatch = matchFirstPattern(resBody, SQL_ERROR_PATTERNS);

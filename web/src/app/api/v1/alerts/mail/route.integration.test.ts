@@ -65,30 +65,42 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("only mails new host transitions 
     await flushAlertMail();
     expect(sendMail).toHaveBeenCalledTimes(3);
     expect(await prisma.alertMailDelivery.findFirstOrThrow({where:{sourceId:brief.id}}))
-      .toMatchObject({attempts:0,delivery:"pending"});
+      .toMatchObject({delivery:"skipped",nextTry:null});
     await prisma.hostAlert.update({where:{id:brief.id},data:{resolvedAt:new Date()}});
     await flushAlertMail();
     expect(sendMail).toHaveBeenCalledTimes(3);
     expect(await prisma.alertMailDelivery.count({where:{sourceId:brief.id,delivery:"skipped",nextTry:null}})).toBe(2);
 
-    const earlier=new Date(Date.now()-300_000);
-    await open("stale",earlier);
+    const earlier=new Date(Date.now()-900_000);
+    const gap=await open("stale",earlier);
+    await prisma.alertMailDelivery.updateMany({where:{sourceId:gap.id},data:{delivery:"retry",attempts:1}});
+    await flushAlertMail();
+    expect(sendMail).toHaveBeenCalledTimes(3);
+    expect(await prisma.alertMailDelivery.findFirstOrThrow({where:{sourceId:gap.id}})).toMatchObject({delivery:"skipped",nextTry:null});
+    // A gap mailed before the policy change must also recover silently.
+    await prisma.alertMailDelivery.updateMany({where:{sourceId:gap.id},data:{delivery:"sent"}});
+    await prisma.hostAlert.update({where:{id:gap.id},data:{resolvedAt:new Date()}});
+    await flushAlertMail();
+    expect(sendMail).toHaveBeenCalledTimes(3);
+    await open("cpu",earlier);
     sendMail.mockRejectedValueOnce(new Error("never-send"));
     await flushAlertMail();
     expect(await prisma.alertMailDelivery.count({where:{delivery:"retry"}})).toBe(1);
     expect((await save({enabled:false})).ok).toBe(true);
-    await open("cpu");
+    await open("stale");
     expect(await prisma.alertMailDelivery.count({where:{nextTry:{not:null}}})).toBe(0);
     expect(sendMail).toHaveBeenCalledTimes(4);
     const devices=Array.from({length:60},(_,i)=>({...device,snapshot:{},counters:{},softwareAudit:{},id:randomUUID(),host:i+"."+host}));
     await prisma.sshDevice.createMany({data:devices});
     expect((await save({recipients:["ops@example.test","admin@example.test"]})).ok).toBe(true);
     await prisma.hostAlert.createMany({data:devices.map(d=>({sshId:d.id,metric:"stale",threshold:120,openedAt:earlier,lastSeenAt:now}))});
+    await prisma.hostAlert.createMany({data:devices.map(d=>({sshId:d.id,metric:"memory",threshold:90,value:95,openedAt:earlier,lastSeenAt:now}))});
     await flushAlertMail();
     expect(sendMail).toHaveBeenCalledTimes(6);
     expect(sendMail.mock.calls.slice(4).map(([m])=>m.to).sort()).toEqual(["admin@example.test","ops@example.test"]);
-    expect(sendMail.mock.calls[4][0].text.match(/采集中断/g)).toHaveLength(60);
-    await prisma.hostAlert.updateMany({where:{sshId:devices[0].id,metric:"stale"},data:{resolvedAt:new Date()}});
+    expect(sendMail.mock.calls[4][0].text).not.toContain("采集中断");
+    expect(sendMail.mock.calls[4][0].text.match(/内存/g)).toHaveLength(60);
+    await prisma.hostAlert.updateMany({where:{sshId:devices[0].id},data:{resolvedAt:new Date()}});
     await flushAlertMail();
     expect(sendMail).toHaveBeenCalledTimes(8);
     expect(sendMail.mock.calls[6][0].text).toContain("主机恢复");

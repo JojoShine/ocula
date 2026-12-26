@@ -8,6 +8,8 @@ it("requires a unique benign Chinese argument explaining the 941310 bytes",()=>{
   const title="异地示例开放";
   const row={requestHeaders:{"content-type":"application/json"},responseHeaders:{"content-type":"application/json; charset=utf-8"},request:{title}};
   expect(utf8Collision(hit,row)).toBe(true);
+  expect(utf8Collision({...hit,matchContext:hit.matchContext+" · 请求 1 条规则 · 参考分 5"},row)).toBe(true);
+  expect(utf8Collision({...hit,matchContext:hit.matchContext+" · 请求 2 条规则 · 参考分 10"},row)).toBe(false);
   expect(utf8Collision(hit,{...row,request:{},query:{title}})).toBe(true);
   expect(utf8Collision(hit,{...row,request:{data:{title}}})).toBe(true);
   for(const value of ["正常标题","放异",title+"<tag>",title+"%3C",title+"&lt;",title+"script",title+"\u200d",title+"／",null])

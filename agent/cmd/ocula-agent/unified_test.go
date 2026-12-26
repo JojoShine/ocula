@@ -163,3 +163,26 @@ func TestPortManagement(t *testing.T) {
 	<-started
 	check("[6002]")
 }
+
+func TestSecurityRequiresHostAndHTTPS(t *testing.T) {
+	for _, test := range []struct {
+		server  string
+		host    bool
+		enabled bool
+	}{
+		{"http://localhost", true, false}, {"https://localhost", false, false}, {"https://localhost", true, runtime.GOOS == "linux"},
+	} {
+		cfg := defaultConfig()
+		cfg.Server = test.server
+		m := newModuleManager(context.Background(), cfg, log.New(io.Discard, "", 0))
+		m.apply(protocol.CollectionPolicy{Host: test.host, Security: true, NginxErrors: true, DockerLogs: true})
+		if m.status().Applied.NginxErrors != test.enabled || m.status().Applied.DockerLogs != test.enabled || (m.serviceLogs != nil) != test.enabled || m.status().Applied.Security != test.enabled || (m.security != nil) != test.enabled {
+			t.Fatal("security policy gate")
+		}
+		m.apply(protocol.CollectionPolicy{Host: test.host})
+		if m.security != nil || m.serviceLogs != nil {
+			t.Fatal("collector still enabled")
+		}
+		m.shutdown()
+	}
+}

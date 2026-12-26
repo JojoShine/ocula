@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode"
@@ -59,11 +60,9 @@ var commonWeakPasswords = map[string]struct{}{
 }
 
 var (
-	xssTagPatterns = []string{
-		"<script",
-		"<svg",
-	}
-	xssPatterns = []string{
+	sqlBlockComment = regexp.MustCompile(`(?s)/\*.*?\*/`)
+	xssAttribute    = regexp.MustCompile("(?i)\\bon(?:error|load|focus|mouseover)\\s*=")
+	xssPatterns     = []string{
 		"<script",
 		"onerror=",
 		"onload=",
@@ -232,6 +231,9 @@ func matchSQLi(raw string) (string, bool) {
 	if raw == "" {
 		return "", false
 	}
+	if strings.Contains(raw, "/*") {
+		raw = sqlBlockComment.ReplaceAllString(raw, " ")
+	}
 	collapsed := collapseSpaces(raw)
 	for _, pat := range sqliPatterns {
 		if strings.Contains(collapsed, pat) {
@@ -241,18 +243,14 @@ func matchSQLi(raw string) (string, bool) {
 	return "", false
 }
 
-func matchXSS(raw string) ([]string, bool) {
-	if raw == "" {
-		return nil, false
-	}
+func matchXSS(raw string) bool {
 	lower := strings.ToLower(raw)
-	var matched []string
 	for _, pat := range xssPatterns {
 		if strings.Contains(lower, pat) {
-			matched = append(matched, pat)
+			return true
 		}
 	}
-	return matched, len(matched) > 0
+	return strings.Contains(lower, "on") && xssAttribute.MatchString(lower)
 }
 
 func matchPathTraversal(raw string) (string, bool) {
@@ -375,11 +373,6 @@ func matchSensitiveDebugPath(rawPath string) (string, bool) {
 	return "", false
 }
 
-type xssCandidate struct {
-	matchedPatterns []string
-	hasTagPattern   bool
-}
-
 // DetectWebSecuritySignals runs all 10 lightweight edge web-security checks over an HTTP exchange.
 // Weak password hits strictly emit "***(弱口令)" and never include raw password plaintext.
 func DetectWebSecuritySignals(
@@ -390,36 +383,33 @@ func DetectWebSecuritySignals(
 	contentType string,
 	reqBody string,
 	statusCode int,
-	respBody string,
+	respBody, responseType string,
 ) []protocol.SecuritySignal {
 	col := newSignalCollector()
-	var xssHits []xssCandidate
+	var xssHits []string
 
 	inspectAttackValue := func(val, direction, location string) {
 		if val == "" {
 			return
 		}
-		if matched, ok := matchXSS(val); ok {
-			hasTag := false
-			for _, m := range matched {
-				for _, tp := range xssTagPatterns {
-					if m == tp {
-						hasTag = true
-						break
-					}
-				}
+		// Query/form parsing already unescapes once. Bound further work and preserve literal plus signs.
+		if len(val) <= 8192 && strings.Contains(val, "%") {
+			if decoded, err := url.PathUnescape(val); err == nil {
+				val = decoded
 			}
-			xssHits = append(xssHits, xssCandidate{
-				matchedPatterns: matched,
-				hasTagPattern:   hasTag,
-			})
-			col.add(protocol.SignalXSSPayload, direction, location, extractContextSnippet(val, matched[0]))
+		}
+		if matchXSS(val) {
+			col.add(protocol.SignalXSSPayload, direction, location, "疑似脚本特征")
+			candidate := strings.TrimSpace(val)
+			if len(xssHits) < 16 && len(candidate) > 8 && len(candidate) <= 1024 && strings.Contains(candidate, "<") && strings.Contains(candidate, ">") {
+				xssHits = append(xssHits, candidate)
+			}
 		}
 		if pat, ok := matchSQLi(val); ok {
-			col.add(protocol.SignalSQLiPayload, direction, location, extractContextSnippet(val, pat))
+			col.add(protocol.SignalSQLiPayload, direction, location, pat)
 		}
 		if pat, ok := matchPathTraversal(val); ok {
-			col.add(protocol.SignalPathTraversal, direction, location, extractContextSnippet(val, pat))
+			col.add(protocol.SignalPathTraversal, direction, location, pat)
 		}
 		if pat, ok := matchCmdOrSSRF(val); ok {
 			col.add(protocol.SignalCmdInjectionOrSSRF, direction, location, extractContextSnippet(val, pat))
@@ -579,34 +569,14 @@ func DetectWebSecuritySignals(
 
 	// 7. Response body checks: reflected XSS, SQL error leak, stack trace leak
 	if respBody != "" {
-		// 7a. Reflected XSS (status == 200 and same unescaped dangerous substring echoed in response)
-		if statusCode == http.StatusOK && len(xssHits) > 0 {
-			lowerResp := strings.ToLower(respBody)
-			reflectedPat := ""
-			for _, hit := range xssHits {
-				if hit.hasTagPattern {
-					// When payload contains HTML tag pattern (<script / <svg), require the unescaped tag pattern in response
-					// so HTML-escaped output (&lt;script&gt;alert(1)&lt;/script&gt;) does not trigger false positives.
-					for _, pat := range hit.matchedPatterns {
-						if (pat == "<script" || pat == "<svg") && strings.Contains(lowerResp, pat) {
-							reflectedPat = pat
-							break
-						}
-					}
-				} else {
-					for _, pat := range hit.matchedPatterns {
-						if strings.Contains(lowerResp, pat) {
-							reflectedPat = pat
-							break
-						}
-					}
-				}
-				if reflectedPat != "" {
+		// Compare the entire candidate, never a tag shared by unrelated page templates.
+		if statusCode == http.StatusOK && len(xssHits) > 0 && (responseType == "text/html" || responseType == "application/xhtml+xml" || responseType == "image/svg+xml" ||
+			(responseType == "" && strings.HasPrefix(strings.TrimSpace(respBody), "<"))) {
+			for _, candidate := range xssHits {
+				if strings.Contains(respBody, candidate) {
+					col.add(protocol.SignalXSSReflected, protocol.DirectionResponseBody, "$raw", "脚本特征原样回显")
 					break
 				}
-			}
-			if reflectedPat != "" {
-				col.add(protocol.SignalXSSReflected, protocol.DirectionResponseBody, "$raw", extractContextSnippet(respBody, reflectedPat))
 			}
 		}
 

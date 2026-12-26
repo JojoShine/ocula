@@ -285,9 +285,9 @@ export const BUILTIN_RISK_RULES: BuiltinRiskRuleSeed[] = [
   },
   {
     code: "XSS_REFLECTED_CONFIRMED",
-    name: "反射型 XSS 实锤：攻击载荷在 200 响应中未转义原样回显",
+    name: "疑似脚本回显，需复核执行上下文",
     description:
-      "请求中携带的跨站脚本（XSS）攻击载荷在 HTTP 200 响应体中未经 HTML 实体编码直接原样回显，攻击者可直接构造链接在受害者浏览器执行任意脚本。",
+      "请求和响应同时命中脚本特征，需复核输出位置与编码，尚未证实脚本执行。",
     category: "web_attack",
     severity: "critical",
     owaspApiTag: "OWASP-A03",

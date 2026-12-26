@@ -125,7 +125,7 @@ def archive(rows):
             h = dict(r[side+'Headers'])
             h.pop('content-length',None)
             body = r.get(side)
-            mime = h.get('content-type','').split(';')[0]
+            mime = h.get('content-type','').split(';')[0].strip().lower()
             text = '' if body is None else (urlencode(body) if mime=='application/x-www-form-urlencoded'
                                              else json.dumps(body,ensure_ascii=False))
             return h, text, dict(mimeType=mime,text=text)
@@ -229,16 +229,26 @@ def record(state,key,data,count,refs=None):
     if alerts and refs:
         correlate(key, alerts, json.loads(data)['log']['entries'], refs)
     added = push(key,alerts)
-    state[key] = dict(checked=count,alerts=len(alerts),added=added,at=int(time.time()))
+    prev = state.get(key,{})
+    now = int(time.time())
+    state[key] = dict(checked=count,alerts=len(alerts),added=added,at=now,
+                      since=prev.get('since',now),totalChecked=prev.get('totalChecked',0)+count,
+                      totalHits=prev.get('totalHits',0)+len(alerts))
 
 
 def publish_http_status(state):
     # Only bounded counters enter the Web container. Never expose the worker directory.
     keys = sorted(enabled.intersection(('crs','zap')))
-    if not keys:
-        return
-    summary = dict(at=int(time.time()),enabled=keys,queued=state.get('queuedFiles',0),
+    summary = dict(at=int(time.time()),enabled=keys,batches={},queued=state.get('queuedFiles',0),
                    expired=state.get('expiredFiles',0),failed=any(e.startswith('http.') for e in state['errors']))
+    for key in MODES:
+        if key not in enabled:
+            continue
+        prefixes = ('http.', 'har.') if key in ('crs','zap') else ('pcap.',) if key=='suricata' else ('visits.',)
+        record = state.get(key,{})
+        fields = ('at','checked','alerts','totalChecked','totalHits','since')
+        summary['batches'][key] = dict({k:int(record[k]) for k in fields if k in record},
+                                       failed=any(e.startswith(prefixes) for e in state['errors']))
     for key in keys:
         batch = state.get('httpBatches',{}).get(key)
         if batch:
@@ -294,8 +304,9 @@ def main():
                 if f.is_symlink() or not f.is_file() or f.stat().st_size>32*1024*1024:
                     raise ValueError('invalid input')
                 data = f.read_bytes()
+                count = len(json.loads(data)['log']['entries']) if ext=='har' else 1
                 for key in keys:
-                    record(state,key,data,1)
+                    record(state,key,data,count)
                 f.rename(ROOT/'processed'/f.name)
             except Exception as exc:
                 errors.append(ext+'.'+type(exc).__name__)

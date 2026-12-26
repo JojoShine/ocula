@@ -153,6 +153,9 @@ function ModulePanel({agent,refresh,logs,focusSession}:{focusSession:boolean;age
   const host = hostSnapshot(agent.statsJson);
   const files = sourceStats.array().max(8).safeParse(agent.statsJson?.logCollections).data ?? [];
   const detail:Record<keyof CollectionPolicy,string> = {
+    nginxErrors:"统计上游超时、连接失败和响应异常",
+    dockerLogs:"读取本机运行中容器输出，统计异常次数、覆盖数量与命中容器名",
+    security:"SSH 失败、临时目录进程、关键文件变更，0.5.24 起分析系统日志",
     host:agent.hostFresh && host ? "CPU "+(host.values.cpuPct?.toFixed(1)??"—")+"% · "+(host.values.cores??"—")+" 核" : "等待主机指标",
     network:status ? status.iface+" · "+(status.portInventory?status.portInventory.active.length+" 个端口":status.ports)+" · "+status.captured.toLocaleString()+" 条已入队" : "按安装时指定的网卡和端口采集",
     discovery:(agent.serviceCount??"—")+" 个服务 · "+(agent.pendingLogs??"—")+" 个候选待确认",
@@ -160,7 +163,7 @@ function ModulePanel({agent,refresh,logs,focusSession}:{focusSession:boolean;age
   };
   const state = (key:keyof CollectionPolicy) => {
     if (!agent.online) return "离线";
-    if (!status || status.applied[key]!==desired[key]) return "等待同步";
+    if (!status || !!status.applied[key]!==!!desired[key]) return "等待同步";
     if (!desired[key]) return "已关闭";
     if (key==="network") return {running:"采集中",starting:"启动中",off:"未启动",error:"重试中"}[status.networkState];
     if (key==="logs" && !agent.logCollections?.length) return "待配置";
@@ -177,6 +180,8 @@ function ModulePanel({agent,refresh,logs,focusSession}:{focusSession:boolean;age
   }
   const capable=typeof agent.statsJson?.flowActive==="boolean";
   const watch=flowWatch.safeParse(agent.statsJson?.flowWatch).data;
+  const logCapable=["已是当前版本","高于安装包"].includes(versionState(agent.version,"0.5.25"));
+  const securityCapable=["已是当前版本","高于安装包"].includes(versionState(agent.version,"0.5.22"));
   const supportsLinks=["已是当前版本","高于安装包"].includes(versionState(agent.version,"0.5.1"));
   const canEnable=capable && desired.network && agent.online && !busy;
   async function toggleFlows(options?:{dns:boolean;process:boolean}){
@@ -192,12 +197,28 @@ function ModulePanel({agent,refresh,logs,focusSession}:{focusSession:boolean;age
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       {moduleLabels.map(([key,label])=><label key={key} className={panel+" cursor-pointer"}>
         <span className="flex items-center gap-2 font-medium">
-          <Checkbox checked={draft[key]} disabled={busy} onChange={e=>setDraft({...draft,[key]:e.target.checked})}/>
+          <Checkbox checked={draft[key]} disabled={busy} onChange={e=>setDraft({...draft,[key]:e.target.checked,
+            ...(key==="host"&&!e.target.checked?{security:false,nginxErrors:false,dockerLogs:false}:{})})}/>
           {label}
         </span>
         <span className={muted+" break-all"}>{state(key)} · {detail[key]}</span>
       </label>)}
     </div>
+    <label className="flex items-center gap-2 text-sm">
+      <Checkbox checked={!!draft.security} disabled={busy||!draft.host||(!securityCapable&&!draft.security)}
+        onChange={e=>setDraft({...draft,security:e.target.checked})}/>
+      <span>主机入侵检测 · {securityCapable?state("security"):"需升级至 0.5.22 或更高版本"}
+        <span className={muted}>{detail.security}。需启用主机监控并使用 Linux 和 HTTPS。</span>
+      </span>
+    </label>
+    {(["nginxErrors","dockerLogs"] as const).map(key=><label key={key} className="flex items-center gap-2 text-sm">
+      <Checkbox checked={!!draft[key]} disabled={busy||!draft.host||(!logCapable&&!draft[key])}
+        onChange={e=>setDraft({...draft,[key]:e.target.checked})}/>
+      <span>{key==="nginxErrors"?"Nginx 错误日志":"Docker 容器日志"} · {logCapable?state(key):"需升级至 0.5.25 或更高版本"}
+        <span className={muted}>{detail[key]}。需启用主机监控并使用 Linux 和 HTTPS。</span>
+      </span>
+    </label>)}
+    <p className={muted}>统一 Agent 0.5.27 起，主机开启 OCULA_LOG_EVIDENCE=1 时，已授权日志触发告警会自动回传首次和最近命中片段。明文可能包含敏感信息，加密保留 24 小时，仅管理员可查看。</p>
     {!!agent.logCollections?.length && <ul className="divide-y divide-slate-200 text-xs dark:divide-slate-800">
       {agent.logCollections.map(file=>{
         const current=files.find(s=>s.path===file.path);
@@ -212,7 +233,7 @@ function ModulePanel({agent,refresh,logs,focusSession}:{focusSession:boolean;age
       <p className={muted}>设置随心跳同步。暂停日志会保留文件配置和进度。旁路采集仅分析可见的 HTTP。报文授权请在下方单独保存。</p>
       <div className="flex gap-2">
         <button className={button} onClick={logs}>发现与确认日志源</button>
-        <button className={button+" bg-cyan-700 text-white disabled:opacity-50"} disabled={busy || moduleLabels.every(([k])=>draft[k]===desired[k])} onClick={save}>
+        <button className={button+" bg-cyan-700 text-white disabled:opacity-50"} disabled={busy || !!draft.security===!!desired.security && !!draft.nginxErrors===!!desired.nginxErrors && !!draft.dockerLogs===!!desired.dockerLogs && moduleLabels.every(([k])=>draft[k]===desired[k])} onClick={save}>
           {busy?"保存中…":"保存设置"}
         </button>
       </div>

@@ -250,7 +250,7 @@ export function DevicesTab({ view, navigate }: DevicesProps) {
         </div>}
         {!readOnly && <HostTagEditor id={selected.id} tags={selected.tags} options={data.availableTags} saved={()=>change(n=>n+1)}/>}
         <HostMetrics item={selected}/>
-        <HostSoftwareCard sshId={ssh?.id} canAudit={ssh ? !ssh.paused : false} summary={selected.advisory} audit={selected.softwareAudit} onAudited={()=>change(n=>n+1)}/>
+        <HostSoftwareCard hostId={selected.id} sshId={ssh?.id} canAudit={ssh ? !ssh.paused : false} summary={selected.advisory} audit={selected.softwareAudit} onAudited={()=>change(n=>n+1)}/>
         <HostHistory id={selected.id} received={selected.received}/>
       </div> :
       subView==="versions" ? <HostVersionsPanel refresh={refresh} onSelectHost={id=>open({id},"")} onAudited={()=>change(n=>n+1)}/> :

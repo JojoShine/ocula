@@ -5,6 +5,7 @@ import (
 	"log"
 	"net"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -19,25 +20,28 @@ import (
 // The heartbeat owns configuration changes. Capture can fail or stop independently
 // without interrupting log receipts, discovery or host monitoring.
 type moduleManager struct {
-	discover  func() ([]uint16, error)
-	portMu    sync.Mutex
-	inventory *protocol.PortInventory
-	stream    *capture.HTTPStreamReassembler
-	flows     capture.FlowMeter
-	ctx       context.Context
-	cfg       AgentConfig
-	logger    *log.Logger
-	sink      capture.EventSink
-	reporting atomic.Pointer[protocol.ReportingPolicy]
-	mu        sync.Mutex
-	applied   protocol.CollectionPolicy
-	host      func() *hostmetrics.Snapshot
-	software  func() *hostmetrics.SoftwareAudit
-	cancel    context.CancelFunc
-	done      chan struct{}
-	state     atomic.Value
-	captured  atomic.Int64
-	run       func(context.Context, capture.SniffConfig, capture.EventSink) error
+	evidence    hostmetrics.LogBuffer
+	discover    func() ([]uint16, error)
+	portMu      sync.Mutex
+	inventory   *protocol.PortInventory
+	stream      *capture.HTTPStreamReassembler
+	flows       capture.FlowMeter
+	ctx         context.Context
+	cfg         AgentConfig
+	logger      *log.Logger
+	sink        capture.EventSink
+	reporting   atomic.Pointer[protocol.ReportingPolicy]
+	mu          sync.Mutex
+	applied     protocol.CollectionPolicy
+	host        func() *hostmetrics.Snapshot
+	security    func() map[string]int
+	serviceLogs func() *hostmetrics.ServiceLogs
+	software    func() *hostmetrics.SoftwareAudit
+	cancel      context.CancelFunc
+	done        chan struct{}
+	state       atomic.Value
+	captured    atomic.Int64
+	run         func(context.Context, capture.SniffConfig, capture.EventSink) error
 }
 
 func newModuleManager(ctx context.Context, cfg AgentConfig, logger *log.Logger) *moduleManager {
@@ -73,7 +77,15 @@ func (m *moduleManager) sample() *hostmetrics.Snapshot {
 	if m.host == nil {
 		return nil
 	}
-	return m.host()
+	snap := m.host()
+	if m.serviceLogs != nil {
+		snap.ServiceLogs = m.serviceLogs()
+	}
+	if m.security != nil {
+		snap.Security = m.security()
+	}
+	snap.Evidence = m.evidence.Snapshot(time.Now())
+	return snap
 }
 
 func (m *moduleManager) softwareAudit() *hostmetrics.SoftwareAudit {
@@ -119,6 +131,34 @@ func (m *moduleManager) apply(p protocol.CollectionPolicy) {
 			}
 			m.host = hostmetrics.New(c)
 			m.software = hostmetrics.NewSoftwareAuditor(0)
+		}
+	}
+	if !p.Host || !strings.HasPrefix(m.cfg.Server, "https://") {
+		p.Security = false
+		p.NginxErrors, p.DockerLogs = false, false
+	}
+	if p.NginxErrors != m.applied.NginxErrors || p.DockerLogs != m.applied.DockerLogs || p.Security != m.applied.Security {
+		if m.evidence != nil {
+			clear(m.evidence)
+		}
+		if p.Host && os.Getenv("OCULA_LOG_EVIDENCE") == "1" && m.evidence == nil {
+			m.evidence = hostmetrics.LogBuffer{}
+		}
+	}
+	if p.NginxErrors != m.applied.NginxErrors || p.DockerLogs != m.applied.DockerLogs {
+		m.serviceLogs = nil
+		if p.NginxErrors || p.DockerLogs {
+			m.serviceLogs = hostmetrics.NewServiceLogs(p.NginxErrors, p.DockerLogs, m.evidence)
+			if m.serviceLogs == nil {
+				p.NginxErrors, p.DockerLogs = false, false
+			}
+		}
+	}
+	if p.Security != m.applied.Security {
+		m.security = nil
+		if p.Security {
+			m.security = hostmetrics.NewSecurity(m.evidence)
+			p.Security = m.security != nil
 		}
 	}
 	if p.Network {

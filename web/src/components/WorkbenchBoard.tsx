@@ -25,7 +25,7 @@ type Props = {
   demo:boolean;
   filter:(state:Filter)=>void;
   go:(tab:NavTabId)=>void;
-  open:(id:string)=>void;
+  open:(id:string,name:string,expected:number,failures:boolean)=>void;
   task:(id:string)=>void;
   onErrors?:(scope:ErrorWindow)=>void;
   onFact?:(id:string)=>void;
@@ -263,7 +263,7 @@ export function WorkbenchBoard({data,brief,go,filter,open,task,demo,onFact,onErr
         </div>
       </header>
       {!top.length ? <div className={styles.empty}>{failures && traffic.requests?"未观测到 5xx":"暂无业务请求"}</div> : <div className={styles.bars}>
-        {top.map(({id,name,value},i)=><button key={id} onClick={()=>failures&&onErrors?onErrors({at:data.at,minutes:5,group:"assigned",business:id,label:name,expected:value}):open(id)} title={name+" · "+format(value)+" 次"}>
+        {top.map(({id,name,value},i)=><button key={id} onClick={()=>demo&&failures&&onErrors?onErrors({at:data.at,minutes:5,group:"assigned",business:id,label:name,expected:value}):open(id,name,value,failures)} title={name+" · 查看 "+format(value)+" 次"+(failures?" 5xx":"")+"访问记录"}>
           <small>0{i+1}</small><span className="truncate">{name}</span>
           <span className={styles.bar}><i style={{width:100*value/top[0].value+"%"}}/></span><b>{compact(value)}</b>
         </button>)}

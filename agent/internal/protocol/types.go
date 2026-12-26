@@ -217,11 +217,14 @@ type PortInventory struct {
 }
 
 type CollectionPolicy struct {
-	PortRules *PortRules `json:"portRules,omitempty"`
-	Host      bool       `json:"host"`
-	Network   bool       `json:"network"`
-	Discovery bool       `json:"discovery"`
-	Logs      bool       `json:"logs"`
+	NginxErrors bool       `json:"nginxErrors,omitempty"`
+	DockerLogs  bool       `json:"dockerLogs,omitempty"`
+	Security    bool       `json:"security,omitempty"`
+	PortRules   *PortRules `json:"portRules,omitempty"`
+	Host        bool       `json:"host"`
+	Network     bool       `json:"network"`
+	Discovery   bool       `json:"discovery"`
+	Logs        bool       `json:"logs"`
 }
 
 type ModuleStatus struct {
@@ -235,6 +238,7 @@ type ModuleStatus struct {
 
 // HeartbeatStats reports runtime health metrics of the capture agent.
 type HeartbeatStats struct {
+	LogEvidence   bool                       `json:"logEvidence,omitempty"`
 	FlowActive    *bool                      `json:"flowActive,omitempty"`
 	ClockMs       int64                      `json:"clockMs,omitempty"`
 	Reporting     *ReportingStats            `json:"reporting,omitempty"`

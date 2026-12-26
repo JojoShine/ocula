@@ -59,10 +59,11 @@ type Config struct {
 // Reporter buffers masked IngestEvents in a bounded non-blocking channel,
 // flushes gzipped batches to POST /api/v1/ingest/batch, and sends periodic heartbeats.
 type Reporter struct {
-	cfg      Config
-	client   *http.Client
-	hostname string
-	logger   *log.Logger
+	delivered sync.Map // last acknowledged sample per log metric
+	cfg       Config
+	client    *http.Client
+	hostname  string
+	logger    *log.Logger
 
 	passiveCount, packetCount, lastPassive, lastPacket, reportErrors atomic.Int64
 	packetSlots                                                      atomic.Int64
@@ -431,6 +432,7 @@ func (r *Reporter) SendHeartbeat(ctx context.Context) error {
 		Hostname:     r.hostname,
 		Stats:        r.Stats(),
 	}
+	payload.Stats.LogEvidence = r.cfg.Mode == protocol.ModeUnified && r.cfg.Token != "" && strings.HasPrefix(r.cfg.ServerURL, "https://") && os.Getenv("OCULA_LOG_EVIDENCE") == "1"
 	if r.cfg.HostSample != nil {
 		payload.Stats.Host = r.cfg.HostSample()
 	}
@@ -498,6 +500,14 @@ func (r *Reporter) postHeartbeat(ctx context.Context, payload protocol.Heartbeat
 		return nil, fmt.Errorf("heartbeat returned HTTP %d", resp.StatusCode)
 	}
 	var reply struct {
+		CaptureAlerts []struct {
+			ID     string
+			Metric string
+		} `json:"captureAlerts"`
+		Evidence *struct {
+			ID     string `json:"id"`
+			Metric string `json:"metric"`
+		} `json:"logEvidence"`
 		OK          bool                       `json:"ok"`
 		FlowReject  string                     `json:"flowReject"`
 		FlowDNS     bool                       `json:"flowDNS"`
@@ -539,6 +549,47 @@ func (r *Reporter) postHeartbeat(ctx context.Context, payload protocol.Heartbeat
 			}
 			r.cfg.Flows.Apply(reply.FlowEpoch, retired, reply.FlowDNS, reply.FlowProcess)
 		}
+		if reply.OK && payload.Stats.LogEvidence && payload.Stats.Host != nil && reply.Policy.Host && len(reply.CaptureAlerts) > 0 {
+			upload, cancel := context.WithTimeout(ctx, 3*time.Second)
+			for _, alert := range reply.CaptureAlerts {
+				packet, ok := payload.Stats.Host.Evidence[alert.Metric]
+				if !ok || len(packet.Counts) == 0 || alert.ID == "" {
+					continue
+				}
+				enabled := reply.Policy.Security
+				if strings.HasPrefix(alert.Metric, "nginx") {
+					enabled = reply.Policy.NginxErrors
+				}
+				if strings.HasPrefix(alert.Metric, "docker") {
+					enabled = reply.Policy.DockerLogs
+				}
+				if !enabled {
+					continue
+				}
+				key := struct {
+					ID string
+					At int64
+				}{alert.ID, packet.Counts[len(packet.Counts)-1].At}
+				if prior, _ := r.delivered.Load(alert.Metric); prior == key {
+					continue
+				}
+				body, _ := json.Marshal(struct {
+					AlertID string `json:"alertId"`
+					Metric  string `json:"metric"`
+					hostmetrics.Capture
+				}{alert.ID, alert.Metric, packet})
+				if r.sendEvidence(upload, &client, body) {
+					r.delivered.Store(alert.Metric, key)
+				}
+			}
+			cancel()
+		}
+		if task := reply.Evidence; reply.OK && task != nil && len(task.ID) == 36 && payload.Stats.LogEvidence && reply.Policy.Host {
+			p := reply.Policy
+			items := hostmetrics.ReadEvidence(task.Metric, p.NginxErrors, p.DockerLogs, p.Security)
+			data, _ := json.Marshal(map[string]any{"id": task.ID, "items": items})
+			r.sendEvidence(ctx, &client, data)
+		}
 		r.applyReporting(reply.Reporting, reply.Policy.Network)
 		if !reply.Policy.Logs {
 			reply.Collections = []protocol.LogCollection{}
@@ -570,4 +621,19 @@ func (r *Reporter) postHeartbeat(ctx context.Context, payload protocol.Heartbeat
 		}
 	}
 	return reply.Probe, nil
+}
+
+func (r *Reporter) sendEvidence(ctx context.Context, client *http.Client, data []byte) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.cfg.ServerURL+"/api/v1/agents/log-evidence", bytes.NewReader(data))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Authorization", "Bearer "+r.cfg.Token)
+	req.Header.Set("Content-Type", "application/json")
+	result, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	result.Body.Close()
+	return result.StatusCode == 200
 }

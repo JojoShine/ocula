@@ -2,6 +2,7 @@ import { isGateway } from "./alert-providers";
 import { externalName } from "./external-guidance";
 import { flushAlertMail } from "./alert-mail";
 import { flushMail, flushDiscoveryMail } from "./incident-mail";
+import { samplingOnly } from "./incident-workflow";
 import { advanceWorkflows } from "./incident-recovery";
 import { flushNotifications, record, team } from "./incident-notifications";
 import { digest } from "./external-alerts";
@@ -14,6 +15,7 @@ import { aggregateTraffic, windowMs, thresholds, type HealthEndpoint } from "./b
 import { businessEndpoints, visitBuckets } from "./business-traffic";
 import { ACTIONABLE_FACT_WHERE } from "./fact-eligibility";
 import { active as activeAlerts } from "./alert-scope";
+import {nginxMetrics,securityDetail} from "./host-security";
 import { labels } from "./host-history";
 import { correlate, signalUpdate, type Observation } from "./incidents";
 import prisma from "./prisma";
@@ -105,16 +107,23 @@ async function observations(tx:Prisma.TransactionClient, at:Date) {
   });
   for (const a of alerts) {
     const source = a.monitor??a.agent??a.ssh;
-    if (!source) continue;
+    // Upstream log counters have no business attribution. Keep them in HostAlert.
+    if (!source || nginxMetrics.includes(a.metric)) continue;
     const resource = a.monitor ? "monitor:"+a.monitorId : a.agent ? "agent:"+a.agentId : "ssh:"+a.sshId;
     const metric = labels[a.metric as keyof typeof labels]??a.metric;
-    for (const business of source.businesses) signals.push({
+    let targets=source.businesses;
+    if (!a.monitor && targets.length>1) {
+      const id="unassigned:host:"+resource;
+      if (!systems.some(s=>s.id===id)) systems.push({id,name:"共享主机 · "+source.name,owner:"",importance:"一般",rules:[]});
+      targets=[{id}];
+    }
+    for (const business of targets) signals.push({
       ...noTraffic,businessId:business.id,reopenCount:null,kind:a.monitor?"service":"host",resource,endpoints:[],
       sourceId:a.id,fingerprint:resource+":"+a.metric,openedAt:a.openedAt,lastSeenAt:a.lastSeenAt,
       title:source.name+" · "+(a.monitor?a.monitor.kind.toUpperCase()+" 检查异常":metric),
       severity:a.monitor || ["disk","stale"].includes(a.metric)?"high":"medium",
       detail:(a.monitor?"连续 "+a.threshold+" 次检查失败":a.metric==="stale"?"超过 "+a.threshold+" 秒未采样":
-        `使用率 ${a.value?.toFixed(1)??"—"}% · 阈值 ${a.threshold}%`)+
+        securityDetail(a.metric,a.value)??`使用率 ${a.value?.toFixed(1)??"—"}% · 阈值 ${a.threshold}%`)+
         (source.businesses.length>1?" · "+source.businesses.length+" 个业务共享":""),
     });
   }
@@ -123,14 +132,14 @@ async function observations(tx:Prisma.TransactionClient, at:Date) {
 
 const identity = (businessId:string, kind:string, id:string)=>JSON.stringify([businessId,kind,id]);
 
-export async function initialDispatch(tx:Prisma.TransactionClient,businessId:string,_owner:string,_signals:{kind:string}[],at:Date) {
+export async function initialDispatch(tx:Prisma.TransactionClient,businessId:string,_owner:string,signals:{kind:string;fingerprint?:string}[],at:Date) {
   const config=await tx.businessSystem.findUnique({where:{id:businessId},select:{defaultAssigneeId:true}});
   const id=config?.defaultAssigneeId;
   const member=id && id!=="admin" ? (await team(tx,businessId)).find(m=>m.id===id):undefined;
   const assignee=id==="admin"?getAdminCredentials().username:member?.username??null;
   return {
     fields:{assignee,assigneeMemberId:member?.id??null,dueAt:new Date(+at+15*60000)},
-    notify:(item:Incident)=>record(tx,item,"create",assignee?"自动分派给 "+assignee:"等待分派或认领",at,"系统"),
+    notify:(item:Incident)=>record(tx,item,"create",assignee?"自动分派给 "+assignee:"等待分派或认领",at,"系统",samplingOnly("create",signals)),
   };
 }
 
@@ -174,7 +183,12 @@ export async function syncIncidents(now=Date.now()) {
       if (!active || latest>incident.lastSeenAt) await tx.incident.update({
         where:{id:incident.id},data:{lastSeenAt:latest,endedAt:active?null:at,...(!active && {revision:{increment:1}})},
       });
-      if (!active) await record(tx,incident,"inactive",incident.stage==="closed"?"手动结案后，所有信号已结束":"所有信号已结束，将核对关联风险和恢复条件",at);
+      if (!active) {
+        const body=incident.stage==="closed"?"手动结案后，所有信号已结束":"所有信号已结束，将核对关联风险和恢复条件";
+        if (incident.businessId.startsWith("unassigned:host:"))
+          await tx.incidentActivity.create({data:{incidentId:incident.id,actor:"系统",action:"inactive",body,at,recipients:[]}});
+        else await record(tx,incident,"inactive",body,at,"系统",samplingOnly("inactive",incident.signals));
+      }
       if (active && incident.stage!=="closed") remaining.push({...incident,lastSeenAt:latest});
     }
     const fresh:Observation[]=[],reopened:Observation[]=[];
@@ -188,7 +202,7 @@ export async function syncIncidents(now=Date.now()) {
       const data = {lastSeenAt,signals:{createMany:{data:rows}}};
       if (existing) {
         await tx.incident.update({where:{id:existing.id},data:{...data,revision:{increment:1}}});
-        await record(tx,existing,"attached","新增 "+rows.length+" 条异常信号",at,"系统");
+        await record(tx,existing,"attached","新增 "+rows.length+" 条异常信号",at,"系统",samplingOnly("attached",rows));
       } else {
         const previous = await tx.incidentSignal.findFirst({
           where:{endedAt:{not:null},fingerprint:{in:rows.map(s=>s.fingerprint)},

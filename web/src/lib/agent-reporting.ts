@@ -65,7 +65,11 @@ export async function reportingPolicy(db:Prisma.TransactionClient,collection:unk
 }
 
 const engine=z.object({checked:counter,at:counter});
+const batch=z.object({failed:z.boolean(),at:counter.optional(),checked:counter.optional(),alerts:counter.optional(),
+  totalChecked:counter.optional(),totalHits:counter.optional(),since:counter.optional()});
 const detectorState=z.object({at:counter,failed:z.boolean(),queued:counter,expired:counter,
+  batches:z.object({crs:batch.optional(),zap:batch.optional(),sigma:batch.optional(),
+    crowdsec:batch.optional(),suricata:batch.optional()}).optional(),
   crs:engine.optional(),zap:engine.optional(),enabled:z.array(z.enum(["crs","zap"])).max(2)});
 export async function detectorStatus(){
   try {

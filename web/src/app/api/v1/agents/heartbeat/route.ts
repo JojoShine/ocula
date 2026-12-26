@@ -1,3 +1,4 @@
+import { metric, pendingEvidence } from "@/lib/log-evidence";
 import { egressSamples, flowWindow, rejectedFlow } from "@/lib/flow-window";
 import { acceptsLogs, desiredPolicy, matchesMode, portPolicy } from "@/lib/agent-policy";
 import { activeRoutes } from "@/lib/proxy-routes";
@@ -11,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import { discovery, snapshot } from "@/lib/log-discovery";
 import { collections, supportsSmartLogs, logCollection, logSourceResult, supportsLogSources } from "@/lib/agent-log-sources";
 import { recordHost } from "@/lib/host-history";
+import {hostSecurity,serviceLogs} from "@/lib/host-security";
 import { stampHost } from "@/lib/host-metrics";
 import { parseSoftwareAudit } from "@/lib/host-advisories";
 import { AgentModeSchema } from "@/lib/protocol";
@@ -60,6 +62,18 @@ export async function POST(req: Request) {
   const policy = auth.agent.mode==="unified" ? desiredPolicy(auth.agent.collectionPolicy) : undefined;
   const stats=parsed.data.statsJson ?? parsed.data.stats;
   if (stats && policy && !policy.host) delete stats.host;
+  if(stats?.host && typeof stats.host==="object" && "security" in stats.host){
+    const signals=policy?.host&&policy.security?hostSecurity.safeParse(stats.host.security).data:undefined;
+    if(signals)stats.host.security=signals;
+    else Reflect.deleteProperty(stats.host,"security");
+  }
+  if(stats?.host && typeof stats.host==="object" && "serviceLogs" in stats.host){
+    const data=policy?.host && serviceLogs.safeParse(stats.host.serviceLogs).data;
+    if(data && (policy?.nginxErrors || policy?.dockerLogs)){
+      stats.host.serviceLogs={...(policy.nginxErrors && {nginx:data.nginx??null}),
+        ...(policy.dockerLogs && {docker:data.docker??null,read:data.read,total:data.total,containers:data.containers})};
+    }else Reflect.deleteProperty(stats.host,"serviceLogs");
+  }
   const incomingAudit = stats && "softwareAudit" in stats ? parseSoftwareAudit(stats.softwareAudit) : null;
   if (stats && "softwareAudit" in stats) delete stats.softwareAudit;
   const priorAudit = parseSoftwareAudit((auth.agent.statsJson as Record<string, unknown> | null)?.softwareAudit);
@@ -96,6 +110,7 @@ export async function POST(req: Request) {
       nextStats.flowWatch=watch;
     }
   }
+  let captureAlerts:{id:string;metric:string}[]|undefined;
   if (saveHost || window || rejected) {
     await prisma.$transaction(async tx => {
       const node=await tx.agentNode.update({...update,select:{flowEpoch:true,status:true}});
@@ -113,7 +128,11 @@ export async function POST(req: Request) {
           targetType:"agent",targetId:auth.agent.id,detailJson:{reason:rejected.reason},
         }});
       }
-      if (saveHost) await recordHost(tx, {agentId:auth.agent.id}, at, saveHost);
+      if (saveHost) {
+        const active=await recordHost(tx, {agentId:auth.agent.id}, at, saveHost);
+        if(policy && stats?.logEvidence===true && node.status==="active")
+          captureAlerts=active?.filter(a=>metric.safeParse(a.metric).success);
+      }
     });
   } else {
     await prisma.agentNode.update(update);
@@ -127,8 +146,9 @@ export async function POST(req: Request) {
     const routes=await activeRoutes(prisma,auth.agent.id,auth.agent.collectionPolicy,reporting.revision);
     Object.assign(reporting,{proxyScopes:routes.filter(r=>r.approved)});
   }
+  const logEvidence=policy && stats?.logEvidence===true && !result ? pendingEvidence(auth.agent.id,policy) : undefined;
   const desired = acceptsLogs(auth.agent.mode)
-    ? { ...(flowEpoch ? {flowEpoch,flowDNS:auth.agent.flowDNS,flowProcess:auth.agent.flowProcess,flowAck:window?.batchId,flowReject:rejected?.id}:{}), ...(policy ? {policy:{...policy,...portPolicy(auth.agent.collectionPolicy)}} : {}), ...(reporting?{reporting}:{}), logCollection:config[0]??null, ...(smart || policy ?{logCollections:config}:{}) }
+    ? { captureAlerts, logEvidence, ...(flowEpoch ? {flowEpoch,flowDNS:auth.agent.flowDNS,flowProcess:auth.agent.flowProcess,flowAck:window?.batchId,flowReject:rejected?.id}:{}), ...(policy ? {policy:{...policy,...portPolicy(auth.agent.collectionPolicy)}} : {}), ...(reporting?{reporting}:{}), logCollection:config[0]??null, ...(smart || policy ?{logCollections:config}:{}) }
     : {};
   if (result) {
     const match = {

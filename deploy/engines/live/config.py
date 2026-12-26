@@ -51,6 +51,17 @@ def packet_source(cluster, iface, terms):
 """
 
 
+# On a reverse proxy the upstream client and server may share the same IP.
+# Only the packet filter below determines which sockets the sensor can read.
+addresses = list(dict.fromkeys(r['Address'] for r in routes))
+ports = list(dict.fromkeys(str(r['Port']) for r in routes))
+for key, value in [('HOME_NET', '['+','.join(addresses)+']'),
+                   ('EXTERNAL_NET', 'any' if any(ipaddress.ip_address(a).is_loopback for a in addresses) else '!$HOME_NET'),
+                   ('HTTP_PORTS', '['+','.join(ports)+']')]:
+    text, count = re.subn(r'^([ \t]+)'+key+r':.*$', r'\g<1>'+key+': "'+value+'"', text, flags=re.M)
+    if count != 1:
+        raise ValueError(key)
+
 replace('af-packet', ''.join(packet_source(cluster,iface,terms)
                              for cluster,(iface,terms) in enumerate(filters.items(),4871)))
 if sys.argv[1]=='--update-routes':

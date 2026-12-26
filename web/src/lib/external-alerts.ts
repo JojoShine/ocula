@@ -129,7 +129,7 @@ function parseOne(provider:Provider,value:unknown):Input[]{
     case "crs":{
       const t=crs.parse(value).transaction;
       const h=Object.entries(t.request?.headers??{}).find(([k])=>k.toLowerCase()==="host")?.[1];
-      return t.messages.flatMap(({details:d})=>d?.ruleId&&/^9\d{5}$/.test(d.ruleId)?[{
+      return t.messages.flatMap(({details:d})=>d?.ruleId&&/^9\d{5}$/.test(d.ruleId)&&!/^(949|959|980)/.test(d.ruleId)?[{
         rule:d.ruleId,context:crsPosition(d.variable,d.match),ref:t.unique_id,at:t.time_stamp,host:typeof h==="string"?h:t.host_ip,
         target:t.request?.uri,method:t.request?.method,port:t.host_port,status:t.response?.http_code,
         level:["critical","critical","critical","high","medium","low","info","info"][Number(d.severity??-1)]}]:[]);
@@ -173,6 +173,8 @@ export function parseAlerts(provider:Provider,text:string,refs?:Map<string,strin
   if(records.length>2000)throw new AlertError("每批最多 2000 条输入记录");
   let skipped=0;
   const rows:ReturnType<typeof normalize>[]=[];
+  // The adapter sends one envelope per rule. Score only identified transactions within this batch.
+  const groups=new Map<string,Map<string,typeof rows[number]>>();
   records.forEach((v,i)=>{
     try{
       const items=parseOne(provider,v);
@@ -180,6 +182,14 @@ export function parseAlerts(provider:Provider,text:string,refs?:Map<string,strin
       if(items.length+rows.length>500)throw new AlertError("每批最多 500 条告警，请分批提交");
       for(const item of items){
         const row=normalize(provider,item);
+        if (provider==="crs" && item.ref && /^(93|94|95)/.test(item.rule)) {
+          const side=item.rule.startsWith("95")?"响应":"请求";
+          const key=JSON.stringify([item.ref,item.at,row.host,row.port,row.path,row.method,row.httpStatus,side]);
+          const group=groups.get(key)??new Map<string,typeof row>();
+          if (group.has(item.rule)) continue;
+          group.set(item.rule,row);
+          groups.set(key,group);
+        }
         rows.push(row);
         if(refs && items.length===1 && (provider==="crs"||provider==="zap") &&
           v && typeof v==="object" && "_oculaRef" in v && typeof v._oculaRef==="string"){
@@ -192,6 +202,15 @@ export function parseAlerts(provider:Provider,text:string,refs?:Map<string,strin
     }
   });
   if(!records.length)throw new AlertError("没有输入记录");
+  for (const group of groups.values()) {
+    // Local reference score for visible rules only. The original engine score is unavailable.
+    let score=0;
+    for (const r of group.values()) score+=({critical:5,high:4,medium:3,low:2} as Record<string,number>)[r.level]??0;
+    for (const r of group.values()) {
+      const side=r.ruleKey.startsWith("95")?"响应":"请求";
+      r.matchContext=[r.matchContext,`${side} ${group.size} 条规则 · 参考分 ${score}`].filter(Boolean).join(" · ");
+    }
+  }
   return {rows,skipped};
 }
 

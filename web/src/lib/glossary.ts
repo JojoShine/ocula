@@ -188,10 +188,10 @@ export const GLOSSARY: Record<GlossaryKey, GlossaryEntry> = {
   },
   xss_reflected: {
     key: "xss_reflected",
-    title: "反射型 XSS 实锤",
+    title: "疑似脚本回显",
     summary:
-      "请求携带的 XSS 攻击载荷在 HTTP 200 响应体中未经 HTML 转义原样回显，已确认可被直接利用。",
-    why: "攻击者可诱骗用户点击特制链接直接窃取会话凭证或执行任意前端操作，属于严重风险。",
+      "请求与响应同时出现脚本特征，需核对原样回显位置。",
+    why: "请核对响应类型、输出编码和浏览器解析上下文。仅凭回显无法确认脚本执行。",
   },
   sqli_payload: {
     key: "sqli_payload",

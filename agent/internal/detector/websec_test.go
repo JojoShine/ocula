@@ -411,3 +411,32 @@ func TestEphemeralRawTriggeredBySecuritySignalsOnly(t *testing.T) {
 		t.Errorf("expected EphemeralRaw.RequestSnippet to contain attack payload, got %q", ev.EphemeralRaw.RequestSnippet)
 	}
 }
+
+func TestPassiveWebEvidence(t *testing.T) {
+	for _, tc := range []struct{ query, signal string }{
+		{"q=union%2F**%2Fselect+sample", protocol.SignalSQLiPayload},
+		{"q=%253Cscript%253Esample%253C%252Fscript%253E", protocol.SignalXSSPayload},
+		{"q=%252e%252e%255csample", protocol.SignalPathTraversal},
+	} {
+		e := BuildEvent(HTTPExchange{Host: "example.test", Method: "GET", RawPath: "/search", RawQuery: tc.query, StatusCode: 200})
+		if s, ok := hasSignal(e.SecuritySignals, tc.signal); !ok || strings.Contains(s.SampleSnippet, "sample") {
+			t.Errorf("missing or unmasked %s: %+v", tc.signal, e.SecuritySignals)
+		}
+	}
+	const marker = "<script>sample</script>"
+	for _, tc := range []struct {
+		mime, body string
+		want       bool
+	}{
+		{"text/html; charset=UTF-8", "<p>" + marker + "</p>", true},
+		{"text/html", "<script>template</script>", false},
+		{"text/html", "&lt;script&gt;sample&lt;/script&gt;", false},
+		{"application/json", `{"q":"` + marker + `"}`, false},
+		{"text/plain", marker, false},
+	} {
+		e := BuildEvent(HTTPExchange{Host: "example.test", Method: "GET", RawPath: "/search", RawQuery: "q=%3Cscript%3Esample%3C%2Fscript%3E", StatusCode: 200, ResponseBody: tc.body, ResponseHeaders: http.Header{"Content-Type": {tc.mime}}})
+		if _, ok := hasSignal(e.SecuritySignals, protocol.SignalXSSReflected); ok != tc.want {
+			t.Errorf("reflection mismatch for %+v", tc)
+		}
+	}
+}

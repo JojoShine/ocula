@@ -17,7 +17,7 @@ type Hit=Pick<ExternalAlert,"id"|"provider"|"host"|"method"|"path"|"observedAt"|
 // CRS reports only the last component of ARGS. Never guess between repeated keys.
 export function utf8Collision(alert:Pick<ExternalAlert,"provider"|"ruleKey"|"matchContext">,row:z.infer<typeof pair>){
   if(alert.provider!=="crs"||alert.ruleKey!=="941310")return false;
-  const field=/^请求参数 · ([a-zA-Z0-9_]+)$/.exec(alert.matchContext??"")?.[1];
+  const field=/^请求参数 · ([a-zA-Z0-9_]+)(?: · 请求 1 条规则 · 参考分 \d+)?$/.exec(alert.matchContext??"")?.[1];
   if(!field)return false;
   for(const headers of [row.requestHeaders,row.responseHeaders]){
     const mime=headers["content-type"];

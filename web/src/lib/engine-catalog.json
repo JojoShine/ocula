@@ -48,8 +48,8 @@
       "live": 53236
     },
     "arch": "x86_64",
-    "size": 16516390,
-    "sha256": "94ca3fcf1d4f366cc0442d7845bd4a769eb23891e1a30d3d7a4ad1071f96bbc2",
+    "size": 16519455,
+    "sha256": "484ca6e993e15ec21b78dd2692106ef32cc844f0eedaf0373ae3a0412d8f8093",
     "relayBase": true,
     "multiPort": true
   }

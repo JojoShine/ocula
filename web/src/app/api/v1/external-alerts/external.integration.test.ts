@@ -354,3 +354,25 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("keeps occasional probes out of t
     await prisma.asset.delete({where:{id:asset.id}});
   }
 },20000);
+
+it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("shows pending sources only, respecting stopped engines across nodes without hiding history",async()=>{
+  const db=new URL(process.env.DATABASE_URL!);
+  expect([db.hostname,db.pathname]).toEqual(["127.0.0.1","/unified"]);
+  const cookie=SESSION_COOKIE_NAME+"="+createSessionToken(getAdminCredentials().username);
+  const read=async(provider="auto")=>(await GET(new Request("http://localhost/api/v1/external-alerts?provider="+provider,{headers:{cookie}}))).json();
+  const host=randomUUID()+".test";
+  const engine=(provider:string,running:boolean,key=provider)=>({host,port:22,fingerprint:"test",engine:key,provider,snapshot:{running,installed:true}});
+  try{
+    await prisma.engineInstallation.createMany({data:[engine("crs",true),engine("zap",false),engine("suricata",false),engine("suricata",true,"live")]});
+    await prisma.externalAlert.createMany({data:["zap","sigma","suricata"].map(provider=>({id:randomUUID(),host,provider,level:"low",ruleKey:"demo"}))});
+    expect(await read()).toMatchObject({cards:["suricata","sigma"],rows:[{provider:"suricata"}]});
+    await prisma.engineInstallation.updateMany({where:{host,engine:"live"},data:{snapshot:{running:false,installed:true}}});
+    expect(await read()).toMatchObject({cards:["sigma"],rows:[{provider:"sigma"}]});
+    await prisma.externalAlert.updateMany({where:{host,provider:"sigma"},data:{status:"dismissed"}});
+    expect(await read()).toMatchObject({cards:[],rows:[]});
+    expect(await read("zap")).toMatchObject({cards:[],rows:[{provider:"zap"}]});
+  }finally{
+    await prisma.externalAlert.deleteMany({where:{host}});
+    await prisma.engineInstallation.deleteMany({where:{host}});
+  }
+});

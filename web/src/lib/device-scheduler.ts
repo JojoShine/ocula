@@ -69,6 +69,7 @@ async function sample(row:SshDevice){
     const {name, host, port, username, authType, fingerprint, iface, disk} = row;
     const started=Date.now();
     let data;
+    let failure;
     try {
       const device = deviceInput.parse({name,host,port,username,authType,fingerprint,iface,disk});
       const previous = row.counters as Record<string,number>;
@@ -80,11 +81,20 @@ async function sample(row:SshDevice){
       }
       data = result;
     } catch (e) {
+      if (!row.lastError) failure = {
+        stage:e instanceof MonitorError ? e.stage : "config",
+        code:e instanceof MonitorError ? e.code : "invalid",
+        durationMs:Date.now()-started,queueMs:Math.max(0,started-row.nextPollAt.getTime()),
+      };
       data = e instanceof MonitorError ? { lastError:e.message+"（耗时 "+describeDuration(Date.now()-started)+"）", paused:e.pause } : {lastError:"设备配置异常。",paused:true};
     }
     const update = data;
+    const diagnostic = failure;
     await prisma.$transaction(async tx => {
       const changed = await tx.sshDevice.updateMany({where,data:update});
+      if (changed.count && diagnostic) await tx.auditLog.create({data:{
+        actor:"system",action:"device.sample_failed",targetType:"sshDevice",targetId:row.id,detailJson:diagnostic,
+      }});
       if (changed.count && "snapshot" in update) await recordHost(tx,{sshId:row.id},update.sampledAt,update.snapshot);
     });
 }
@@ -99,7 +109,8 @@ export function startDeviceMonitor() {
     catch { console.warn("[ocula] device scheduling unavailable"); }
     finally { running = false; }
   };
-  state.oculaDeviceTimer = setInterval(run,5000);
+  // Refill free slots promptly even when several SSH handshakes take 10s.
+  state.oculaDeviceTimer = setInterval(run,2000);
   state.oculaDeviceTimer.unref();
   void run();
 }

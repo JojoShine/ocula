@@ -1,3 +1,6 @@
+import {activeRoutes} from "@/lib/proxy-routes";
+import {randomUUID} from "node:crypto";
+import {approval,reportingCatalog,reportingConfig} from "@/lib/agent-reporting";
 import {healthEndpoint} from "@/lib/endpoint-kind";
 import { recentChecks } from "@/lib/recent-checks";
 import { linkCollectors, trafficCollector } from "@/lib/business-collectors";
@@ -302,12 +305,37 @@ export async function POST(req:Request) {
       if (!changed.count) return jsonError("接口不存在",404);
       targetId = data.endpointId;
     } else {
-      await prisma.businessSystem.delete({where:{id:data.id}});
+      await prisma.$transaction(async tx=>{
+        const nodes=await tx.agentNode.findMany({where:{mode:"unified",status:"active",
+          collectionPolicy:{path:["reporting","businessIds"],array_contains:[data.id]}},select:{id:true,collectionPolicy:true}});
+        const catalog=nodes.length?await reportingCatalog(tx):[];
+        for(const node of nodes){
+          const old=reportingConfig(node.collectionPolicy);
+          if(!old?.businessIds.includes(data.id))continue;
+          const businessIds=old.businessIds.filter(id=>id!==data.id);
+          // Only shrink an exact prior grant. Changed scopes must still be reapproved.
+          const valid=approval(catalog,old.businessIds)?.fingerprint===old.fingerprint;
+          const fingerprint=valid?approval(catalog,businessIds)?.fingerprint??"":"";
+          const reporting={businessIds,fingerprint,revision:randomUUID(),
+            passive:old.passive&&!!businessIds.length,packets:old.packets&&!!businessIds.length};
+          await tx.agentNode.update({where:{id:node.id},data:{
+            collectionPolicy:{...node.collectionPolicy as Prisma.JsonObject,reporting},
+            ...(!reporting.packets?{samplePackets:false}:{})}});
+          if(fingerprint&&reporting.packets){
+            const routes=await activeRoutes(tx,node.id,node.collectionPolicy,old.revision);
+            await tx.proxyRoute.updateMany({where:{agentId:node.id,businessId:{in:businessIds},
+              id:{in:routes.filter(r=>r.approved).map(r=>r.id)},packetRevision:old.revision},data:{packetRevision:reporting.revision}});
+          }
+          await tx.auditLog.create({data:{actor:auth.username,action:"agent.reporting",targetType:"agent",
+            targetId:node.id,detailJson:{...reporting,removedBusinessId:data.id}}});
+        }
+        await tx.businessSystem.delete({where:{id:data.id}});
+      },{isolationLevel:"Serializable"});
       targetId = data.id;
     }
   } catch(e) {
     if (e instanceof Prisma.PrismaClientKnownRequestError) {
-      if (e.code==="P2034" && data.action==="claimPrefixes") return jsonError("业务归属正在变化，请刷新后重试。",409);
+      if (e.code==="P2034" && (data.action==="claimPrefixes"||data.action==="remove")) return jsonError("业务归属正在变化，请刷新后重试。",409);
       if (e.code==="P2002") return jsonError(e.meta?.modelName==="ServiceMonitor"
         ? "该检查已存在，请刷新后关联现有检查。" : "业务系统名称已存在",409);
       if (["P2025","P2003","P2018"].includes(e.code)) return jsonError("系统或资源已变更，请刷新后重试",409);

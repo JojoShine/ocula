@@ -59,7 +59,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const body = await parseJsonBody(req);
   if (!body.ok) return body.response;
   const policy = collectionPolicy.safeParse(body.data);
-  if (!policy.success) return jsonError("采集设置无效",400);
+  if (!policy.success || (policy.data.security || policy.data.nginxErrors || policy.data.dockerLogs) && !policy.data.host) return jsonError("采集设置无效",400);
   const { id } = await context.params;
   const current=await prisma.agentNode.findUnique({where:{id},select:{collectionPolicy:true}});
   const reporting=reportingConfig(current?.collectionPolicy);

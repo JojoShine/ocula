@@ -639,7 +639,21 @@ model HostSample {
   @@index([at])
 }
 
+model HostLogEvidence {
+  alertId String
+  alert HostAlert @relation(fields: [alertId], references: [id], onDelete: Cascade)
+  slot String
+  sampledAt DateTime
+  expiresAt DateTime
+  hits Int
+  sealed Json
+
+  @@id([alertId,slot])
+  @@index([expiresAt])
+}
+
 model HostAlert {
+  logEvidence HostLogEvidence[]
   monitorId  String?
   monitor    ServiceMonitor? @relation(fields: [monitorId], references: [id], onDelete: Cascade)
   id         String   @id @default(cuid())

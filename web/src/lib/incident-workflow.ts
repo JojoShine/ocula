@@ -11,6 +11,11 @@ export const actions:Record<string,string> = {
   attached:"新增信号",inactive:"信号已结束",create:"新事件",assign:"分派",claim:"接手处置",note:"协作记录",watch:"开始观察",resume:"继续处置",
   escalate:"超时升级",verified:"恢复验证通过",interrupted:"恢复验证中断",close:"复盘结案",manualClose:"手动结案",
 };
+export function samplingOnly(action:string,signals:{kind:string;fingerprint?:string}[]){
+  return ["create","attached","inactive","escalate","verified","interrupted"].includes(action)
+    && signals.length>0 && signals.every(s=>s.kind==="host" && s.fingerprint?.endsWith(":stale"));
+}
+
 const text=z.string().trim().min(1).max(1500);
 const base={id:z.string().min(1).max(100),revision:z.number().int().min(0).max(2147483646)};
 export const resolutions = {fixed:"已修复",false_positive:"误报",accepted:"接受风险"} as const;

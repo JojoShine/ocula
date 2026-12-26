@@ -153,6 +153,20 @@ export function passwordOutcome(status:number, snippet?:string|null) {
 const rejectedPassword = {title:"弱口令尝试，响应提示失败",review:{confidence:"watch",
   reason:"请求命中弱口令特征，但响应提示失败。即使 HTTP 200 也不能据此认定账号使用弱口令。"}} as const;
 
+// Keep the request as an observation. Review the response separately, once per exchange.
+export function exchangeAssessment(code:string,signals:NonNullable<IngestEvent["securitySignals"]>):RiskReview|undefined {
+  const sql=code==="SQLI_ATTACK_DETECTED" || code==="SQL_ERROR_RESPONSE_LEAK";
+  if (!sql && code!=="XSS_ATTACK_DETECTED" && code!=="XSS_REFLECTED_CONFIRMED") return;
+  if (!signals.some(s=>s.direction==="response_body" && s.signalType===(sql?"sql_error_leak":"xss_reflected"))) return;
+  const paired=signals.some(s=>["query","header","request_body"].includes(s.direction) && s.signalType===(sql?"sqli_payload":"xss_payload"));
+  const request=REQUEST_ATTACKS.includes(code);
+  if (request && !paired) return;
+  const reason=sql
+    ? (paired?"同次请求命中注入特征，响应含数据库错误。":"响应含数据库错误特征，未见配对的注入请求特征。")+"请核对错误信息泄露范围，不能证明 SQL 注入成功。"
+    : (paired?"同次请求与响应均有脚本特征。":"仅有响应回显信号。")+"请核对响应类型、输出位置和编码，不能证明脚本已执行。";
+  return {confidence:request?"watch":"suspected",reason};
+}
+
 export function requestAssessment(code:string,status:number,snippet?:string|null): {title:string;review:RiskReview} {
   if (code!==WEAK_RULE) return {title:attemptTitles[code] ?? "疑似攻击尝试",review:{confidence:"watch",
     reason:"请求命中攻击特征，HTTP 状态码无法证明执行成功。请结合服务端日志、响应泄露或其他独立证据核实影响。"}};

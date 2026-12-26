@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LayoutDashboard, List, Minimize, Maximize, ArrowUpRight, HeartPulse, Radio, Workflow, ArrowRight, ChartNoAxesColumn, ChevronDown, RefreshCw } from "lucide-react";
 import { healthPage, type BusinessHealth, thresholds, windowCount, windowMs, type HealthPage, type HealthState } from "@/lib/business-health";
+import {BusinessDrilldown,type BusinessScope} from "./BusinessDrilldown";
 import {ServerErrors,type ErrorWindow} from "./ServerErrors";
 import { WorkbenchBoard } from "./WorkbenchBoard";
 import styles from "./WorkbenchBoard.module.css";
@@ -71,7 +72,7 @@ function Details({row,onOpen,onIncidents,onEnabled,errors}:Actions & {errors?:()
         <span className="text-xs">5xx {count(p.failures)} 次 / 已知状态 {count(p.known)} 次</span>
       </div>)}
     </div>}
-    <p className={muted}>{row.apis} 个 API · {row.alerts} 条资源告警 · {row.risks} 条待处置风险</p>
+    <p className={muted}>{row.apis} 个 API · {row.alerts} 条资源告警</p>
   </div>;
 }
 
@@ -173,6 +174,7 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,onFac
   const hasSystems = !!data?.counts["全部业务"];
   const ready = loaded === request;
   const [errors,inspect]=useState<ErrorWindow>();
+  const [scope,drill]=useState<BusinessScope>();
   const showErrors=sample?sampleErrors:inspect;
   const [detail,setDetail]=useState(false);
   const root=useRef<HTMLElement>(null);
@@ -204,6 +206,7 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,onFac
     catch {setPresent(true);}
   }
   return <section ref={root} className={[styles.surface,board?styles.fit:"",present?styles.present:""].join(" ")}>
+    {scope&&visible&&<BusinessDrilldown scope={scope} close={()=>drill(undefined)} onFact={id=>{drill(undefined);onFact?.(id);}}/>}
     {errors&&<ServerErrors scope={errors} close={()=>inspect(undefined)}/>}
     <div className={styles.toolbar}>
       <div>
@@ -230,7 +233,8 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,onFac
     {error && <p role="alert" className="text-rose-600 dark:text-rose-300">业务指标读取失败，{data?"当前显示上次结果。":"请刷新重试。"}</p>}
     {!data && !error && <div role="status" className={panel+" flex h-56 items-center justify-center motion-safe:animate-pulse "+muted}>正在读取业务指标…</div>}
     {failed && <p role="alert" className="text-amber-700 dark:text-amber-300">待办和近期变化读取失败，请刷新或前往 <button className={link} onClick={()=>onNavigateTab("incidents")}>事件中心</button> 核查。</p>}
-    {board && data ? <WorkbenchBoard onErrors={showErrors} demo={!!sample} data={data} brief={brief} go={onNavigateTab} open={onOpen} task={onTask} onFact={onFact}
+    {board && data ? <WorkbenchBoard onErrors={showErrors} demo={!!sample} data={data} brief={brief} go={onNavigateTab}
+      open={sample?onOpen:(business,name,expected,failures)=>drill({business,name,expected,at:data.at,view:failures?"failures":"requests"})} task={onTask} onFact={onFact}
       filter={state=>{setFilter(state);turn(1);search("");expand("");setDetail(true);}}/> : data && <>
     {!brief && !failed && !sample && <p className={muted} role="status">正在读取未结事件…</p>}
     <div className={panel}><HealthSummary errors={showErrors && (()=>showErrors({at:data.at,minutes,expected:data.traffic.failures,group:"assigned"}))} data={data} onOpen={onOpen} brief={brief}/></div>
@@ -271,13 +275,16 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,onFac
           const {id,state,importance,environment,owner,current:c} = row;
           const open = expanded===id;
           return <article key={id} className="border-t border-slate-200 dark:border-slate-800">
-            <button aria-expanded={open} onClick={()=>expand(open?"":id)}
-              className="grid w-full grid-cols-1 items-center gap-3 p-4 text-left hover:bg-slate-50 lg:grid-cols-3 dark:hover:bg-slate-800/50">
+            <div className="relative grid w-full grid-cols-1 items-center gap-3 p-4 text-left hover:bg-slate-50 lg:grid-cols-3 dark:hover:bg-slate-800/50">
               <span className="flex min-w-0 items-center justify-between gap-3">
-                <span className="min-w-0"><strong className="block break-all">{row.name}</strong>
+                <span className="min-w-0"><button type="button" aria-expanded={open} onClick={()=>expand(open?"":id)}
+                  className="block break-all text-left font-bold after:absolute after:inset-0">{row.name}</button>
                   <span className={muted+" mt-1 block break-all"}>{importance} · {environment} · {owner||"未指定负责人"}</span>
                   {state==="监控不完整" && !open && <span className={muted+" mt-1 block break-all"}>{row.reasons[0]}</span>}
-                  {row.risks>0 && <span className="mt-1 block text-xs text-rose-700 dark:text-rose-300">{row.risks} 条待处置风险</span>}
+                  {row.risks>0 && <button type="button" aria-label={row.name+" · "+row.risks+" 条待处置风险"}
+                    onClick={()=>sample?onNavigateTab("facts"):drill({business:id,name:row.name,expected:row.risks,at:data.at,view:"risks"})}
+                    className="relative mt-1 flex items-center gap-1 text-xs text-rose-700 hover:underline dark:text-rose-300">
+                    {row.risks} 条待处置风险 <ArrowUpRight size={13}/></button>}
                 </span>
                 <span className={"shrink-0 rounded-full px-2.5 py-1 text-xs "+tone[state]}>{state}</span>
               </span>
@@ -294,7 +301,7 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,onFac
                 </span>
                 <ChevronDown size={16} className={open?"rotate-180":""}/>
               </span>
-            </button>
+            </div>
             {open && <Details errors={showErrors && (()=>showErrors({at:data.at,minutes,expected:c.failures,business:id,label:row.name,group:"assigned"}))} row={row} onOpen={onOpen} onIncidents={onIncidents}
               onEnabled={sample?undefined:()=>{notify(row.name);snapshot.current=0;refresh(n=>n+1);}}/>}
           </article>;

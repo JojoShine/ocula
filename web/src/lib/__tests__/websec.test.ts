@@ -361,9 +361,9 @@ describe("Ocula V1.1 Web Security Rules & Signals", () => {
     expect(parsedSig.signalType).toBe("weak_password");
 
     expect(getDataTypeLabel("weak_password")).toBe("弱口令");
-    expect(getDataTypeLabel("xss_reflected")).toBe("反射型 XSS 实锤");
+    expect(getDataTypeLabel("xss_reflected")).toBe("疑似脚本回显");
     expect(getDataTypeLabel("sqli_payload")).toBe("SQL 注入");
-    expect(getGlossaryTerm("xss_reflected").title).toBe("反射型 XSS 实锤");
+    expect(getGlossaryTerm("xss_reflected").title).toBe("疑似脚本回显");
   });
 
   it("1. WEAK_PASSWORD_LOGIN: detects weak passwords with strict zero-plaintext storage", async () => {
@@ -520,6 +520,11 @@ describe("Ocula V1.1 Web Security Rules & Signals", () => {
     });
     expect(escapedSignals.map((s) => s.signalType)).toEqual(["xss_payload"]);
 
+    for (const [responseBody,responseContentType] of [["<script>template</script>","text/html"],[JSON.stringify({q:xssPayload}),"application/json"]]) {
+      const signals=detectWebSecuritySignals({method:"GET",rawPath:"/search",query:[{name:"q",value:xssPayload}],statusCode:200,responseBody,responseContentType});
+      expect(signals.map(s=>s.signalType)).not.toContain("xss_reflected");
+    }
+
     // Case B: reflected unescaped in 200 response -> BOTH xss_payload and xss_reflected
     const reflectedSignals = detectWebSecuritySignals({
       method: "GET",
@@ -547,6 +552,7 @@ describe("Ocula V1.1 Web Security Rules & Signals", () => {
     const codes = getTriggeredRuleCodes(store);
     expect(codes).toContain("XSS_ATTACK_DETECTED");
     expect(codes).toContain("XSS_REFLECTED_CONFIRMED");
+    expect(JSON.stringify(store.factEvidences)).toContain("不能证明脚本已执行");
   });
 
   it("keeps failed or ambiguous weak password attempts separate from potential business success", async () => {
@@ -600,6 +606,7 @@ describe("Ocula V1.1 Web Security Rules & Signals", () => {
     const codes = getTriggeredRuleCodes(store);
     expect(codes).toContain("SQLI_ATTACK_DETECTED");
     expect(codes).toContain("SQL_ERROR_RESPONSE_LEAK");
+    expect(JSON.stringify(store.factEvidences)).toContain("不能证明 SQL 注入成功");
     expect(store.riskFacts[codes.indexOf("SQLI_ATTACK_DETECTED")].status).toBe("observing");
     expect(store.riskFacts[codes.indexOf("SQL_ERROR_RESPONSE_LEAK")].status).toBe("open");
   });

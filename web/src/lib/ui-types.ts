@@ -731,7 +731,7 @@ export const DATA_TYPE_LABEL: Record<string, string> = {
   weak_password: "弱口令",
   cleartext_basic_auth: "Basic 明文认证",
   xss_payload: "XSS 攻击载荷",
-  xss_reflected: "反射型 XSS 实锤",
+  xss_reflected: "疑似脚本回显",
   sqli_payload: "SQL 注入",
   sql_error_leak: "SQL 报错泄露",
   path_traversal: "路径穿越 / LFI",

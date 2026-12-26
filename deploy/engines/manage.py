@@ -171,7 +171,7 @@ def inspect(c):
             unit = SENSOR[0] if edge else WORKER
             raw = run('journalctl','-u',unit,'--no-pager','-o','short-iso','-n','60',optional=True)
             for line in raw.splitlines():
-                fields = re.findall(r'\b(?:packets|http|kernelDrops|sent|queued|lost|failures)=\d+\b',line)
+                fields = re.findall(r'\b(?:packets|http|kernelDrops|hits|excluded|client|protocol|address|port|domain|path|invalid|sent|added|duplicates|queued|lost|failures)=\d+\b',line)
                 flags = re.findall(r'\b(?:Starting|Started|Stopped|Failed|Finished|Succeeded|Deactivated|failed)\b',line)
                 if (fields or flags) and re.match(r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d',line):
                     logs.append(line[:19]+' '+' '.join(fields or flags))
@@ -604,7 +604,11 @@ def sensor(c, folder, tx, previous):
                 yaml = run(sys.executable,'-I','-B',str(script),*args,str(staged/'base.yaml'))
                 (etc/'suricata.yaml').write_text(yaml+'\n')
             else:
-                shutil.copyfile(root/'etc/suricata/suricata.yaml',etc/'suricata.yaml')
+                script = staged/'config.py'
+                script.write_text(c['files']['live/config.py'])
+                yaml = run(sys.executable,'-I','-B',str(script),'--update-routes',
+                           json.dumps(live_scope()['routes']),str(root/'etc/suricata/suricata.yaml'))
+                (etc/'suricata.yaml').write_text(yaml+'\n')
             (etc/'suricata.yaml').chmod(0o644)
             sensor_dirs(newroot)
             for name,minor in [('null',3),('urandom',9),('random',8)]:

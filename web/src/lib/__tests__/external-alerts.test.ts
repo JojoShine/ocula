@@ -42,3 +42,13 @@ it("retains only a safe location and bounded evidence counts from untrusted feed
   expect(other.matchContext).toBeNull();
   expect(other.id).toBe(row.id);
 });
+it("scores distinct CRS rules per transaction and direction without storing match values",()=>{
+  const hit=(ruleId:string,severity:string)=>({details:{ruleId,severity,variable:"ARGS:title",match:"private"}});
+  const parsed=parseAlerts("crs",JSON.stringify({transaction:{unique_id:"test",messages:[
+    hit("942100","2"),hit("942100","2"),hit("942110","3"),hit("951100","4"),hit("949110","2")
+  ]}}));
+  expect(parsed.rows.map(r=>r.ruleKey)).toEqual(["942100","942110","951100"]);
+  expect(parsed.rows[0].matchContext).toContain("请求 2 条规则 · 参考分 9");
+  expect(parsed.rows[2].matchContext).toContain("响应 1 条规则 · 参考分 3");
+  expect(JSON.stringify(parsed.rows)).not.toContain("private");
+});

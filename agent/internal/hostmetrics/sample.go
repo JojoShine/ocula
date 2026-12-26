@@ -18,7 +18,18 @@ type Config struct {
 	Disk      string `json:"disk"`
 }
 
+type ServiceLogs struct {
+	Nginx      map[string]int `json:"nginx,omitempty"`
+	Docker     map[string]int `json:"docker,omitempty"`
+	Containers []string       `json:"containers,omitempty"`
+	Read       int            `json:"read"`
+	Total      int            `json:"total"`
+}
+
 type Snapshot struct {
+	Evidence    map[string]Capture `json:"-"`
+	ServiceLogs *ServiceLogs       `json:"serviceLogs,omitempty"`
+	Security    map[string]int     `json:"security,omitempty"`
 	Config
 	OSID        string             `json:"osId,omitempty"`
 	OSName      string             `json:"osName,omitempty"`

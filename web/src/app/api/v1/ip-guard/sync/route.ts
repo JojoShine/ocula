@@ -37,5 +37,9 @@ export async function POST(req:Request){
     }})
     :await prisma.guardSite.updateMany({where,data});
   if(!saved.count)return jsonError("入口授权已撤销",403);
-  return Response.json({host,...result},{headers:{"Cache-Control":"no-store"}});
+  // Both clients reject deadlines beyond a day. Receipts identify the original policy,
+  // so refreshing a lease must neither change the revision nor extend the stored ban.
+  const deadline=Math.floor(+now/1000)+86400;
+  const blocks=result.blocks.map(b=>({...b,until:Math.min(b.until,deadline)}));
+  return Response.json({host,revision:result.revision,blocks},{headers:{"Cache-Control":"no-store"}});
 }

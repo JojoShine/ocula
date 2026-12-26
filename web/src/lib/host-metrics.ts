@@ -1,3 +1,4 @@
+import {hostSecurity,serviceLogs} from "./host-security";
 import { z } from "zod";
 
 const metric = z.number().finite().nonnegative().optional();
@@ -33,6 +34,8 @@ export function systemLabel({osId,osName,osVersion}:HostSystem) {
 }
 
 const snapshot = hostSystem.extend({
+  serviceLogs:serviceLogs.optional().catch(undefined),
+  security:hostSecurity.optional().catch(undefined),
   interface: z.string().max(63),
   interfaceIp: z.string().ip().optional().catch(undefined),
   disk: z.string().max(63),

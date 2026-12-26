@@ -61,7 +61,8 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1").each([
     expect(await prisma.riskFact.count({where:{...ACTIONABLE_FACT_WHERE,assetId:asset.id}})).toBe(watch?0:1);
     const timeline=async()=> (await (await detail(new Request("http://localhost",{headers:{cookie}}),
       {params:Promise.resolve({id:e.factId})})).json()).fact.evidences[0];
-    expect(await timeline()).toMatchObject({external:{packetId:e.id,location:"请求参数 · title"},packetAvailable:true});
+    const location=provider==="crs"?"请求参数 · title · 请求 1 条规则 · 参考分 5":"请求参数 · title";
+    expect(await timeline()).toMatchObject({external:{packetId:e.id,location},packetAvailable:true});
     const read=(evidenceId:string,mode="masked")=>packet(new Request("http://localhost",{method:"POST",
       headers:{cookie,"content-type":"application/json"},body:JSON.stringify({evidenceId,mode,externalEvidenceId:e.id})}),
       {params:Promise.resolve({id:ep.id})});
@@ -71,6 +72,7 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1").each([
       expect(e.fact.severity).toBe("low");
       expect(await timeline()).toMatchObject({summary:{riskReview:{confidence:"watch"}}});
       const list=await (await GET(new Request("http://localhost/api/v1/external-alerts?provider=crs&status=linked",{headers:{cookie}}))).json();
+      expect(list.cards).not.toContain("crs");
       expect(list.rows).toContainEqual(expect.objectContaining({host,level:"critical",fact:expect.objectContaining({rule:{code:UTF8_WATCH}})}));
       // A later summary on the same target with no verified value must still be reviewed.
       const next={transaction:{unique_id:randomUUID(),time_stamp:new Date(),request:{method,uri:path,headers:{Host:host}},

@@ -14,13 +14,13 @@ const tabs={packets:"留存报文",samples:"普通采样",evidence:"风险证据
 const labels={packet:"脱敏报文",fields:"业务字段",...missingLabels};
 type View=keyof typeof tabs;
 type Row={passwordCheck?:string|null;id:string;occurredAt:string;httpStatus:number|null;endpoint:{observedPort:number}}&(
-  {observedBy:string[];trafficClass:string;backendPath?:string|null;backendPort?:number|null;link?:{id:string;expiresAt:string|null;rule:string;authType:string;agent:{name:string}|null;fullRaw?:boolean};bytes:number;sensitive:number;incomplete:boolean}|
+  {observedBy:string[];trafficClass:string;backendPath?:string|null;backendPort?:number|null;link?:{id:string;expiresAt?:string|null;rule:string;authType:string;agent:{name:string}|null;fullRaw?:boolean};bytes:number;sensitive:number;incomplete:boolean}|
   {state:keyof typeof labels;authType:string;rule:string;agent:{name:string}|null;expiresAt?:string;fullRaw?:boolean;
    request?:RequestSummary});
 type RequestSummary={headerKeys?:string[];queryKeys?:string[];bodyPreview?:{shape?:string}};
 type Results={view:View;filtered?:number;linked?:boolean;page:number;pageSize?:number;counts:Record<View,number>;rows:Row[]};
 type Packet={packet:RawHttpPacketDTO;expiresAt:string|null;request?:RequestSummary};
-type Props={compareFact?:string;endpoint:{host?:string;packet?:PacketStatus;id:string;method:string;normalizedPath:string};close:()=>void};
+type Props={initialVisits?:boolean;compareFact?:string;endpoint:{host?:string;packet?:PacketStatus;id:string;method:string;normalizedPath:string};close:()=>void};
 const control="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium disabled:opacity-50 dark:border-slate-700 aria-pressed:border-cyan-500 aria-pressed:text-cyan-600 dark:aria-pressed:text-cyan-400";
 const muted="text-slate-500 dark:text-slate-400";
 
@@ -63,7 +63,7 @@ function PasswordCheck({status}:{status?:string|null}){
   </p>;
 }
 
-function PacketDetail({row,url,endpoint}:{row:Row;url:string;endpoint:Props["endpoint"]}){
+export function PacketDetail({row,url,endpoint}:{row:Row;url:string;endpoint:Props["endpoint"]}){
   if("observedBy" in row && row.link){
     row={...row.link,expiresAt:row.link.expiresAt??undefined,state:"packet",request:{},endpoint:row.endpoint,
       passwordCheck:row.passwordCheck,occurredAt:row.occurredAt,httpStatus:row.httpStatus};
@@ -165,10 +165,10 @@ export function EndpointSnapshot({row,url,endpoint,preferRaw=false}:{row:Extract
   </div>;
 }
 
-export function EndpointPackets({endpoint,close,compareFact}:Props){
+export function EndpointPackets({endpoint,close,compareFact,initialVisits}:Props){
   const dialog=useRef<HTMLDialogElement>(null);
   const url="/api/v1/endpoints/"+encodeURIComponent(endpoint.id)+"/packets";
-  const [query,change]=useState(compareFact?"?view=samples&page=1&pageSize=10":"?page=1&pageSize=10");
+  const [query,change]=useState(compareFact?"?view=samples&page=1&pageSize=10":initialVisits?"?view=visits&page=1&pageSize=10":"?page=1&pageSize=10");
   const qs=new URLSearchParams(query);
   const page=Number(qs.get("page")||1);
   const pageSize=Number(qs.get("pageSize")||10);

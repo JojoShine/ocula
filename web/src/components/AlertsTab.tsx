@@ -1,9 +1,10 @@
 "use client";
 
+import { ArchivedLogs } from "./LogEvidence";
 import { AlertMailSettings } from "./AlertMailSettings";
 import { useReadOnly } from "@/lib/read-only";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { Activity, ArrowUpRight, BellRing, RefreshCw, Server, ShieldAlert, SlidersHorizontal } from "lucide-react";
 import { Input } from "./ui/Input";
 import { DataTable } from "./ui/DataTable";
@@ -14,7 +15,7 @@ import { labels, resources, type Limits } from "@/lib/host-history";
 const statuses = {active:"进行中",unlinked:"未关联事件",pending:"待确认",confirmed:"已确认",resolved:"已恢复"};
 const levels = {critical:"严重",high:"高危",medium:"中危",low:"低危"};
 type Row = {
-  id:string; deviceId?:string; monitorId?:string; title:string; name:string; severity:Severity; status:keyof typeof statuses;
+  archive?:"service"|"security"; id:string; deviceId?:string; monitorId?:string; title:string; name:string; severity:Severity; status:keyof typeof statuses;
   openedAt?:string; lastSeenAt:string; ackBy?:string; ackAt?:string; resolvedAt?:string;
 };
 type Result = {rows:Row[]; total:number; page:number; hostCount:number; serviceCount:number; apiCount:number; limits:Limits};
@@ -25,6 +26,8 @@ const button = "inline-flex items-center gap-1.5 rounded-lg border border-slate-
 
 export function AlertsTab({onDevice,onFact,onOpenFacts,onService,unlinked}:{unlinked?:boolean;onService:(id:string)=>void;onDevice:(id:string)=>void;onFact:(id:string)=>void;onOpenFacts?:()=>void}) {
   const readOnly = useReadOnly();
+  const dialog=useRef<HTMLDialogElement>(null);
+  const [evidence,openEvidence]=useState<Row>();
   const [source,choose] = useState("all");
   const [status,filter] = useState(unlinked?"unlinked":"active");
   const [page,turn] = useState(1);
@@ -119,11 +122,20 @@ export function AlertsTab({onDevice,onFact,onOpenFacts,onService,unlinked}:{unli
           <td><div className="flex flex-wrap justify-end gap-2 whitespace-nowrap">
             {!readOnly && (r.deviceId||r.monitorId) && r.status==="pending" && <button className={button} disabled={busy}
               onClick={()=>void submit({action:"ack",id:r.id},"告警已确认，恢复后将自动归档。")}>确认告警</button>}
+            {!readOnly&&r.archive&&<button className="text-cyan-700 dark:text-cyan-300" onClick={()=>{openEvidence(r);dialog.current?.showModal();}}>告警日志</button>}
             <button className="text-cyan-700 dark:text-cyan-300" onClick={()=>r.deviceId?onDevice(r.deviceId):r.monitorId?onService(r.monitorId):onFact(r.id)}>{r.deviceId?"查看主机":r.monitorId?"查看监控":"查看风险"}</button>
           </div></td>
         </tr>)}
       </DataTable>
       <Pagination label="告警分页" total={data.total} page={data.page} pageSize={size} onPageChange={turn} onPageSizeChange={n=>{resize(n);turn(1);}}/>
     </div> : !error && <p>读取告警中…</p>}
+    <dialog ref={dialog} aria-label="告警日志" onClose={()=>openEvidence(undefined)}
+      className="m-auto max-h-[85dvh] w-[min(56rem,95vw)] space-y-3 rounded-xl bg-white p-5 text-sm text-slate-900 backdrop:bg-black/60 dark:bg-slate-900 dark:text-slate-100">
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="font-semibold">{evidence?.name} · {evidence?.title}</h3>
+        <button className={button} onClick={()=>dialog.current?.close()}>关闭</button>
+      </div>
+      {evidence?.archive&&evidence.deviceId&&<ArchivedLogs key={evidence.id} agentId={evidence.deviceId.slice(6)} archive={evidence.archive} alertId={evidence.id}/>}
+    </dialog>
   </section>;
 }

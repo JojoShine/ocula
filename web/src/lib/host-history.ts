@@ -1,9 +1,10 @@
+import {alertKeys,securityLimit,securityLabels,serviceLabels} from "./host-security";
 import type { Prisma } from "@prisma/client";
 import { hostSnapshot, usage } from "./host-metrics";
 
 export const defaults = {cpu:90, memory:90, disk:90};
 export const resources = ["cpu", "memory", "disk"] as const;
-export const labels = {cpu:"CPU", memory:"内存", disk:"根分区", stale:"采集中断"};
+export const labels = {...securityLabels,...serviceLabels,cpu:"CPU", memory:"内存", disk:"根分区", stale:"采集中断"};
 export type Resource = typeof resources[number];
 export type Source = {agentId:string} | {sshId:string};
 export type Limits = Record<Resource,number>;
@@ -36,8 +37,29 @@ export async function recordHost(tx:Prisma.TransactionClient, source:Source, at:
   if (+rows[0].at !== +at) return;
   const limits = await tx.hostThreshold.findUnique({where:{id:1}}) ?? defaults;
   const active = await tx.hostAlert.findMany({where:{...source,resolvedAt:null}});
+  const captureAlerts:{id:string;metric:string}[]=[];
   const stale = active.find(a=>a.metric==="stale");
   if (stale) await tx.hostAlert.update({where:{id:stale.id},data:{resolvedAt:at}});
+  if("agentId" in source && (snapshot.security || snapshot.serviceLogs)){
+    const logs=snapshot.serviceLogs;
+    const values={...snapshot.security,...logs?.nginx,...logs?.docker};
+    for(const metric of alertKeys){
+      const value=values[metric];
+      if(value===undefined)continue;
+      const threshold=securityLimit(metric);
+      if(metric.startsWith("docker") && logs?.read!==logs?.total && value<threshold)continue;
+      const existing=active.find(a=>a.metric===metric);
+      if(existing){
+        if(value>=threshold)captureAlerts.push({id:existing.id,metric});
+        if(value<threshold)await tx.hostAlert.update({where:{id:existing.id},data:{resolvedAt:at}});
+        else if(value!==existing.value || +at- +existing.lastSeenAt>=60000)
+          await tx.hostAlert.update({where:{id:existing.id},data:{lastSeenAt:at,value}});
+      }else if(value>=threshold){
+        const alert=await tx.hostAlert.create({data:{...source,metric,value,threshold,openedAt:at,lastSeenAt:at}});
+        captureAlerts.push({id:alert.id,metric});
+      }
+    }
+  }
   for (const metric of resources) {
     const existing = active.find(a=>a.metric===metric);
     const threshold = limits[metric];
@@ -53,6 +75,7 @@ export async function recordHost(tx:Prisma.TransactionClient, source:Source, at:
       await tx.hostAlert.create({data:{...source,metric,threshold,value,openedAt:at,lastSeenAt:at}});
     }
   }
+  return captureAlerts;
 }
 
 export type Point = {time:number; samples:number} & Record<keyof ReturnType<typeof readings>,number|null>;

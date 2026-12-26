@@ -1,3 +1,4 @@
+import {securityDetail} from "@/lib/host-security";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { jsonError, parseJsonBody, requireAdminSession, requireReadSession, writeAuditLog } from "@/lib/api-auth";
@@ -39,13 +40,15 @@ export async function GET(req:Request) {
   const skip = (current-1)*pageSize;
   const incidents = total ? await prisma.hostAlert.findMany({
     where:hosts,skip,take:pageSize,orderBy:[{lastSeenAt:"desc"},{id:"asc"}],
-    include:{monitor:{select:{kind:true,name:true}},agent:{select:{name:true}},ssh:{select:{name:true}}},
+    include:{logEvidence:{where:{expiresAt:{gt:new Date()}},select:{slot:true},take:1},
+      monitor:{select:{kind:true,name:true}},agent:{select:{name:true}},ssh:{select:{name:true}}},
   }) : [];
   const rows = incidents.map(a=>({
+    archive:a.logEvidence.length?(a.metric.startsWith("nginx")||a.metric.startsWith("docker")?"service":"security"):undefined,
     id:a.id,monitorId:a.monitorId,deviceId:a.monitorId?undefined:a.agentId?"agent-"+a.agentId:"ssh-"+a.sshId,
     name:a.monitor ? a.monitor.name+" · "+a.monitor.kind.toUpperCase() : (a.agent?.name ?? a.ssh?.name)+" · "+(a.agentId?"探针":"SSH"),
     title:a.monitor ? (a.metric==="tls" ? "TLS 证书临近过期" : a.metric==="latency" ? "服务响应过慢" : a.monitor.kind.startsWith("snmp")?"SNMP 采集或接口异常":"服务不可用 · 连续 3 次检查失败") : a.metric==="stale" ? "主机采集中断 · 超过 "+a.threshold+" 秒未更新" :
-      labels[a.metric as keyof typeof labels]+"使用率过高 · "+a.value?.toFixed(1)+"% ≥ "+a.threshold+"%",
+      securityDetail(a.metric,a.value)??labels[a.metric as keyof typeof labels]+"使用率过高 · "+a.value?.toFixed(1)+"% ≥ "+a.threshold+"%",
     severity:a.monitor || a.metric==="stale"||a.metric==="disk"?"high":"medium",
     status:a.resolvedAt?"resolved":a.ackAt?"confirmed":"pending",
     lastSeenAt:a.lastSeenAt,openedAt:a.openedAt,resolvedAt:a.resolvedAt,ackBy:a.ackBy,ackAt:a.ackAt,

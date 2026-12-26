@@ -890,7 +890,10 @@ export function parseHarToIngestEvents(harInput: unknown): IngestEvent[] {
         : new Date().toISOString();
 
     const findings = Array.from(findingMap.values());
+    const responseContentType = (res?.content?.mimeType || res?.headers?.find(h=>h.name.toLowerCase()==="content-type")?.value || "")
+        .split(";")[0].trim().toLowerCase().slice(0,128);
     const securitySignals = detectWebSecuritySignals({
+      responseContentType,
       method: req.method.toUpperCase(),
       rawPath,
       query: queryPairs,
@@ -953,8 +956,7 @@ export function parseHarToIngestEvents(harInput: unknown): IngestEvent[] {
       sourceIp,
       actorHash,
       responseBytes,
-      responseContentType: (res?.content?.mimeType || res?.headers?.find(h=>h.name.toLowerCase()==="content-type")?.value || "")
-        .split(";")[0].trim().toLowerCase().slice(0,128),
+      responseContentType,
       responseDistinctPhoneCount: resBodyResult.distinctPhoneCount,
       idTokenSample,
       findings,

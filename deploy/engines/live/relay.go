@@ -109,46 +109,68 @@ type summary struct {
 	} `json:"http"`
 }
 
-func project(e event, c config) (summary, bool) {
-	if len(c.Routes) == 0 {
-		return projectRoute(e, c.route)
-	}
-	for _, r := range c.Routes {
-		if out, ok := projectRoute(e, r); ok {
-			return out, true
-		}
-	}
-	return summary{}, false
-}
-
-func projectRoute(e event, c route) (summary, bool) {
+// Attribute one outcome per EVE alert, even when several sites share a port.
+func project(e event, c config) (summary, string) {
 	var out summary
-	if e.Kind != "alert" || e.Alert.SID <= 0 || e.Alert.Severity < 1 || e.Alert.Severity > 4 ||
-		!(e.Src == c.Address && e.SourcePort == c.Port || e.Dst == c.Address && e.TargetPort == c.Port) {
-		return out, false
+	at, err := time.Parse("2006-01-02T15:04:05.999999-0700", e.Timestamp)
+	if err != nil {
+		at, err = time.Parse(time.RFC3339Nano, e.Timestamp)
+	}
+	if err != nil || e.Kind != "alert" || e.Alert.SID <= 0 || e.Alert.Severity < 1 || e.Alert.Severity > 4 {
+		return out, "invalid"
+	}
+	routes := c.Routes
+	if len(routes) == 0 {
+		routes = []route{c.route}
 	}
 	host := e.HTTP.Host
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
-	u, err := url.ParseRequestURI(e.HTTP.URL)
-	if err != nil || u.IsAbs() || !strings.EqualFold(host, c.Host) || strings.ContainsAny(u.Path, "\\%;") || !strings.HasPrefix(u.Path, "/") || (u.Path != "/" && path.Clean(u.Path) != strings.TrimSuffix(u.Path, "/")) {
-		return out, false
-	}
-	matched := false
-	for _, p := range c.Paths {
-		if (p == "/" && c.Dedicated) || (len(p) > 1 && p[0] == '/' && (u.Path == p || strings.HasPrefix(u.Path, p+"/"))) {
-			matched = true
-			break
+	reason := "address"
+	for _, r := range routes {
+		if e.Src != r.Address && e.Dst != r.Address {
+			continue
+		}
+		if reason == "address" {
+			reason = "port"
+		}
+		if !(e.Src == r.Address && e.SourcePort == r.Port || e.Dst == r.Address && e.TargetPort == r.Port) {
+			continue
+		}
+		if host == "" || e.HTTP.URL == "" {
+			return out, "protocol"
+		}
+		if !strings.EqualFold(host, r.Host) {
+			if reason != "path" {
+				reason = "domain"
+			}
+			continue
+		}
+		reason = "path"
+		u, err := url.ParseRequestURI(e.HTTP.URL)
+		if err != nil || u.IsAbs() || strings.ContainsAny(u.Path, "\\%;") || !strings.HasPrefix(u.Path, "/") || (u.Path != "/" && path.Clean(u.Path) != strings.TrimSuffix(u.Path, "/")) {
+			return out, reason
+		}
+		for _, p := range r.Paths {
+			if (p == "/" && r.Dedicated) || (len(p) > 1 && p[0] == '/' && (u.Path == p || strings.HasPrefix(u.Path, p+"/"))) {
+				// These ET signatures identify a Go user agent alone. Keep them
+				// visible as observations without feeding our own reports back.
+				if e.Alert.Severity >= 3 {
+					switch e.Alert.SID {
+					case 2024897, 2060251, 2060252:
+						return out, "client"
+					}
+				}
+				return summarize(e, r, at), ""
+			}
 		}
 	}
-	if !matched {
-		return out, false
-	}
-	at, err := time.Parse("2006-01-02T15:04:05.999999-0700", e.Timestamp)
-	if err != nil {
-		return out, false
-	}
+	return out, reason
+}
+
+func summarize(e event, c route, at time.Time) summary {
+	var out summary
 	out.Kind = "alert"
 	out.Timestamp = at.UTC().Format(time.RFC3339Nano)
 	out.Port = c.Port
@@ -162,7 +184,7 @@ func projectRoute(e event, c route) (summary, bool) {
 	if e.HTTP.Status >= 100 && e.HTTP.Status <= 599 {
 		out.HTTP.Status = e.HTTP.Status
 	}
-	return out, true
+	return out
 }
 
 func file(name string) []byte {
@@ -197,18 +219,23 @@ func main() {
 	}
 	client := http.Client{Timeout: 6 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	endpoint := endpointFor(c)
-	post := func(batch []summary) bool {
-		b, err := json.Marshal(batch)
+	request := func(url string, data any) (*http.Response, error) {
+		b, err := json.Marshal(data)
 		if err != nil {
-			return false
+			return nil, err
 		}
-		req, err := http.NewRequest("POST", endpoint, bytes.NewReader(b))
+		req, err := http.NewRequest("POST", url, bytes.NewReader(b))
 		if err != nil {
-			return false
+			return nil, err
 		}
 		req.Header.Set("Authorization", "Bearer "+key)
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := client.Do(req)
+		req.Header.Set("User-Agent", "Ocula-IDS-Relay/1.0")
+		return client.Do(req)
+	}
+	var added, duplicates atomic.Uint64
+	post := func(batch []summary) bool {
+		resp, err := request(endpoint, batch)
 		if err != nil {
 			return false
 		}
@@ -217,7 +244,12 @@ func main() {
 			return resp.StatusCode == 400
 		}
 		var ack struct{ Added, Duplicates int }
-		return resp.StatusCode == 200 && json.NewDecoder(resp.Body).Decode(&ack) == nil && ack.Added+ack.Duplicates == len(batch)
+		if resp.StatusCode != 200 || json.NewDecoder(resp.Body).Decode(&ack) != nil || ack.Added < 0 || ack.Duplicates < 0 || ack.Added+ack.Duplicates != len(batch) {
+			return false
+		}
+		added.Add(uint64(ack.Added))
+		duplicates.Add(uint64(ack.Duplicates))
+		return true
 	}
 	if len(os.Args) == 2 && os.Args[1] == "--check" {
 		// An empty batch authenticates but cannot create an alert.
@@ -238,7 +270,7 @@ func main() {
 	if os.Chmod(socket, 0620) != nil {
 		log.Fatal("socket permissions")
 	}
-	var dropped, sent, failed atomic.Uint64
+	var dropped, failed atomic.Uint64
 	queue := make(chan summary, 512)
 	go func() {
 		for range time.Tick(3 * time.Second) {
@@ -253,7 +285,6 @@ func main() {
 			ok := false
 			for i := 0; i < 3; i++ {
 				if post(batch) {
-					sent.Add(uint64(n))
 					ok = true
 					break
 				}
@@ -265,7 +296,24 @@ func main() {
 			}
 		}
 	}()
-	var excluded, invalid uint64
+	// Keep telemetry separate so a slow console cannot block the EVE reader or alert queue.
+	metrics := make(chan map[string]uint64, 1)
+	go func() {
+		for m := range metrics {
+			resp, err := request(endpoint+"&metrics=1", m)
+			if err != nil {
+				log.Print("metrics connection failed")
+				continue
+			}
+			resp.Body.Close()
+			if resp.StatusCode != 200 {
+				log.Printf("metrics rejected status=%d", resp.StatusCode)
+			}
+		}
+	}()
+	var last time.Time
+	counts := map[string]uint64{"started": uint64(time.Now().Unix()), "hits": 0, "client": 0, "protocol": 0, "domain": 0, "path": 0, "port": 0, "address": 0, "invalid": 0}
+	var excluded, malformed uint64
 	buf := make([]byte, 256<<10)
 	for {
 		n, _, err := conn.ReadFromUnix(buf)
@@ -274,16 +322,30 @@ func main() {
 		}
 		var e event
 		if json.Unmarshal(buf[:n], &e) != nil {
-			invalid++
+			malformed++
 			continue
 		}
 		switch e.Kind {
 		case "stats":
 			s := e.Stats
-			log.Printf("packets=%d kernel=%d kernelDrops=%d http=%d excluded=%d invalid=%d queued=%d sent=%d failures=%d lost=%d", s.Decoder.Packets, s.Capture.Packets, s.Capture.Drops, s.App.Tx.HTTP, excluded, invalid, len(queue), sent.Load(), failed.Load(), dropped.Load())
+			a, d := added.Load(), duplicates.Load()
+			log.Printf("packets=%d kernel=%d kernelDrops=%d http=%d hits=%d excluded=%d client=%d protocol=%d address=%d port=%d domain=%d path=%d invalid=%d malformed=%d queued=%d sent=%d added=%d duplicates=%d failures=%d lost=%d", s.Decoder.Packets, s.Capture.Packets, s.Capture.Drops, s.App.Tx.HTTP, counts["hits"], excluded, counts["client"], counts["protocol"], counts["address"], counts["port"], counts["domain"], counts["path"], counts["invalid"], malformed, len(queue), a+d, a, d, failed.Load(), dropped.Load())
+			if time.Since(last) >= time.Minute {
+				m := map[string]uint64{"packets": s.Decoder.Packets, "kernelDrops": s.Capture.Drops, "http": s.App.Tx.HTTP, "queued": uint64(len(queue)), "added": a, "duplicates": d, "failures": failed.Load(), "lost": dropped.Load(), "malformed": malformed}
+				for k, v := range counts {
+					m[k] = v
+				}
+				select {
+				case metrics <- m:
+					last = time.Now()
+				default:
+				}
+			}
 		case "alert":
-			item, ok := project(e, c)
-			if !ok {
+			counts["hits"]++
+			item, reason := project(e, c)
+			if reason != "" {
+				counts[reason]++
 				excluded++
 				continue
 			}

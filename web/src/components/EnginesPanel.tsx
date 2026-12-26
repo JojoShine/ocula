@@ -1,4 +1,5 @@
 "use client";
+import {SuricataMetrics} from "./SuricataMetrics";
 import {useEffect,useState,useRef} from "react";
 import {Server,ShieldCheck,RefreshCw} from "lucide-react";
 import {apiFetch,formatDateTime,formatTraffic} from "@/lib/ui-types";
@@ -190,22 +191,61 @@ export function EnginesPanel({onAlerts,onAgents}:{onAlerts:()=>void;onAgents?:()
       </div>
       <p className={muted}>{describe[k]}</p>
       <p className={muted}>可用版本 {pkg?.versions[k]??"—"} · 包内{ k==="zap"?"被动扫描器":k==="crowdsec"?"场景":"规则"} {amount(pkg?.counts[k])}</p>
-      <p className={muted}>运行版本 {row?.version??"—"} · 最近检查数量 {row?.installed?amount(row.rules):"—"}</p>
+      <p className={muted}>运行版本 {row?.version??"—"} · 已加载规则 {row?.installed?amount(row.rules):"—"}</p>
       {row?.installed&&<>
-        {k==="live"?<p className={muted}>{row.routes?portCount(row.routes)+" 个端口 · "+new Set(row.routes.map(r=>r.Iface)).size+" 张网卡":"请连接并检查采集范围"}</p>:<p className={muted}>最近检测 {row.at?formatDateTime(new Date(row.at*1000).toISOString()):"等待样本"} · 本批检查 {row.checked??"—"} / 命中 {row.alerts??"—"}</p>}
+        {k==="live"?<p className={muted}>{row.routes?portCount(row.routes)+" 个端口 · "+new Set(row.routes.map(r=>r.Iface)).size+" 张网卡":"请连接并检查采集范围"}</p>:<p className={muted}>检查快照 {row.at?formatDateTime(new Date(row.at*1000).toISOString()):"等待样本"} · 本批检查 {row.checked??"—"} / 命中 {row.alerts??"—"}</p>}
         <p className={muted}>{k==="live"?"传感器":"共享任务"}内存 {row.memory===null?"—":formatTraffic(row.memory)} · CPU 累计 {row.cpu===null?"—":(row.cpu/1e9).toFixed(1)+" 秒"}</p>
       </>}
     </label>;
   }
+  const status=data?.detector;
+  const batchKeys=engines.filter(k=>k!=="live").filter(k=>status?.batches?.[k]||data?.nodes.some(n=>n.row.key===k&&n.row.running));
+  const now=Date.now()/1000;
+  const when=(t?:number)=>t?formatDateTime(new Date(t*1000).toISOString()):"—";
+  const stale=!status||now-status.at>300;
   return <div className="space-y-4">
     <section className={panel}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="flex items-center gap-2 font-semibold"><Server size={16}/>检测引擎管理</h3>
         <div className="flex flex-wrap gap-2">
+          <button className={btn} disabled={busy} onClick={()=>load().catch(e=>fail(errorText(e)))}><RefreshCw size={13}/>刷新统计</button>
           {onAgents&&<button className={btn} onClick={onAgents}>配置过滤报文上报</button>}
           <button className={btn} onClick={onAlerts}>查看第三方告警</button>
         </div>
       </div>
+      {data&&batchKeys.length>0&&<div className="space-y-2">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <strong>本站批处理</strong>
+          <span className={muted}>最近回执 {when(status?.at)}</span>
+          {stale&&<span role="alert" className="text-amber-600">未收到近期回执，请检查定时任务</span>}
+          {!!data.paused&&status?.enabled.length!==0&&<span role="alert" className="text-amber-600">{data.paused} 台 Agent 上报暂停，请复核业务授权</span>}
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full whitespace-nowrap text-right text-xs tabular-nums">
+            <thead className={muted}><tr>{["引擎","输入状态","最近检测","本批检查 / 命中","累计检查","累计命中","已入库","待研判"].map((h,i)=>
+              <th key={h} className={"px-2 py-1 font-normal "+(i<2?"text-left":"")}>{h}</th>)}</tr></thead>
+            <tbody>{batchKeys.map(k=>{
+              const b=status?.batches?.[k],http=k==="crs"||k==="zap";
+              const last=http?status?.[k]?.at:b?.at;
+              const warning=stale?"状态待核实":!b?"等待统计":b.failed?"本轮处理失败":
+                http&&status.expired?"有报文过期":http&&status.queued?"有报文排队":
+                k==="suricata"?"离线文件":!last?"等待样本":now-last>600?(http?"近 10 分钟无在线样本":"检测批次延迟"):
+                !http&&!b.checked?"本批无访问":"已收到样本";
+              return <tr key={k} className="border-t border-slate-200 dark:border-slate-800">
+                <th className="px-2 py-2 text-left">{engineNames[k]}{b?.since&&<span className={"block font-normal "+muted}>{when(b.since)} 起</span>}</th>
+                <td className={"px-2 text-left "+(warning==="已收到样本"?"text-emerald-600 dark:text-emerald-400":k==="suricata"&&!b?.failed?"":"text-amber-600")}>{warning}</td>
+                <td className="px-2">{when(b?.at)}</td>
+                <td className="px-2">{amount(b?.checked)} / {amount(b?.alerts)}</td>
+                <td className="px-2">{amount(b?.totalChecked)}</td>
+                <td className="px-2">{amount(b?.totalHits)}</td>
+                <td className="px-2">{amount(data.alerts[k]??0)}</td>
+                <td className="px-2">{amount(data.pending[k]??0)}</td>
+              </tr>;
+            })}</tbody>
+          </table>
+        </div>
+        <p className={muted}>累计检查与命中从引擎名下方的时间起算，含重试。检查按访问或 HTTP 条目计，离线 PCAP 按文件计。入库与待研判按来源统计，含历史导入。无样本时请核对业务流量和上报授权。</p>
+      </div>}
       <p className={muted}>批处理引擎安装在控制台宿主机。实时 Suricata 单独安装在获授权的流量节点。检查环境和纳管不会重启服务。CRS 和 ZAP 的在线输入请在对应节点的「采集设置 → 报文上报」中授权。</p>
       <details className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
         <summary className="cursor-pointer font-medium">各引擎检测范围、规则数与命中情况</summary>
@@ -265,6 +305,7 @@ export function EnginesPanel({onAlerts,onAgents}:{onAlerts:()=>void;onAgents?:()
           <div className="mt-3">{card("suricata")}</div>
         </details>
       </div>
+      {liveRow?.installed&&!editor&&<SuricataMetrics target={target}/>}
       {liveRow?.routes&&!editor&&<details className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
         <summary className="cursor-pointer text-sm font-medium">实时采集范围 · {portCount(liveRow.routes)} 个端口{!result?"（上次检查）":""}</summary>
         <div className="mt-2 divide-y divide-slate-200 dark:divide-slate-800">
