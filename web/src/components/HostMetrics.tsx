@@ -205,12 +205,12 @@ export function HostMetrics({ item, onSelect }: { item: Item; onSelect?: () => v
     </span>
     <SystemInfo host={host}/>
     {item.advisory && item.advisory.total > 0 && <span
-      title={item.advisory.advisories.map(a => a.title).join("；")}
+      title={item.advisory.topTitle ?? undefined}
       className={"flex min-w-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium " + (item.advisory.highest === "critical" || item.advisory.highest === "high"
         ? "bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
         : "bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300")}>
       <AlertTriangle size={14} className="shrink-0"/>
-      <span className="truncate">{item.advisory.total} 项升级提醒 · {item.advisory.topTitle}</span>
+      <span className="truncate">{item.advisory.groupCount} 组升级提醒 · {item.advisory.topTitle}</span>
     </span>}
     <span className="grid grid-cols-3 gap-2 2xl:gap-3">
       <SummaryMeter title="CPU" pct={v.cpuPct} color="bg-cyan-500" total={value(v.cores, " 核")}/>

@@ -1,11 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Clock, Cpu, Database, RefreshCw, RotateCcw, Search, Server, ShieldAlert, ShieldCheck, Upload } from "lucide-react";
+import { AlertTriangle, ChevronDown, Clock, Cpu, Database, RefreshCw, RotateCcw, Search, Server, ShieldAlert, ShieldCheck, Upload } from "lucide-react";
 import { apiFetch, formatDateTime, type PaginationMeta } from "@/lib/ui-types";
 import { useReadOnly } from "@/lib/read-only";
 import { systemLabel } from "@/lib/host-metrics";
-import type { AdvisoryCategory, AdvisorySeverity, HostAdvisorySummary, HostSoftwareAudit } from "@/lib/host-advisories";
+import type { AdvisoryCategory, AdvisorySeverity, HostAdvisory, HostAdvisorySummary, HostSoftwareAudit } from "@/lib/host-advisories";
 import { Input } from "./ui/Input";
 import { Pagination } from "./ui/Pagination";
 import { Select } from "./ui/Select";
@@ -79,6 +79,74 @@ interface AuditResponse {
   rows: AuditRow[];
 }
 
+function AdvisoryGroup({ items }: { items: HostAdvisory[] }) {
+  const [open, setOpen] = useState(false);
+  const [page, setPage] = useState(1);
+  const first = items[0];
+  const matches = items.find(a => a.cveMatches)?.cveMatches;
+  const suggestions = items.filter(a => !a.componentId).length;
+  const levels = new Set(items.map(a => a.severity));
+  if (matches) levels.add(matches.highest);
+  const severity = severityStyle[levels.has("critical") ? "critical" : levels.has("high") ? "high" : levels.has("medium") ? "medium" : "low"];
+  const label = [
+    matches && `${matches.total} 条 CVE`,
+    suggestions > 0 && `${suggestions} 条升级建议`,
+  ].filter(Boolean).join(" · ");
+  const size = 5;
+  const current = Math.min(page, Math.ceil(items.length / size));
+  const visible = items.slice((current - 1) * size, current * size);
+  return <div>
+    <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
+      className="flex w-full flex-wrap items-center gap-2 rounded-lg px-2 py-3 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800/60">
+      <ChevronDown size={15} aria-hidden className={open ? "text-cyan-600" : "-rotate-90 text-slate-500"} />
+      <span className={"rounded px-2 py-0.5 font-medium " + severity.cls}>{severity.label}</span>
+      <strong className="break-all">{first.component}</strong>
+      <span className={muted}>{categoryLabel[first.category]}</span>
+      <span className="min-w-0 break-all font-mono">{first.currentVersion}</span>
+      {items.some(a => a.kev) && <span className="rounded bg-rose-600 px-1.5 py-0.5 text-white">在野利用</span>}
+      <span className="ml-auto font-medium text-cyan-700 dark:text-cyan-300">{label}</span>
+    </button>
+    {open && <div className="rounded-lg bg-slate-50 px-3 pb-2 dark:bg-slate-950/60">
+      {matches && matches.total > items.length - suggestions && <p className={muted + " pt-2"}>
+        共匹配 {matches.total} 条 CVE，按优先级展示前 {items.length - suggestions} 条明细。
+      </p>}
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-xs [overflow-wrap:anywhere]">
+          <thead className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
+            <tr>
+              <th className="w-16 py-2 pr-3 font-medium">级别</th>
+              <th className="py-2 pr-3 font-medium">风险与说明</th>
+              <th className="w-1/4 py-2 font-medium">建议升级目标</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+            {visible.map(a => {
+              const sev = severityStyle[a.severity];
+              return <tr key={a.id} className="align-top">
+                <td className="whitespace-nowrap py-2.5 pr-3">
+                  <span className={"inline-flex rounded px-2 py-0.5 font-medium " + sev.cls}>{sev.label}</span>
+                </td>
+                <td className="py-2.5 pr-3">
+                  <div className="font-medium text-slate-800 dark:text-slate-200">{a.title}</div>
+                  {a.cveIds && a.cveIds.length > 0 && <div className="mt-1 flex flex-wrap items-center gap-1">
+                    {a.kev && <span className="inline-flex rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">CISA KEV 在野利用</span>}
+                    {a.cveIds.filter(cve => !a.title.includes(cve)).map(cve => <span key={cve} className="inline-flex rounded bg-rose-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-rose-700 dark:text-rose-300">{cve}</span>)}
+                    {a.cvss !== undefined && <span className="inline-flex rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:bg-slate-800 dark:text-slate-300">CVSS {a.cvss.toFixed(1)}</span>}
+                  </div>}
+                  <div className={muted + " mt-0.5"}>{a.reason}</div>
+                </td>
+                <td className="py-2.5 font-medium text-cyan-700 dark:text-cyan-300">{a.recommendedVersion}</td>
+              </tr>;
+            })}
+          </tbody>
+        </table>
+      </div>
+      {items.length > size && <Pagination compact page={current} pageSize={size} total={items.length}
+        label={first.component + " 风险明细分页"} onPageChange={setPage} />}
+    </div>}
+  </div>;
+}
+
 function AdvisoryTable({
   summary,
   defaultPageSize = 5,
@@ -90,7 +158,14 @@ function AdvisoryTable({
 }) {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(defaultPageSize);
-  const total = summary.advisories.length;
+  const groups = new Map<string, HostAdvisory[]>();
+  for (const item of summary.advisories) {
+    const key = item.componentId ?? item.id;
+    const group = groups.get(key);
+    if (group) group.push(item);
+    else groups.set(key, [item]);
+  }
+  const total = groups.size;
 
   if (!total) {
     return <p className="inline-flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-300">
@@ -99,46 +174,11 @@ function AdvisoryTable({
   }
 
   const currentPage = Math.min(page, Math.max(1, Math.ceil(total / pageSize)));
-  const visible = summary.advisories.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const visible = Array.from(groups).slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
   return <div className="space-y-1">
-    <div className="overflow-x-auto">
-      <table className="w-full text-left text-xs">
-        <thead className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
-          <tr>
-            <th className="py-2 pr-3 font-medium">级别</th>
-            <th className="py-2 pr-3 font-medium">类型 / 组件</th>
-            <th className="py-2 pr-3 font-medium">当前版本</th>
-            <th className="py-2 pr-3 font-medium">风险与说明</th>
-            <th className="py-2 font-medium">建议升级目标</th>
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-          {visible.map(a => {
-            const sev = severityStyle[a.severity];
-            return <tr key={a.id} className="align-top">
-              <td className="whitespace-nowrap py-2.5 pr-3">
-                <span className={"inline-flex rounded px-2 py-0.5 font-medium " + sev.cls}>{sev.label}</span>
-              </td>
-              <td className="whitespace-nowrap py-2.5 pr-3">
-                <div className="font-medium text-slate-900 dark:text-slate-100">{a.component}</div>
-                <div className={muted}>{categoryLabel[a.category]}</div>
-              </td>
-              <td className="max-w-52 break-all py-2.5 pr-3 font-mono text-[11px]">{a.currentVersion}</td>
-              <td className="min-w-56 py-2.5 pr-3">
-                <div className="font-medium text-slate-800 dark:text-slate-200">{a.title}</div>
-                {a.cveIds && a.cveIds.length > 0 && <div className="mt-1 flex flex-wrap items-center gap-1">
-                  {a.kev && <span className="inline-flex rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">CISA KEV 在野利用</span>}
-                  {a.cveIds.map(cve => <span key={cve} className="inline-flex rounded bg-rose-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-rose-700 dark:text-rose-300">{cve}</span>)}
-                  {a.cvss !== undefined && <span className="inline-flex rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:bg-slate-800 dark:text-slate-300">CVSS {a.cvss.toFixed(1)}</span>}
-                </div>}
-                <div className={muted + " mt-0.5"}>{a.reason}</div>
-              </td>
-              <td className="min-w-44 py-2.5 font-medium text-cyan-700 dark:text-cyan-300">{a.recommendedVersion}</td>
-            </tr>;
-          })}
-        </tbody>
-      </table>
+    <div className="divide-y divide-slate-200 dark:divide-slate-800">
+      {visible.map(([key, items]) => <AdvisoryGroup key={key} items={items} />)}
     </div>
     {(total > defaultPageSize || pageSize !== defaultPageSize) && (
       <Pagination
@@ -222,11 +262,11 @@ export function HostSoftwareCard({
 
   return <section className={panel + " space-y-3"}>
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <ShieldAlert size={16} className={summary?.total ? "text-amber-600 dark:text-amber-400" : "text-cyan-600"} />
         <h3 className="font-medium">系统固件与中间件版本审计</h3>
         {summary?.virtualization && <span className="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">{summary.virtualization}</span>}
-        {summary && summary.total > 0 && <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300">{summary.total} 项升级建议</span>}
+        {summary && summary.total > 0 && <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300">{summary.groupCount} 组升级提醒</span>}
       </div>
       {sshId && !readOnly && <button type="button" className={button} disabled={busy || !canAudit} onClick={() => void runAudit()}>
         <RefreshCw size={13} className={busy ? "animate-spin" : ""} />
@@ -559,7 +599,7 @@ export function HostVersionsPanel({
                   <span className="font-mono text-xs text-slate-500 dark:text-slate-400">{r.source}</span>
                   {r.summary.virtualization && <span className="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">{r.summary.virtualization}</span>}
                   {r.summary.total > 0 ? <span className={"inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium " + (r.summary.highest === "critical" || r.summary.highest === "high" ? "bg-rose-500/10 text-rose-700 dark:text-rose-300" : "bg-amber-500/15 text-amber-700 dark:text-amber-300")}>
-                    <AlertTriangle size={12} />{r.summary.total} 项升级提醒
+                    <AlertTriangle size={12} />{r.summary.groupCount} 组升级提醒
                   </span> : <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-xs text-emerald-700 dark:text-emerald-300">
                     <ShieldCheck size={12} />暂无风险
                   </span>}

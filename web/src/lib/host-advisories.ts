@@ -43,6 +43,8 @@ export type HostSoftwareAudit = z.infer<typeof hostSoftwareAuditSchema>;
 
 export interface HostAdvisory {
   id: string;
+  componentId?: string;
+  cveMatches?: { total: number; highest: AdvisorySeverity };
   category: AdvisoryCategory;
   severity: AdvisorySeverity;
   component: string;
@@ -59,6 +61,7 @@ export interface HostAdvisory {
 
 export interface HostAdvisorySummary {
   total: number;
+  groupCount: number;
   highest: AdvisorySeverity | null;
   counts: Record<AdvisorySeverity, number>;
   topTitle: string | null;
@@ -105,6 +108,10 @@ function isVirtualHost(virt?: string, product?: string, vendor?: string): boolea
   return /(kvm|qemu|vmware|virtualbox|hyper-v|xen|bochs|openstack|aliyun|ecs|cloud)/.test(text);
 }
 
+function componentKey(comp: SoftwareComponent) {
+  return `${comp.source}:${comp.name.toLowerCase()}:${comp.version}:${comp.detail ?? ""}`;
+}
+
 function evaluateMiddleware(comp: SoftwareComponent, nowYear: number): HostAdvisory | null {
   const name = comp.name.toLowerCase();
   const ver = comp.version;
@@ -112,7 +119,7 @@ function evaluateMiddleware(comp: SoftwareComponent, nowYear: number): HostAdvis
   const srcLabel = comp.source === "container" ? `容器 ${comp.detail ?? ""}`.trim() : comp.source === "package" ? "系统包" : "宿主机";
   const current = `${ver}（${srcLabel}）`;
   const source = comp.source;
-  const idPrefix = `${comp.source}:${name}:${ver}:${comp.detail ?? ""}`;
+  const idPrefix = componentKey(comp);
 
   if (name === "nginx" && sem) {
     if (versionLt(sem, [1, 24, 0])) {
@@ -359,14 +366,19 @@ function evaluateMiddlewareCves(comp: SoftwareComponent, catalog: AdvisoryCatalo
     (b.cvss ?? 0) - (a.cvss ?? 0) ||
     b.cveId.localeCompare(a.cveId)
   );
-  const top = ranked.slice(0, 15);
+  const componentId = componentKey(comp);
+  const highest = ranked.reduce((level, r) =>
+    severityRank[r.severity] < severityRank[level] ? r.severity : level, ranked[0].severity);
 
-  return top.map(rule => {
+  // Keep the response bounded, but count all matches before trimming the detail list.
+  return ranked.slice(0, 15).map((rule, index) => {
     const buildNote = isDistroPkg && comp.builtAt && rule.published && comp.builtAt < rule.published
       ? `（该发行版包构建于 ${comp.builtAt}，早于漏洞披露日 ${rule.published}，未包含回溯补丁）`
       : "";
     return {
-      id: `cve:${comp.source}:${name}:${ver}:${comp.detail ?? ""}:${rule.cveId}`,
+      id: `cve:${componentId}:${rule.cveId}`,
+      componentId,
+      ...(index === 0 ? { cveMatches: { total: ranked.length, highest } } : {}),
       category: cat,
       severity: rule.severity,
       component: compLabel,
@@ -629,10 +641,16 @@ export function evaluateHostAdvisories(
     a.component.localeCompare(b.component)
   );
   const counts: Record<AdvisorySeverity, number> = { critical: 0, high: 0, medium: 0, low: 0 };
-  for (const a of advisories) counts[a.severity]++;
+  let highest: AdvisorySeverity | null = null;
+  for (const a of advisories) {
+    counts[a.severity]++;
+    const level = a.cveMatches?.highest ?? a.severity;
+    if (!highest || severityRank[level] < severityRank[highest]) highest = level;
+  }
   return {
     total: advisories.length,
-    highest: advisories[0]?.severity ?? null,
+    groupCount: new Set(advisories.map(a => a.componentId ?? a.id)).size,
+    highest,
     counts,
     topTitle: advisories[0]?.title ?? null,
     auditedAt: audit?.auditedAt ?? null,
