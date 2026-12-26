@@ -1,5 +1,6 @@
 "use client";
 
+import {healthEndpoint} from "@/lib/endpoint-kind";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowLeft, Boxes, ChevronRight, Plus, RefreshCw, Server, Workflow, X } from "lucide-react";
 import type { Business, BusinessRule, Inventory } from "@/lib/business";
@@ -446,10 +447,10 @@ export function BusinessTab({topology,switchView,initialScope="",onIncidents,onR
           <Input className="sm:w-72" aria-label="搜索业务接口" placeholder="搜索域名、方法或路径" value={query} onChange={e=>{search(e.target.value);turn(1);}}/>
         </div>
         <p className={muted}>手动指定优先，其次匹配条件更多的规则，再比较路径长度。不同系统同等匹配时留待认领。选择“按规则匹配”并应用可取消手动指定。</p>
-        <DataTable pagination={{page:current,pageSize:size,total:data.total}} label="业务接口列表" header={<><th>接口</th><th>归属</th><th>累计访问</th><th>风险</th><th className="text-right">调整归属</th></>}>
+        <DataTable pagination={{page:current,pageSize:size,total:data.total}} label="业务接口列表" header={<><th>接口</th><th>归属</th><th>累计访问（含探测）</th><th>风险</th><th className="text-right">调整归属</th></>}>
           {loaded!==request ? <tr><td colSpan={5}>正在读取接口…</td></tr> : !data.rows.length && <tr><td colSpan={5} className="text-center">当前条件下暂无接口</td></tr>}
           {loaded===request && data.rows.map(r=><tr key={r.id}>
-            <td className="min-w-48 break-all"><span className="font-mono text-xs">{r.method} {r.normalizedPath}</span>
+            <td className="min-w-48 break-all"><span className="font-mono text-xs">{r.method} {r.normalizedPath}</span>{healthEndpoint(r)&&<span className={muted}> · 健康检查</span>}
               <div className={muted}>{r.host}{r.ports && r.ports.length>1?" · 合并端口 "+r.ports.map(p=>p||"未标").join(" / "):r.observedPort?":"+r.observedPort:" · 端口未记录"}</div></td>
             <td className="min-w-28 break-all">{groups.find(g=>g.id===r.assigned)?.name??"待认领"}<div className={muted}>{r.reason}</div></td>
             <td>{r.hitCount.toLocaleString()}</td><td>{r.risks}</td>

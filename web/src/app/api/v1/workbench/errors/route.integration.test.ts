@@ -7,6 +7,8 @@ import { GET as scope } from "../scope/route";
 import { GET as network } from "../../network/route";
 import { GET as health } from "../../businesses/route";
 import {GET} from "./route";
+import {GET as behavior} from "../../behavior/route";
+import {GET as assets} from "../../assets/route";
 
 it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("ranks server errors independently from volume and keeps evidence scoped to the original visit",async()=>{
   const db=new URL(process.env.DATABASE_URL!);
@@ -35,7 +37,7 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("ranks server errors independentl
     await prisma.apiVisit.createMany({data:[hit(wire.id,500,1000),hit(log.id,500,1000,true),failure,
       hit(wire.id,200,2400),hit(other.id,504,0),hit(img.id,503,1200),hit(other.id,500,300000),hit(other.id,500,-1),
       hit(log.id,502,2000,true,randomUUID())]});
-    const packet=await prisma.endpointSample.create({data:{id:randomUUID(),endpointId:wire.id,agentId:uid,
+    const packet=await prisma.endpointSample.create({data:{id:"sample_"+randomUUID(),endpointId:wire.id,agentId:uid,
       visitId:failure.id,occurredAt:failure.occurredAt,httpStatus:502,authType:"none",expiresAt:new Date(Date.now()+60000),ciphertext:"fixture"}});
     const node=await (await read("&agent="+uid)).json();
     expect(node.codes).toEqual([[500,2],[502,1]]);
@@ -79,10 +81,19 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("ranks server errors independentl
       hit(wire.id,500,at-ms),hit(log.id,500,at-Math.floor(ms/1000)*1000,true),
     ])});
     const request=(query:string)=>new Request("http://localhost/?"+query,{headers:{cookie}});
+    const probe=await add(domain.id,"/shop/api/healthz");
+    await prisma.apiVisit.createMany({data:[
+      hit(probe.id,503,at-now),
+      {...hit(wire.id,500,at-now),trafficClass:"health",actor:"probe"},
+    ]});
     const live=await (await health(request("health=1&view=list&q="+uid))).json();
     const systemRow=live.systems.find((s:{id:string})=>s.id===system.id);
+    expect(systemRow.apis).toBe(2);
+    expect((await (await assets(request("search="+uid))).json()).assets).toMatchObject([
+      {endpointsCount:2,resourceCounts:{health:1}}]);
     expect(systemRow.current).toMatchObject({requests:43,known:43,failures:43});
     const history=await (await scope(request("hours=1&business="+system.id))).json();
+    expect(history.apiCount).toBe(2);
     expect(history.total).toMatchObject({requests:43,known:43,failures:43,bytes:43*276});
     const chart=await (await network(request("hours=1&agentId="+uid))).json();
     expect(chart.points.reduce((n:number,p:{server:number})=>n+p.server,0)).toBe(43);
@@ -90,6 +101,16 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("ranks server errors independentl
     expect(await (await GET(request(query))).json()).toMatchObject({failures:43,possible:43,total:1});
     expect(await (await GET(request(query+"&view=raw"))).json()).toMatchObject({failures:86,possible:43,total:2});
     expect(await (await GET(request(query+"&endpoint="+wire.id+"&page=6"))).json()).toMatchObject({total:43,page:6,totalPages:6});
+    const api="view=resources&kind=api&assetId="+domain.id;
+    const paths=async(q:string)=>(await (await assets(request(api+q))).json()).rows.map((r:{normalizedPath:string})=>r.normalizedPath);
+    expect((await paths("")).sort()).toEqual(["/else","/shop/a"]);
+    expect(await paths("&usage=health&packet=")).toEqual(["/shop/api/healthz"]);
+    const list=async(q:string)=>(await (await behavior(request("days=1&q="+uid+q))).json()).endpoints;
+    expect(await list("")).toMatchObject([{requests:43}]);
+    expect(await list("&usage=health")).toHaveLength(2);
+    const detail=async(q:string)=>(await (await behavior(request("endpointId="+wire.id+q))).json());
+    expect(await detail("")).toMatchObject({requests:43,actors:[],nodes:[{requests:43}]});
+    expect(await detail("&usage=health")).toMatchObject({requests:1,actors:[{name:"probe"}],nodes:[{requests:1}]});
     await prisma.asset.update({where:{id:domain.id},data:{inventoryExcluded:true}});
     expect((await (await read("&endpoint="+wire.id)).json()).total).toBe(0);
   }finally{

@@ -1,5 +1,11 @@
 export const STATIC_EXTENSION = /\.(?:[cm]?js|css|png|jpe?g|webp|avif|svg|gif|ico|bmp|woff2?|ttf|otf|eot|wasm)$/i;
 
+// Match whole probe routes only. A shared login page is classified per visit.
+export const healthPath=/^\/(?:(?:[^/?#]+\/)*(?:healthz?|readyz|livez)|ready|live|ping)\/?$/i;
+export function healthEndpoint(e:{method:string;normalizedPath:string}) {
+  return (e.method==="GET" || e.method==="HEAD") && healthPath.test(e.normalizedPath);
+}
+
 export const resourceLabels = {
   api:"API 接口", static:"静态资源", page:"网页", file:"文件", missing:"未证实路径",
 };

@@ -3,6 +3,7 @@
 import { samePageScope } from "@/lib/pagination";
 import { useEffect, useState } from "react";
 import { MapPin, Search } from "lucide-react";
+import { Select } from "@/components/ui/Select";
 import { Input } from "@/components/ui/Input";
 import { MethodBadge } from "@/components/ui/MethodBadge";
 import { Pagination, PageViewport, usePageData } from "@/components/ui/Pagination";
@@ -80,10 +81,11 @@ function address(e: Endpoint) {
   return e.host + (e.observedPort ? ":" + e.observedPort : "");
 }
 
-export function BehaviorDetail({ endpointId, endpoint, range, onSelectFact, sample }: { sample?: BehaviorSample; endpointId: string; endpoint?: Endpoint; range?: number; onSelectFact?: (id: string) => void }) {
+export function BehaviorDetail({ endpointId, endpoint, range, onSelectFact, sample, usage="business" }: { usage?:string; sample?: BehaviorSample; endpointId: string; endpoint?: Endpoint; range?: number; onSelectFact?: (id: string) => void }) {
   const [local, setLocal] = useState(1);
   const days = range ?? local;
-  const state = useBehavior<Detail>(`endpointId=${encodeURIComponent(endpointId)}&days=${days}`, sample?.detail);
+  const health=usage==="health";
+  const state = useBehavior<Detail>(`endpointId=${encodeURIComponent(endpointId)}&days=${days}&usage=${usage}`, sample?.detail);
   const d = state?.data;
   if (!d) return <p role="status" className={panel + " flex-1 p-5 " + muted}>{state?.error || "读取访问统计中…"}</p>;
   const max = Math.max(1, ...d.trend.flatMap(t => [t.requests, t.median || 0]));
@@ -108,7 +110,7 @@ export function BehaviorDetail({ endpointId, endpoint, range, onSelectFact, samp
     </details>}
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="font-semibold">访问趋势</h3>{!range && <Range days={days} change={setLocal} />}
-      <span className={muted}>{!d.mature ? "观察期 · 未满 7 天" : !d.ref ? "同期需满 3 天、6 个有效窗口" : "已建立同期基线"}</span>
+      <span className={muted}>{health ? "健康检查 · 不计入用户基线" : !d.mature ? "观察期 · 未满 7 天" : !d.ref ? "同期需满 3 天、6 个有效窗口" : "已建立同期基线"}</span>
     </div>
     <div className="grid grid-cols-2 gap-3 rounded-lg bg-slate-50 p-3 sm:grid-cols-3 xl:grid-cols-5 dark:bg-slate-800/40">
       {[
@@ -124,10 +126,10 @@ export function BehaviorDetail({ endpointId, endpoint, range, onSelectFact, samp
         </div>
       ))}
     </div>
-    <p className={accent}>最近 5 分钟可比用户请求 {d.current} 次{d.ref && ` · 近 ${d.ref.days} 天同期中位数 ${d.ref.median} 次（${d.ref.samples} 天） · ${(d.current / d.ref.median).toFixed(1)} 倍`}</p>
+    {!health && <p className={accent}>最近 5 分钟可比用户请求 {d.current} 次{d.ref && ` · 近 ${d.ref.days} 天同期中位数 ${d.ref.median} 次（${d.ref.samples} 天） · ${(d.current / d.ref.median).toFixed(1)} 倍`}</p>}
     <div className={muted}>
       <div className="flex flex-wrap justify-between gap-2"><span>每 {days === 1 ? "小时" : days === 7 ? "6 小时" : "天"}请求数 · 上限 {max}</span>
-        <span><b className={accent}>■ 可比用户请求</b>　<b className="text-amber-600 dark:text-amber-300">━ 同期中位数</b>　<b className="text-rose-500">■ 异常</b></span>
+        {health ? <span className={accent}>■ 健康检查</span> : <span><b className={accent}>■ 可比用户请求</b>　<b className="text-amber-600 dark:text-amber-300">━ 同期中位数</b>　<b className="text-rose-500">■ 异常</b></span>}
       </div>
       <div className="my-2 flex h-32 items-end gap-1 border-y border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950/50">
         {d.trend.map(t => <div key={t.time} className="relative flex h-full flex-1 items-end hover:bg-slate-400/15"
@@ -157,8 +159,9 @@ export function BehaviorTab({ onSelectFact, sample, initialEndpoint }: { initial
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
+  const [usage,setUsage]=useState("business");
   const [selected, setSelected] = useState(initialEndpoint ?? "");
-  const query = `days=${days}&page=${page}&pageSize=${pageSize}&q=${encodeURIComponent(search)}`;
+  const query = `days=${days}&usage=${usage}&page=${page}&pageSize=${pageSize}&q=${encodeURIComponent(search)}`;
   const state = useBehavior<{ endpoints: Endpoint[] }>(query, sample?.list);
   const rows = state?.data?.endpoints;
   useEffect(() => { if (page > 1 && rows?.length === 0) setPage(1); }, [page, rows]);
@@ -169,11 +172,14 @@ export function BehaviorTab({ onSelectFact, sample, initialEndpoint }: { initial
         <Input value={search} placeholder="搜索域名或接口路径" aria-label="搜索域名或接口路径"
           leftIcon={<Search size={16} />} containerClassName="sm:w-72" maxLength={128}
           onChange={e => { setSearch(e.target.value); setPage(1); }} />
-        {!sample && <button aria-expanded={reads} className={"rounded-lg border px-3 py-2 text-xs "+accent} onClick={()=>toggle(!reads)}>{reads?"收起":"查看"}集中读取、分批读取与下载</button>}
+        {!sample && <Select size="sm" ariaLabel="访问类型" className="w-36" value={usage}
+          options={[{value:"business",label:"业务访问"},{value:"health",label:"健康检查"}]}
+          onChange={value=>{setUsage(value);setSelected("");setPage(1);toggle(false);}}/>}
+        {!sample && usage==="business" && <button aria-expanded={reads} className={"rounded-lg border px-3 py-2 text-xs "+accent} onClick={()=>toggle(!reads)}>{reads?"收起":"查看"}集中读取、分批读取与下载</button>}
         <Range days={days} change={n => { setDays(n); setPage(1); }} />
       </div>
       {reads && !sample && <Reads key={days} days={days} select={q=>{setSearch(q);setSelected("");setPage(1);toggle(false);}}/>}
-      <p className={muted + " shrink-0 px-1 leading-5"}>统计公网及暴露范围未知接口，包含统一 Agent 合并的访问日志，排除回放。按工作日、周末分组，优先比较近 7 天同时段，样本不足时扩至 30 天。匿名主体按 IP 统计。</p>
+      <p className={muted + " shrink-0 px-1 leading-5"}>{usage==="health"?"包含专用健康检查接口及共用页面上已识别的探测请求。":"业务访问不含健康检查。"}统计公网及暴露范围未知接口，包含统一 Agent 合并的访问日志，排除回放。按工作日、周末分组，优先比较近 7 天同时段，样本不足时扩至 30 天。匿名主体按 IP 统计。</p>
       {!rows?.length ? (
         <div role="status" className={panel + " border-dashed p-8 text-center " + muted}>
           {state?.error || (!rows ? "加载接口中…" : "所选时段暂无匹配的实时流量。")}
@@ -210,7 +216,7 @@ export function BehaviorTab({ onSelectFact, sample, initialEndpoint }: { initial
               onPageChange={setPage} onPageSizeChange={setPageSize} />
           </div>
           {current ? <div key={current.id} className="min-w-0 flex-1 lg:overflow-y-auto">
-            <BehaviorDetail sample={sample} endpointId={current.id} endpoint={current} range={days} onSelectFact={onSelectFact} />
+            <BehaviorDetail usage={usage} sample={sample} endpointId={current.id} endpoint={current} range={days} onSelectFact={onSelectFact} />
           </div> : <div className={panel+" flex flex-1 items-center justify-center border-dashed p-8 "+muted}>
             请选择一个接口查看访问趋势和来源分布
           </div>}

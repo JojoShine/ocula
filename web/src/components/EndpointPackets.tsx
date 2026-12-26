@@ -1,6 +1,7 @@
 "use client";
 
 import {useEffect,useRef,useState} from "react";
+import {healthEndpoint} from "@/lib/endpoint-kind";
 import {missingLabels} from "@/lib/packet-state";
 import type {PacketStatus} from "@/lib/packet-coverage";
 import {X} from "lucide-react";
@@ -13,7 +14,7 @@ const tabs={packets:"留存报文",samples:"普通采样",evidence:"风险证据
 const labels={packet:"脱敏报文",fields:"业务字段",...missingLabels};
 type View=keyof typeof tabs;
 type Row={passwordCheck?:string|null;id:string;occurredAt:string;httpStatus:number|null;endpoint:{observedPort:number}}&(
-  {observedBy:string[];backendPath?:string|null;backendPort?:number|null;link?:{id:string;expiresAt:string|null;rule:string;authType:string;agent:{name:string}|null;fullRaw?:boolean};bytes:number;sensitive:number;incomplete:boolean}|
+  {observedBy:string[];trafficClass:string;backendPath?:string|null;backendPort?:number|null;link?:{id:string;expiresAt:string|null;rule:string;authType:string;agent:{name:string}|null;fullRaw?:boolean};bytes:number;sensitive:number;incomplete:boolean}|
   {state:keyof typeof labels;authType:string;rule:string;agent:{name:string}|null;expiresAt?:string;fullRaw?:boolean;
    request?:RequestSummary});
 type RequestSummary={headerKeys?:string[];queryKeys?:string[];bodyPreview?:{shape?:string}};
@@ -217,6 +218,7 @@ export function EndpointPackets({endpoint,close,compareFact}:Props){
           <button className="flex w-full flex-wrap items-center gap-3 p-4 text-left hover:text-cyan-600" aria-expanded={selected===row.id}
             onClick={()=>pick(selected===row.id?"":row.id)}>
             <span className="font-mono">{formatDateTime(row.occurredAt)}</span>
+            {"trafficClass" in row && <span className={muted}>{row.trafficClass==="health"||healthEndpoint(endpoint)?"健康检查":"业务访问"}</span>}
             <span>HTTP {row.httpStatus??"—"}</span><span className={muted}>{"backendPath" in row && row.backendPath
               ? "入口 "+endpoint.normalizedPath+" → 后端 :"+row.backendPort+" "+row.backendPath
               : row.endpoint.observedPort?"观测端口 "+row.endpoint.observedPort:"入口未显式指定端口"}</span>

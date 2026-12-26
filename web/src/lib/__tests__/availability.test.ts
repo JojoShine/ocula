@@ -41,7 +41,7 @@ it("evaluates HTTP status ranges, JSON path assertions, query params and custom 
   expect(monitorConfig.safeParse({method:"POST",query:"ping=1",headers:{"X-Key":"abc"},expectStatus:"200",expectBody:"UP",jsonPath:"status",jsonValue:"UP",maxLatencyMs:1500,tlsWarnDays:15}).success).toBe(true);
 
   const server = createServer((req, res) => {
-    const okHeader = req.headers["x-probe"] === "ocula";
+    const okHeader = req.headers["x-probe"] === "ocula" && req.headers["user-agent"] === "Ocula-HealthCheck/1.0";
     const okQuery = req.url === "/health?mode=deep";
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ code: okHeader && okQuery ? 0 : 500, status: okHeader && okQuery ? "UP" : "BAD" }));

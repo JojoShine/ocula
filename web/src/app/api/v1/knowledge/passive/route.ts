@@ -1,3 +1,4 @@
+import {attackOrigin} from "@/lib/attack-origin";
 import {requireReadSession} from "@/lib/api-auth";
 import {entriesOf,latest} from "@/lib/knowledge";
 import {componentInventory,indexChecks,passiveSignals,stage} from "@/lib/passive-analysis";
@@ -20,7 +21,7 @@ export async function GET(req:Request){
              count(*) FILTER (WHERE o.outcome='impact')::int AS impact
       FROM "AttackObservation" o JOIN "Asset" a ON a.id=o."assetId"
       LEFT JOIN "FactEvidence" e ON e.id=o."evidenceId" LEFT JOIN "RiskFact" f ON f.id=e."factId"
-      WHERE o."sourceKind"='agent' AND NOT a."inventoryExcluded" AND a.status <> 'ignored'
+      WHERE o."sourceKind"='agent' AND NOT a."inventoryExcluded" ${attackOrigin()} AND a.status <> 'ignored'
         AND o."occurredAt" BETWEEN CURRENT_TIMESTAMP - INTERVAL '24 hours' AND CURRENT_TIMESTAMP
         AND (o."evidenceId" IS NULL OR (e."excludedAt" IS NULL AND f."excludedAt" IS NULL AND f.status <> 'false_positive'))`,
   ]);

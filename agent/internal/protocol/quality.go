@@ -23,7 +23,7 @@ func ClientFamily(ua string) string {
 		class string
 		names []string
 	}{
-		{"probe", []string{"kube-probe", "elb-healthchecker", "googlehc", "prometheus"}},
+		{"probe", []string{"ocula-healthcheck", "kube-probe", "elb-healthchecker", "googlehc", "prometheus"}},
 		{"scheduled", []string{"cron", "quartz", "xxl-job", "kube-cronjob", "airflow"}},
 		{"service", []string{"grpc", "grpc-go", "java", "go-http-client", "okhttp", "apache-httpclient"}},
 		{"browser", []string{"mozilla", "micromessenger", "dalvik"}},

@@ -1,3 +1,4 @@
+import {attackOrigin} from "@/lib/attack-origin";
 import { pendingGroups } from "@/lib/external-triage";
 import { apiTotals } from "@/lib/api-routing";
 import { requireReadSession } from "@/lib/api-auth";
@@ -53,7 +54,7 @@ export async function GET(req:Request) {
         count(*) FILTER (WHERE o.outcome='blocked')::int AS blocked,
         count(*) FILTER (WHERE o.outcome='impact')::int AS impacts
       FROM "AttackObservation" o JOIN "Asset" a ON a.id=o."assetId"
-      WHERE NOT a."inventoryExcluded" AND o."occurredAt" BETWEEN ${range.gte} AND ${now}
+      WHERE NOT a."inventoryExcluded" ${attackOrigin()} AND o."occurredAt" BETWEEN ${range.gte} AND ${now}
       GROUP BY 1`,
     prisma.riskFact.groupBy({by:["status","severity"],where:ACTIONABLE_FACT_WHERE,_count:true}),
     pendingGroups(prisma),

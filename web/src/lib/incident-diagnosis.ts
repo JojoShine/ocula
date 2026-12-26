@@ -1,3 +1,4 @@
+import {businessVisit} from "@/lib/health-checks";
 import { countedErrors,serverErrorPairs } from "@/lib/server-error-pairs";
 import { networkMonitorKinds } from "@/lib/availability";
 import { Prisma, type Incident } from "@prisma/client";
@@ -28,7 +29,7 @@ async function requestTrend(businessId:string,at:number) {
         count(*)::int AS requests,count("httpStatus")::int AS known,
         count(*) FILTER (WHERE "httpStatus" BETWEEN 500 AND 599)::int AS failures,
         sum(sensitive)::float8 AS sensitive,sum(bytes)::float8 AS bytes
-      FROM "ApiVisit" v WHERE "occurredAt" > ${new Date(at-2*windowMs)} AND "occurredAt" <= ${new Date(at)} ${countedErrors(pairs)}
+      FROM "ApiVisit" v WHERE ${businessVisit} AND "occurredAt" > ${new Date(at-2*windowMs)} AND "occurredAt" <= ${new Date(at)} ${countedErrors(pairs)}
       GROUP BY 1,2`,
   ]);
   const groups=systems.map(s=>({id:s.id,rules:businessRule.array().parse(s.rules)}));

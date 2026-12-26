@@ -5,6 +5,7 @@ import dynamic from "next/dynamic";
 import { Fragment, useEffect, useState } from "react";
 import { ChevronDown, Clock3, FileSearch, Layers3, ShieldAlert, ShieldCheck, ShieldQuestion } from "lucide-react";
 import {AttackTraceDrawer,basis} from "./AttackTraceDrawer";
+import { Select } from "./ui/Select";
 import { DataTable } from "./ui/DataTable";
 import { DatePicker } from "./ui/DatePicker";
 import { MethodBadge } from "./ui/MethodBadge";
@@ -181,7 +182,7 @@ function Analysis({view,query,focus,page,pageSize,setPage,setPageSize}:{
   const res=useAttackPage<Summary>(query+"&view="+view);
   const rows=res?.page?.items;
   return <>
-    <DataTable pagination={{page,pageSize,total:res?.page?.total??0}} label={sources?"来源分析":"目标分析"} header={<>
+    <DataTable pagination={{fill:true,page,pageSize,total:res?.page?.total??0}} label={sources?"来源分析":"目标分析"} header={<>
       <th>{sources?"来源 / 归属地":"目标 / 访问端口"}</th><th>首次 / 最近出现</th>
       <th>关联{sources?"目标":"来源"} / 路径</th><th>记录 / UA</th><th>判定结果</th><th>追溯</th>
     </>}>
@@ -205,6 +206,7 @@ function Analysis({view,query,focus,page,pageSize,setPage,setPageSize}:{
 }
 
 export function AttackEventsTab({onFact,onIncident,onNavigateTab,initialImpact,initialView="records"}:Actions & {initialImpact?:boolean;initialView?:View}) {
+  const [origin,setOrigin]=useState("primary");
   const [outcome,setOutcome]=useState(initialImpact?"impact":"");
   const [view,setView]=useState<View>(initialView);
   const [selected,select]=useState<{group:AttackGroup;event:AttackEvent}|null>(null);
@@ -218,6 +220,7 @@ export function AttackEventsTab({onFact,onIncident,onNavigateTab,initialImpact,i
   const query = new URLSearchParams();
   function reset(){setOpened(null);select(null);setPage(1);setUntil(Date.now());}
   function drill(value:Focus){reset();setFocus(value);setView("records");}
+  query.set("origin",origin);
   if (outcome) query.set("outcome",outcome);
   if (focus) query.set(focus.kind,focus.id);
   if (day) {
@@ -253,11 +256,17 @@ export function AttackEventsTab({onFact,onIncident,onNavigateTab,initialImpact,i
       </div>
       {view==="attempts" ? <div className="flex min-h-0 flex-1 flex-col pt-1 pb-3">
         <FactsTab attemptsOnly onIncident={onIncident} onNavigateTab={onNavigateTab} />
-      </div> : <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mb-3 flex flex-wrap items-center gap-1" aria-label="按判定结果筛选">
+      </div> : <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+      <div className="mb-3 flex shrink-0 flex-wrap items-center gap-1" aria-label="按判定结果筛选">
+        <Select size="sm" ariaLabel="攻击来源范围" value={origin} className="mr-2 w-40"
+          options={[{value:"primary",label:"排除本机与代理",description:"仍展示已证实影响和已还原的客户端"},
+            {value:"local",label:"本机与代理",description:"回环、本机或登记的中转地址，需核实来源"},
+            {value:"all",label:"全部来源"}]}
+          onChange={value=>{reset();setFocus(undefined);setOrigin(value);}}/>
         {Object.entries({"":"全部结果",...outcomeLabels}).map(([value,label])=>
           <button key={value} className={tab} aria-pressed={outcome===value} onClick={()=>{reset();setOutcome(value);}}>{label}</button>)}
       </div>
+      {origin==="local" && <p className={muted+" mb-3"}>这里显示本机或中转地址。请结合访问链路核实原始来源，不能仅凭地址判断重复或误报。</p>}
       {focus && <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
         <span className="break-all rounded-md bg-cyan-500/10 px-3 py-2">{focus.kind==="source"?"来源":"目标"} · {focus.label}</span>
         <button className={action} onClick={()=>{reset();setView(focus.kind==="source"?"sources":"targets");setFocus(undefined);}}>返回{focus.kind==="source"?"来源":"目标"}分析</button>
@@ -266,8 +275,8 @@ export function AttackEventsTab({onFact,onIncident,onNavigateTab,initialImpact,i
       {(focus || view!=="records") && <Trend query={period}/>}
       {view!=="records" ? <Analysis view={view} query={query.toString()} page={page} pageSize={pageSize} focus={drill}
         setPage={setPage} setPageSize={n=>{setPageSize(n);setPage(1);}}/> : <>
-      <div className="attack-list">
-        <DataTable pagination={{page,pageSize,total:result?.page?.total??0}} label="攻击事件列表" header={<>
+      <div className="attack-list flex min-h-40 flex-1 flex-col">
+        <DataTable pagination={{fill:true,page,pageSize,total:result?.page?.total??0}} label="攻击事件列表" header={<>
           <th>攻击类型</th><th>来源 → 目标</th><th>时间窗口</th>
           <th>请求 / 路径</th><th>判定结果</th><th className="text-right">明细</th>
         </>}>

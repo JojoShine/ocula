@@ -1,3 +1,4 @@
+import {attackOrigin} from "@/lib/attack-origin";
 import { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -42,6 +43,9 @@ export async function GET(req: Request) {
   if (!auth.ok) return auth.response;
 
   const { searchParams } = new URL(req.url);
+  const origin=searchParams.get("origin")??"primary";
+  if (!["primary","local","all"].includes(origin)) return jsonError("来源范围无效",400);
+  const originFilter=attackOrigin(origin);
   const outcome=searchParams.get("outcome");
   if (outcome!==null && !["attempt","blocked","impact"].includes(outcome)) return jsonError("判定结果无效",400);
   const id=searchParams.get("id");
@@ -53,21 +57,17 @@ export async function GET(req: Request) {
     const { bucket, from, to, sourceIp, ...key } = group.data;
     const start = new Date(bucket);
     if (start.getTime() % WINDOW_MS !== 0) return jsonError("Invalid attack event window", 400);
-    const items = await prisma.attackObservation.findMany({
-      where: {
-        ...key, ...(outcome && {outcome}), asset: { inventoryExcluded: false },
-        ...(sourceIp !== undefined ? {sourceIp: sourceIp || null} : {}),
-        occurredAt: {
-          gte: new Date(Math.max(+start, from ? Date.parse(from) : +start)),
-          lt: new Date(Math.min(+start + WINDOW_MS, to ? Date.parse(to) : +start + WINDOW_MS)),
-        },
-      },
-      select: {
-        id: true, occurredAt: true, method: true, normalizedPath: true, httpStatus: true,
-        outcome: true, blocked: true, reason: true, coverage: true, decisionVersion: true, sourceKind: true,
-      },
-      orderBy: [{ occurredAt: "desc" }, { id: "asc" }], skip, take: take + 1,
-    });
+    const items = await prisma.$queryRaw<unknown[]>`
+      SELECT o.id,o."occurredAt",o.method,o."normalizedPath",o."httpStatus",o.outcome,o.blocked,
+        o.reason,o.coverage,o."decisionVersion",o."sourceKind"
+      FROM "AttackObservation" o JOIN "Asset" a ON a.id=o."assetId"
+      WHERE NOT a."inventoryExcluded" ${originFilter} AND o."assetId"=${key.assetId} AND o."ruleCode"=${key.ruleCode}
+        AND o."sourceKey"=${key.sourceKey} AND o."observedPort"=${key.observedPort}
+        ${sourceIp===undefined ? Prisma.empty : Prisma.sql`AND o."sourceIp" IS NOT DISTINCT FROM ${sourceIp||null}`}
+        ${outcome ? Prisma.sql`AND o.outcome=${outcome}` : Prisma.empty}
+        AND o."occurredAt">=${new Date(Math.max(+start, from ? Date.parse(from) : +start))}
+        AND o."occurredAt"<${new Date(Math.min(+start+WINDOW_MS, to ? Date.parse(to) : +start+WINDOW_MS))}
+      ORDER BY o."occurredAt" DESC,o.id ASC LIMIT ${take+1} OFFSET ${skip}`;
     return NextResponse.json({ items: items.slice(0, take), page, hasNextPage: items.length > take });
   }
 
@@ -91,7 +91,7 @@ export async function GET(req: Request) {
   const targetId=Prisma.sql`o."assetId" || ':' || o."observedPort"::text`;
   const scope=Prisma.sql`
     FROM "AttackObservation" o JOIN "Asset" a ON a.id=o."assetId"
-    WHERE NOT a."inventoryExcluded" AND o."occurredAt" >= ${start} AND o."occurredAt" < ${end}
+    WHERE NOT a."inventoryExcluded" ${originFilter} AND o."occurredAt" >= ${start} AND o."occurredAt" < ${end}
     ${outcome ? Prisma.sql`AND o.outcome=${outcome}` : Prisma.empty}
     ${host ? Prisma.sql`AND a.host=${host}` : Prisma.empty}
     ${source ? Prisma.sql`AND ${sourceId}=${source}` : Prisma.empty}

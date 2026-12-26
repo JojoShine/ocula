@@ -90,7 +90,7 @@ export async function GET(req:Request,context:Context){
   if(view==="visits"){
     const rows=await prisma.apiVisit.findMany({where:visits,take,skip,orderBy:[...orderBy],
       select:{id:true,occurredAt:true,httpStatus:true,bytes:true,incomplete:true,sensitive:true,passwordCheck:true,
-        observedBy:true,backendPath:true,backendPort:true,endpoint:{select:{observedPort:true}}}});
+        trafficClass:true,observedBy:true,backendPath:true,backendPort:true,endpoint:{select:{observedPort:true}}}});
     const visitId={in:rows.map(r=>r.id)};
     const [ordinary,risk]=await Promise.all([
       prisma.endpointSample.findMany({where:{...samples,visitId},select:{id:true,visitId:true,expiresAt:true,authType:true,agent:{select:{name:true}}}}),

@@ -30,7 +30,7 @@ export function visitQuality(event:IngestEvent,agentId:string,logOnly:boolean) {
   if(client==="scanner")return result("scanner","客户端声明为扫描工具","high");
   if(client==="bot")return result("bot","爬虫或无头浏览器标记");
   if(family==="probe" || /^\/(?:healthz?|readyz?|livez?|actuator\/health|ping|status\/health)\/?$/i.test(path) && /^(?:GET|HEAD)$/.test(event.method) ||
-    /^(?:kube-probe|ELB-HealthChecker|GoogleHC|Prometheus)\//i.test(ua))return result("health","探针客户端或健康检查路径","high");
+    /^(?:Ocula-HealthCheck|kube-probe|ELB-HealthChecker|GoogleHC|Prometheus)\//i.test(ua))return result("health","探针客户端或健康检查路径","high");
   if(family==="scheduled" || /^(?:cron|quartz|xxl-job|kube-cronjob|airflow)(?:\/|\s|$)/i.test(ua))return result("scheduled","调度器客户端","high");
   if(partnerPath && (apiClient || service || client==="script"))return result("partner","开放接口或回调路径，具备调用方特征");
   if(internalPath && (service||trustedLocal))return result("internal","内部路径与服务客户端或内网来源同时出现");
@@ -38,7 +38,7 @@ export function visitQuality(event:IngestEvent,agentId:string,logOnly:boolean) {
   if(service && trustedLocal && sourceBasis==="proxy")return result("internal","可信代理还原内网来源，使用服务客户端");
   if(client==="script" || service)return result("automation","脚本或服务客户端，归属待核实","low");
   if(/^(GET|HEAD)$/i.test(event.method)&&event.authType==="none"&&!uaSeen&&prefixedHealth.test(path)
-    &&event.statusCode>=200&&event.statusCode<400&&!event.findings.length&&!event.securitySignals?.length&&!event.traversalAudit?.length)
+    &&!event.findings.length&&!event.securitySignals?.length&&!event.traversalAudit?.length)
     return result("health",pathReason);
   if(/\/(?:mini-?program|wxapp|wx-mini)\//i.test(path))return {...result("user","小程序业务路径推测，无法确认真实终端","low"),clientType:"mini"};
   if(/\/(?:app|mobile)\//i.test(path))return {...result("user","移动应用路径推测，无法确认真实终端","low"),clientType:"app"};

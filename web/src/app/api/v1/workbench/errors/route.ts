@@ -1,3 +1,4 @@
+import {businessVisit} from "@/lib/health-checks";
 import { countedErrors,serverErrorPairs } from "@/lib/server-error-pairs";
 import { Prisma,type ApiVisit } from "@prisma/client";
 import { z } from "zod";
@@ -31,7 +32,7 @@ function period(q:Query){
 
 async function records(q:Query,endpointId:string,pairs:Map<string,string>){
   const source=Prisma.sql`FROM "ApiVisit" v JOIN "ApiEndpoint" e ON e.id=v."endpointId" JOIN "Asset" a ON a.id=e."assetId"
-    WHERE v."endpointId"=${endpointId} AND NOT a."inventoryExcluded" AND ${period(q)}
+    WHERE ${businessVisit} AND v."endpointId"=${endpointId} AND NOT a."inventoryExcluded" AND ${period(q)}
       AND v."httpStatus" BETWEEN 500 AND 599 ${q.status?Prisma.sql`AND v."httpStatus"=${q.status}`:Prisma.empty}
       ${q.view==="raw"?Prisma.empty:countedErrors(pairs)}`;
   const [{total}]=await prisma.$queryRaw<{total:number}[]>`SELECT count(*)::int total ${source}`;
@@ -58,7 +59,7 @@ async function report(q:Query,pairs:Map<string,string>){
     WITH observations AS (
       SELECT v."endpointId",v."httpStatus",v."occurredAt",v.id=ANY(${[...pairs.keys()]}::text[]) AS folded,
         v.id=ANY(${[...pairs.values()]}::text[]) AS paired
-      FROM "ApiVisit" v WHERE ${period(q)}
+      FROM "ApiVisit" v WHERE ${businessVisit} AND ${period(q)}
     ), totals AS (
       SELECT v."endpointId", CASE WHEN v."httpStatus" BETWEEN 500 AND 599 THEN v."httpStatus" ELSE 0 END code,
         count(v."httpStatus") FILTER (WHERE ${raw} OR NOT folded)::int hits,

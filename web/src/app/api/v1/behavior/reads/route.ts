@@ -1,3 +1,4 @@
+import {businessVisit} from "@/lib/health-checks";
 import { requireReadSession,jsonError } from "@/lib/api-auth";
 import prisma from "@/lib/prisma";
 import { DAY } from "@/lib/behavior-rules";
@@ -16,7 +17,7 @@ export async function GET(req:Request){
       x->>'code' AS code,x->>'reason' AS reason,count(*) OVER()::int AS total
     FROM "ApiVisit" v JOIN "ApiEndpoint" e ON e.id=v."endpointId" JOIN "Asset" a ON a.id=e."assetId"
     LEFT JOIN "AgentNode" n ON n.id=v."agentId" CROSS JOIN LATERAL jsonb_array_elements(v.alerts) x
-    WHERE v."occurredAt">${new Date(now-days*DAY)} AND v."occurredAt"<=${new Date(now)}
+    WHERE ${businessVisit} AND v."occurredAt">${new Date(now-days*DAY)} AND v."occurredAt"<=${new Date(now)}
       AND v.alerts<>'[]'::jsonb AND NOT a."inventoryExcluded" AND a.exposure<>'internal'
       AND x->>'code' IN ('BEHAVIOR_DISTINCT','BEHAVIOR_PAGED','BEHAVIOR_DOWNLOAD')
     ORDER BY v."occurredAt" DESC,v.id,code LIMIT ${take} OFFSET ${skip}`;

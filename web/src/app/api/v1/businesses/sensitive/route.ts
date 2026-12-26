@@ -1,3 +1,4 @@
+import {healthEndpoint} from "@/lib/endpoint-kind";
 import {z} from "zod";
 import {jsonError,requireReadSession} from "@/lib/api-auth";
 import prisma from "@/lib/prisma";
@@ -13,7 +14,7 @@ const query=z.object({
 const size=10;
 
 async function details({at,page,auth}:z.infer<typeof query>) {
-  const window={occurredAt:{gt:new Date(at-windowMs),lte:new Date(at)},sensitive:{gt:0}};
+  const window={trafficClass:{not:"health"},occurredAt:{gt:new Date(at-windowMs),lte:new Date(at)},sensitive:{gt:0}};
   const counts=await prisma.apiVisit.groupBy({by:["endpointId","anonymous"],where:window,_count:{_all:true}});
   const ids=[...new Set(counts.map(c=>c.endpointId))];
   const [groups,apis]=await Promise.all([
@@ -25,6 +26,7 @@ async function details({at,page,auth}:z.infer<typeof query>) {
   const names=new Map(systems.map(s=>[s.id,s.name]));
   const assigned=new Map<string,{id:string;host:string;business:string;normalizedPath:string;observedPort:number;method:string}>();
   for(const {asset,...ep} of apis){
+    if(healthEndpoint(ep))continue;
     const {id}=assignEndpoint({...ep,host:asset.host},systems);
     const business=id?names.get(id):undefined;
     if(business!==undefined)assigned.set(ep.id,{...ep,host:asset.host,business});

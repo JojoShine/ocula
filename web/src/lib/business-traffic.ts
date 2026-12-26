@@ -1,3 +1,4 @@
+import {businessVisit} from "@/lib/health-checks";
 import { countedErrors,serverErrorPairs } from "@/lib/server-error-pairs";
 import { Prisma } from "@prisma/client";
 import { windowMs, windowCount, type VisitBucket } from "./business-health";
@@ -33,6 +34,6 @@ export async function visitBuckets(db:Prisma.TransactionClient,at:number,count=w
       SELECT "endpointId", floor(extract(epoch FROM (${new Date(at)}::timestamp - "occurredAt")) / ${step/1000})::int AS "index",
         count(*)::int AS requests, count("httpStatus")::int AS known,
         count(*) FILTER (WHERE "httpStatus" BETWEEN 500 AND 599)::int AS failures${details}
-      FROM "ApiVisit" v WHERE "occurredAt" > ${new Date(at-step*count)} AND "occurredAt" <= ${new Date(at)} ${countedErrors(pairs)}
+      FROM "ApiVisit" v WHERE ${businessVisit} AND "occurredAt" > ${new Date(at-step*count)} AND "occurredAt" <= ${new Date(at)} ${countedErrors(pairs)}
       GROUP BY 1,2`;
 }

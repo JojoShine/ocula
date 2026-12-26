@@ -20,3 +20,9 @@ func TestNetworkQuality(t *testing.T) {
 		}
 	}
 }
+
+func TestOculaHealthCheck(t *testing.T) {
+	if ClientFamily("Ocula-HealthCheck/1.0") != "probe" {
+		t.Fatal("availability checks on shared business paths need a probe label")
+	}
+}

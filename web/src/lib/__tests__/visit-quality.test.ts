@@ -47,6 +47,8 @@ it("recognises health routes behind prefixes without treating ordinary calls as 
     expect(check(path)).toMatchObject({trafficClass:"health",classConfidence:"medium"});
   for(const path of ["/app/healthz/data","/app/nothealthz","/app/login","/app/ping"])
     expect(check(path).trafficClass).not.toBe("health");
+  expect(visitQuality({...e,normalizedPath:"/datamesh/healthz",statusCode:503},"n",false).trafficClass).toBe("health");
+  expect(visitQuality({...e,normalizedPath:"/app/login",attackTrace:{userAgent:"Ocula-HealthCheck/1.0"}},"n",false).trafficClass).toBe("health");
   expect(check("/custom-app/healthz","POST").trafficClass).toBe("unknown");
   expect(visitQuality({...e,normalizedPath:"/app/healthz",quality:{family:"browser"}},"n",false).trafficClass).toBe("user");
   expect(visitQuality({...e,normalizedPath:"/app/healthz",quality:{family:"other",client:"scanner"}},"n",false).trafficClass).toBe("scanner");

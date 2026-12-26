@@ -1,3 +1,4 @@
+import {healthEndpointSql} from "@/lib/health-checks";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 
@@ -35,7 +36,7 @@ export async function apiTotals(db:Prisma.TransactionClient,since?:Date) {
     SELECT count(*)::int AS total,count(*) FILTER (WHERE shadow)::int AS shadow FROM (
       SELECT i."logicalId",bool_or(e."isShadow") shadow
       FROM "ApiIdentity" i JOIN "ApiEndpoint" e ON e.id=i.id JOIN "Asset" a ON a.id=i."assetId"
-      WHERE NOT a."inventoryExcluded" GROUP BY 1
+      WHERE NOT a."inventoryExcluded" AND NOT ${healthEndpointSql} GROUP BY 1
       ${since ? Prisma.sql`HAVING min(e."firstSeenAt") >= ${since} AND min(e."firstSeenAt") <= ${new Date()}` : Prisma.empty}
     ) t`;
   return counts;

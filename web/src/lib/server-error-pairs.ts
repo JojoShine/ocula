@@ -1,3 +1,4 @@
+import {businessVisit} from "@/lib/health-checks";
 import { isIP } from "node:net";
 import { Prisma } from "@prisma/client";
 import { assignEndpoint,businessRule } from "./business";
@@ -100,7 +101,7 @@ export async function serverErrorPairs(db:Prisma.TransactionClient,start:Date,en
       v."clientType",v."httpStatus",e.method,e."normalizedPath",e."resourceKind",e."businessId",e."observedPort",a.host
     FROM "ApiVisit" v JOIN "ApiEndpoint" e ON e.id=v."endpointId" JOIN "Asset" a ON a.id=e."assetId"
     JOIN jsonb_to_recordset(${JSON.stringify(bindings)}::jsonb) AS b(agent text,ip text,host text,port int) ON b.agent=v."agentId"
-    WHERE v."occurredAt" BETWEEN ${new Date(+start-3000)} AND ${new Date(+end+3000)}
+    WHERE ${businessVisit} AND v."occurredAt" BETWEEN ${new Date(+start-3000)} AND ${new Date(+end+3000)}
       AND v."httpStatus" BETWEEN 500 AND 599 AND cardinality(v."observedBy")=1
       AND NOT a."inventoryExcluded" AND a.exposure<>'internal' AND e."resourceKind" IN ('api','static')
       AND ((v."observedBy"[1]='network' AND a.host=b.host AND e."observedPort"=b.port)

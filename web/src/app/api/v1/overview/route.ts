@@ -1,3 +1,4 @@
+import {healthEndpointSql} from "@/lib/health-checks";
 import { apiTotals } from "@/lib/api-routing";
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
@@ -166,7 +167,7 @@ export async function GET(req: Request) {
       SELECT i."assetId",CASE WHEN count(DISTINCT e."authType")>1 THEN 'mixed' ELSE min(e."authType") END AS "authType",
         bool_or(e."isShadow") shadow
       FROM "ApiIdentity" i JOIN "Asset" a ON a.id=i."assetId" JOIN "ApiEndpoint" e ON e.id=i.id
-      WHERE NOT a."inventoryExcluded" GROUP BY 1,i."logicalId"`,
+      WHERE NOT a."inventoryExcluded" AND NOT ${healthEndpointSql} GROUP BY 1,i."logicalId"`,
     prisma.asset.findMany({
       where: { inventoryExcluded: false },
       select: {

@@ -26,7 +26,7 @@ import type { ApiMemberInfo } from "@/lib/api-routing";
 import { MethodBadge } from "@/components/ui/MethodBadge";
 import { Checkbox, Input } from "@/components/ui/Input";
 import { Pagination, PageViewport } from "@/components/ui/Pagination";
-import { resourceLabels, type ResourceKind } from "@/lib/endpoint-kind";
+import { healthEndpoint, resourceLabels, type ResourceKind } from "@/lib/endpoint-kind";
 import { Select, type SelectOption } from "@/components/ui/Select";
 import { TermTooltip } from "@/components/ui/TermTooltip";
 import {
@@ -128,6 +128,7 @@ export function AssetsTab({
   // Filters & Pagination
   const [panel,setPanel]=useState<"edit"|"routing"|"">("");
   const [business,setBusiness]=useState("");
+  const [usage,setUsage]=useState("business");
   const [path,setPath]=useState("");
   const [showList,setShowList]=useState(false);
   const [pendingOnly,setPendingOnly]=useState(false);
@@ -222,7 +223,7 @@ export function AssetsTab({
   );
 
   useEffect(() => {
-    setPanel("");setPath("");setBusiness("");setEndpointShadowOnly(false);
+    setPanel("");setUsage("business");setPath("");setBusiness("");setEndpointShadowOnly(false);
     setEndpointPage(1);
     setMismatch(false);
     setPacketFilter("");
@@ -353,7 +354,7 @@ export function AssetsTab({
   const [packets,showPackets]=useState<Pick<AssetEndpointDTO,"id"|"method"|"normalizedPath">&{host?:string;packet?:PacketStatus}>();
   const [resources, setResources] = useState<{ key: string; data?: ResourcePage; error?: string }>();
   const resourceQuery = new URLSearchParams({
-    ...(resourceKind==="api" && {business,path:path.trim()}),
+    ...(resourceKind==="api" && {business,usage,path:path.trim()}),
     ...(resourceKind==="api"&&showCoverage&&{packet:packetFilter}),
     mismatch:mismatch?"1":"0",sensitive: sensitiveOnly ? "1" : "0", view: "resources", assetId: selectedAsset?.id ?? "", kind: resourceKind, shadow: endpointShadowOnly ? "1" : "0",
     page: String(endpointPage), pageSize: String(endpointPageSize),
@@ -548,7 +549,8 @@ export function AssetsTab({
                   <div className="mt-2.5 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
                     <div className="flex items-center gap-3 tabular-nums">
                       <span>{asset.hostType === "ip" ? "IP 地址" : "域名"}</span>
-                      <span>接口 {asset.endpointsCount}</span>
+                      <span>业务接口 {asset.endpointsCount}</span>
+                      {!!asset.resourceCounts?.health&&<span>健康检查 {asset.resourceCounts.health}</span>}
                       {!!asset.pendingFields&&<span className="font-medium text-amber-700 dark:text-amber-400">待复核 {asset.pendingFields}</span>}
                       {asset.shadowEndpointsCount > 0 && (
                         <span className="font-semibold text-amber-600 dark:text-amber-400">
@@ -854,12 +856,16 @@ export function AssetsTab({
             <div className="shrink-0 rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
                 <Select<ResourceKind> ariaLabel="资源类别" size="sm" className="min-w-0 flex-1 sm:w-44 sm:flex-none" value={resourceKind}
-                  onChange={kind => { setResourceKind(kind); setBusiness(""); setPath(""); setPacketFilter(""); setEndpointPage(1); setEndpointShadowOnly(false); setSensitiveOnly(false); }}
+                  onChange={kind => { setResourceKind(kind); setUsage("business"); setBusiness(""); setPath(""); setPacketFilter(""); setEndpointPage(1); setEndpointShadowOnly(false); setSensitiveOnly(false); }}
                   options={(Object.keys(resourceLabels) as ResourceKind[]).map(value => {
-                    const count = selectedAsset.resourceCounts?.[value] ?? 0;
+                    const count = (selectedAsset.resourceCounts?.[value] ?? 0)+(value==="api"?(selectedAsset.resourceCounts?.health??0):0);
                     return { value, label: resourceLabels[value] + " (" + count + ")" };
                   })}/>
                 {resourceKind==="api"&&<>
+                  <Select size="sm" ariaLabel="接口类型" className="min-w-0 flex-1 sm:w-36 sm:flex-none" value={usage}
+                    options={[{value:"business",label:"业务接口 ("+selectedAsset.endpointsCount+")"},
+                      {value:"health",label:"健康检查 ("+(selectedAsset.resourceCounts?.health??0)+")"},{value:"all",label:"全部接口"}]}
+                    onChange={value=>{setUsage(value);setBusiness("");setPacketFilter("");setEndpointPage(1);}}/>
                   <Select size="sm" ariaLabel="业务系统筛选" className="min-w-0 flex-1 sm:w-44 sm:flex-none" value={business} options={businessOptions}
                     onChange={value=>{setBusiness(value);setPacketFilter("");setEndpointPage(1);}}/>
                   <Input type="search" aria-label="搜索接口路径" placeholder="搜索接口路径，如 /auth/login" size="sm" maxLength={1024}
@@ -923,7 +929,7 @@ export function AssetsTab({
                 <div className="px-5 py-12 text-center text-xs text-slate-500 dark:text-slate-400">
                   该筛选条件下暂无记录
                   {resourceKind==="api"&&<button className="ml-2 text-cyan-700 dark:text-cyan-400" onClick={()=>{
-                    setPath("");setBusiness("");setMismatch(false);setSensitiveOnly(false);setEndpointShadowOnly(false);setPacketFilter("");setEndpointPage(1);
+                    setUsage("business");setPath("");setBusiness("");setMismatch(false);setSensitiveOnly(false);setEndpointShadowOnly(false);setPacketFilter("");setEndpointPage(1);
                   }}>清除筛选</button>}
                 </div>
               ) : (
@@ -991,7 +997,7 @@ export function AssetsTab({
                                 {ep.packet&&ep.packet.status!=="ready"?"查看记录":"查看报文"}
                               </button>
                               <span className="text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                                命中 {ep.hitCount} 次 · 最近{" "}
+                                {healthEndpoint(ep)?"健康检查 · ":""}累计命中 {ep.hitCount} 次 · 最近{" "}
                                 {formatRelativeTime(ep.lastSeenAt)}
                               </span>
                             </div>

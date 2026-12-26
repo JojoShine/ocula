@@ -1,3 +1,4 @@
+import {healthEndpoint} from "@/lib/endpoint-kind";
 import { recentChecks } from "@/lib/recent-checks";
 import { linkCollectors, trafficCollector } from "@/lib/business-collectors";
 import { apiPeers } from "@/lib/api-routing";
@@ -111,11 +112,11 @@ export async function GET(req:Request) {
     const count = riskCounts.get(e.id)??0;
     if (target) {
       const key=target.id+":"+e.logicalId;
-      if (!counted.has(key)) target.apis++;
+      if (!counted.has(key) && !healthEndpoint(e)) target.apis++;
       counted.add(key);
       target.risks+=count;
       assigned.set(e.id,{...e,businessId:target.id,observed,routed});
-      if (topology) {
+      if (topology && !healthEndpoint(e)) {
         const key = [target.id,e.host,e.observedPort].join("|");
         const group = apiGroups.get(key) ?? {businessId:target.id,host:e.host,port:e.observedPort,count:0,risks:0};
         group.count++;

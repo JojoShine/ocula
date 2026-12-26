@@ -1,3 +1,4 @@
+import {businessVisit} from "@/lib/health-checks";
 import { countedErrors,serverErrorPairs } from "@/lib/server-error-pairs";
 import { readFile } from "node:fs/promises";
 import { NextResponse } from "next/server";
@@ -89,12 +90,12 @@ export async function GET(req: Request) {
         count(*) FILTER (WHERE "httpStatus" BETWEEN 400 AND 499)::int AS client,
         count(*) FILTER (WHERE "httpStatus" BETWEEN 500 AND 599)::int AS server
       FROM "ApiVisit" v JOIN "ApiEndpoint" e ON e.id=v."endpointId"
-      JOIN "Asset" a ON a.id=e."assetId" WHERE e."resourceKind"='api' AND NOT a."inventoryExcluded" AND v."agentId"=${agentId} AND "occurredAt" >= ${new Date(start)} AND "occurredAt" < ${new Date(end)} ${countedErrors(pairs)}
+      JOIN "Asset" a ON a.id=e."assetId" WHERE ${businessVisit} AND e."resourceKind"='api' AND NOT a."inventoryExcluded" AND v."agentId"=${agentId} AND "occurredAt" >= ${new Date(start)} AND "occurredAt" < ${new Date(end)} ${countedErrors(pairs)}
       GROUP BY 1`,
     prisma.$queryRaw<{host:string;requests:number;bytes:number}[]>`
       SELECT a.host, count(*)::int AS requests, sum(v.bytes)::float8 AS bytes
       FROM "ApiVisit" v JOIN "ApiEndpoint" e ON e.id=v."endpointId" JOIN "Asset" a ON a.id=e."assetId"
-      WHERE v."agentId"=${agentId} AND v."occurredAt" >= ${new Date(start)} AND v."occurredAt" < ${new Date(end)}
+      WHERE ${businessVisit} AND v."agentId"=${agentId} AND v."occurredAt" >= ${new Date(start)} AND v."occurredAt" < ${new Date(end)}
       AND NOT a."inventoryExcluded" AND e."resourceKind"='api' GROUP BY a.host ORDER BY bytes DESC, a.host LIMIT 5`,
     prisma.flowWindow.aggregate({where:{agentId,at:{gt:new Date(start),lte:new Date(end)}},
       _count:true,_sum:{tx:true,rx:true,skipped:true,omitted:true},_max:{at:true}}),

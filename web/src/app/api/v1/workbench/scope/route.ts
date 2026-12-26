@@ -1,3 +1,6 @@
+import {healthEndpoint} from "@/lib/endpoint-kind";
+import {businessVisit} from "@/lib/health-checks";
+import {attackOrigin} from "@/lib/attack-origin";
 import { Prisma } from "@prisma/client";
 import { countedErrors, serverErrorPairs } from "@/lib/server-error-pairs";
 import { requireReadSession } from "@/lib/api-auth";
@@ -64,7 +67,7 @@ export async function GET(req: Request) {
         count(*) FILTER (WHERE "httpStatus" BETWEEN 500 AND 599)::int failures,
         count(*) FILTER (WHERE sensitive>0)::int sensitive,
         coalesce(sum(bytes), 0)::float8 bytes
-      FROM "ApiVisit" v WHERE "occurredAt">${since} AND "occurredAt"<=${now} ${countedErrors(pairs)} GROUP BY 1`,
+      FROM "ApiVisit" v WHERE ${businessVisit} AND "occurredAt">${since} AND "occurredAt"<=${now} ${countedErrors(pairs)} GROUP BY 1`,
     prisma.riskFact.groupBy({ by: ["endpointId"], where: { ...ACTIONABLE_FACT_WHERE, lastSeenAt: { gt: since, lte: now } }, _count: true }),
     prisma.incident.count({ where: { stage: { not: "closed" }, ...(business ? { businessId: business } : {}) } }),
   ]);
@@ -82,7 +85,7 @@ export async function GET(req: Request) {
     if (business && assignEndpoint(e, parsedSystems).id !== business) continue;
     matchedEndpointIds.push(e.id);
     matchedHosts.add(e.host);
-    matchedLogicalApis.add(e.logicalId);
+    if(!healthEndpoint(e))matchedLogicalApis.add(e.logicalId);
 
     const v = visits.get(e.id);
     const count = risks.get(e.id) ?? 0;
@@ -141,7 +144,7 @@ export async function GET(req: Request) {
         count(*) FILTER (WHERE sensitive>0)::int sensitive,
         coalesce(sum(bytes), 0)::float8 bytes
       FROM "ApiVisit" v
-      WHERE "occurredAt">${since} AND "occurredAt"<=${now} ${endpointFilter} ${countedErrors(pairs)}
+      WHERE ${businessVisit} AND "occurredAt">${since} AND "occurredAt"<=${now} ${endpointFilter} ${countedErrors(pairs)}
       GROUP BY 1`;
     for (const r of trendRows) {
       if (trend[r.slot]) {
@@ -165,7 +168,7 @@ export async function GET(req: Request) {
         count(*) FILTER (WHERE o.outcome='impact')::int AS impacts
       FROM "AttackObservation" o
       JOIN "Asset" a ON a.id = o."assetId"
-      WHERE NOT a."inventoryExcluded" AND o."occurredAt">${since} AND o."occurredAt"<=${now} ${hostFilter}
+      WHERE NOT a."inventoryExcluded" ${attackOrigin()} AND o."occurredAt">${since} AND o."occurredAt"<=${now} ${hostFilter}
       GROUP BY 1`;
     for (const r of attackRows) {
       if (attackBuckets[r.slot]) {

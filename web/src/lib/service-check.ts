@@ -89,6 +89,7 @@ async function webOnce(kind:string, host:string, port:number, reqPath:string, ad
   return new Promise((resolve,reject)=>{
     const fn = kind==="https" ? httpsRequest : httpRequest;
     const headers = sanitizeHeaders(cfg.headers);
+    if (!Object.keys(headers).some(k=>k.toLowerCase()==="user-agent")) headers["User-Agent"]="Ocula-HealthCheck/1.0";
     const hasBody = cfg.method==="POST" && cfg.body.length>0;
     const payload = hasBody ? Buffer.from(cfg.body,"utf8") : undefined;
     if (payload) {

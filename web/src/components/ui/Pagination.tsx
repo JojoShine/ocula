@@ -29,7 +29,7 @@ export function usePageData<T>(page: number, ...filters: unknown[]) {
   return [current?.data, set, !!current && current.page !== page] as const;
 }
 
-export type PageWindow = Pick<PaginationProps, "page" | "pageSize" | "total" | "compact">;
+export type PageWindow = Pick<PaginationProps, "page" | "pageSize" | "total" | "compact"> & { fill?: boolean };
 
 export function usePageHeight(enabled: boolean) {
   const viewport = useRef<HTMLDivElement>(null);
@@ -72,17 +72,17 @@ export function usePageHeight(enabled: boolean) {
   return viewport;
 }
 
-export function PageViewport({ page, pageSize, total, compact, children, className = "", loading }: PageWindow & {
+export function PageViewport({ page, pageSize, total, compact, fill, children, className = "", loading }: PageWindow & {
   children: ReactNode; className?: string; loading?: boolean;
 }) {
-  const viewport = usePageHeight(total > pageSize && !compact);
+  const viewport = usePageHeight(total > pageSize && !compact && !fill);
   useLayoutEffect(() => {
     if (viewport.current) viewport.current.scrollTop = 0;
   }, [page, pageSize]);
   const height = compact ? "h-[min(20rem,42dvh)]" : "h-[min(34.5rem,55dvh)]";
   return (
     <div ref={viewport} aria-busy={loading}
-      className={className + (total > pageSize ? " overflow-y-auto [scrollbar-gutter:stable] " + height : "")}>
+      className={className + (fill ? " min-h-40 flex-1 overflow-y-auto [scrollbar-gutter:stable]" : total > pageSize ? " overflow-y-auto [scrollbar-gutter:stable] " + height : "")}>
       {loading ? <p role="status" className="p-4 text-sm text-slate-500">正在加载…</p> : children}
     </div>
   );

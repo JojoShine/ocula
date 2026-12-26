@@ -16,6 +16,6 @@ export function DataTable({ label, header, children, pagination }: {
     </table>
   );
   return pagination
-    ? <PageViewport {...pagination} className={frame+(pagination.total > pagination.pageSize ? "" : " max-h-[min(34.5rem,55dvh)]")+" [&_thead]:sticky [&_thead]:top-0 [&_thead]:z-10"}>{table}</PageViewport>
+    ? <PageViewport {...pagination} className={frame+(pagination.fill || pagination.total > pagination.pageSize ? "" : " max-h-[min(34.5rem,55dvh)]")+" [&_thead]:sticky [&_thead]:top-0 [&_thead]:z-10"}>{table}</PageViewport>
     : <div className={frame}>{table}</div>;
 }

@@ -1,5 +1,14 @@
-import type { Prisma } from "@prisma/client";
+import {healthPath} from "./endpoint-kind";
+import { Prisma } from "@prisma/client";
 import { pathReason,prefixedHealth } from "./visit-quality";
+
+export const healthEndpointSql=Prisma.sql`(e.method IN ('GET','HEAD') AND e."normalizedPath" ~* ${healthPath.source})`;
+
+// Use the persisted label for shared pages and cover historic unclassified or failed probes.
+export const healthVisit=Prisma.sql`(v."trafficClass"='health' OR v."endpointId" IN (
+  SELECT e.id FROM "ApiEndpoint" e WHERE ${healthEndpointSql}
+))`;
+export const businessVisit=Prisma.sql`NOT ${healthVisit}`;
 
 // Checks are recorded at completion. Access logs may truncate the request timestamp to seconds.
 // Correlate after collection so a check arriving after its visit can still be matched.

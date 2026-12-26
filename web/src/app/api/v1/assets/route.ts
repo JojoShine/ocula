@@ -1,3 +1,4 @@
+import {healthEndpointSql} from "@/lib/health-checks";
 import { visibleFields } from "@/lib/field-review";
 import { isIP } from "node:net";
 import { NextResponse } from "next/server";
@@ -101,13 +102,15 @@ export async function GET(req: Request) {
     }
     const packetFilter=searchParams.get("packet");
     if(packetFilter&&!["ready","logs","waiting","off","related"].includes(packetFilter))return jsonError("无效的报文筛选");
+    const usage=searchParams.get("usage")??"business";
+    if(!["business","health","all"].includes(usage))return jsonError("接口类型无效");
     const api=resourceKind==="api";
     const map=api&&searchParams.get("physical")!=="1"?await routeMap(prisma,assetId):null;
     const business=searchParams.get("business")??"",path=searchParams.get("path")?.trim()??"";
     if(business.length>100||path.length>1024)return jsonError("接口筛选条件过长");
     // Only an explicit packet filter (including "all") needs asset-wide packet statistics.
-    const coverage=api && packetFilter!==null ? await packetCoverage(assetId,!map,packetFilter,business,path) : null;
-    const scope=coverage??(api?await inventoryScope(assetId,!map,business,path):null);
+    const coverage=api && packetFilter!==null ? await packetCoverage(assetId,!map,packetFilter,business,path,undefined,usage) : null;
+    const scope=coverage??(api?await inventoryScope(assetId,!map,business,path,usage):null);
     const overview={coverage:coverage?.counts,businesses:scope?.businesses,riskCount:coverage?.riskCount};
     const pageStates=async(ids:string[])=>coverage?.states??(api&&ids.length
       ?(await packetCoverage(assetId,!map,null,business,path,ids)).states:undefined);
@@ -156,12 +159,13 @@ export async function GET(req: Request) {
       SELECT e."assetId",count(*)::int AS total FROM "SensitiveField" f JOIN "ApiEndpoint" e ON e.id=f."endpointId"
       WHERE f."reviewState"='pending' AND e."assetId"=ANY(${assets.map(a=>a.id)}::text[]) GROUP BY 1`;
     for(const r of reviews)pending.set(r.assetId,r.total);
-    const logical=await prisma.$queryRaw<{assetId:string;total:number;shadow:number}[]>`
+    const logical=await prisma.$queryRaw<{assetId:string;total:number;health:number;shadow:number}[]>`
       SELECT i."assetId",count(DISTINCT i."logicalId")::int AS total,
-        count(DISTINCT i."logicalId") FILTER (WHERE e."isShadow")::int AS shadow
+        count(DISTINCT i."logicalId") FILTER (WHERE ${healthEndpointSql})::int AS health,
+        count(DISTINCT i."logicalId") FILTER (WHERE e."isShadow" AND NOT ${healthEndpointSql})::int AS shadow
       FROM "ApiIdentity" i JOIN "ApiEndpoint" e ON e.id=i.id
       WHERE i."assetId"=ANY(${assets.map(a=>a.id)}::text[]) GROUP BY 1`;
-    for(const row of logical) counts.set(row.assetId,{api:row.total,shadow:row.shadow});
+    for(const row of logical) counts.set(row.assetId,{api:row.total-row.health,health:row.health,shadow:row.shadow});
     const groups = await prisma.apiEndpoint.groupBy({
       by: ["assetId", "resourceKind", "isShadow"],
       where: { assetId: { in: assets.map(a => a.id) },resourceKind:{not:"api"} },

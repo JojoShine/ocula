@@ -1,3 +1,4 @@
+import {healthEndpoint} from "./endpoint-kind";
 import {isIP} from "node:net";
 import {Prisma} from "@prisma/client";
 import prisma from "./prisma";
@@ -82,20 +83,24 @@ function matchSystems(systems:Awaited<ReturnType<typeof systemsQuery>>){
   return systems.map(s=>({...s,rules:businessRule.array().safeParse(s.rules).data??[]}));
 }
 
+function byUsage<T extends {method:string;normalizedPath:string}>(members:T[],usage:string){
+  return usage==="all"?members:members.filter(e=>healthEndpoint(e)===(usage==="health"));
+}
+
 // Business filters need the inventory identities, not the visit history or the packet vault.
-export async function inventoryScope(assetId:string,physical:boolean,business:string,path:string){
+export async function inventoryScope(assetId:string,physical:boolean,business:string,path:string,usage="all"){
   const [members,systems]=await Promise.all([
-    prisma.$queryRaw<Pick<Member,"id"|"logicalId"|"businessId"|"host"|"normalizedPath"|"observedPort">[]>`
-      SELECT i.id,i."logicalId",ep."businessId",a.host,i."normalizedPath",i."observedPort"
+    prisma.$queryRaw<Pick<Member,"id"|"logicalId"|"businessId"|"host"|"method"|"normalizedPath"|"observedPort">[]>`
+      SELECT i.id,i."logicalId",ep."businessId",a.host,i.method,i."normalizedPath",i."observedPort"
       FROM ${inventorySource(physical)} i JOIN "ApiEndpoint" ep ON ep.id=i.id JOIN "Asset" a ON a.id=i."assetId"
       WHERE i."assetId"=${assetId} AND NOT a."inventoryExcluded"`,
     systemsQuery(),
   ]);
-  const scope=scopeInventory(members,matchSystems(systems),business,path);
-  return {businesses:scope.businesses,ids:business||path?scope.rows.map(m=>m.logicalId):undefined};
+  const scope=scopeInventory(byUsage(members,usage),matchSystems(systems),business,path);
+  return {businesses:scope.businesses,ids:business||path||scope.rows.length!==members.length?scope.rows.map(m=>m.logicalId):undefined};
 }
 
-export async function packetCoverage(assetId:string,physical:boolean,filter:string|null,business="",path="",pageIds?:string[]){
+export async function packetCoverage(assetId:string,physical:boolean,filter:string|null,business="",path="",pageIds?:string[],usage="all"){
   const now=new Date();
   const inventory=inventorySource(physical);
   const limit=pageIds?{endpointId:{in:pageIds}}:{};
@@ -128,7 +133,7 @@ export async function packetCoverage(assetId:string,physical:boolean,filter:stri
     pageIds?[]:prisma.riskFact.findMany({where:{...ACTIONABLE_FACT_WHERE,assetId},select:{endpointId:true},distinct:["endpointId"]}),
   ]);
   const catalog=reportingOptions(systems);
-  const scope=scopeInventory(members,matchSystems(systems),business,path);
+  const scope=scopeInventory(byUsage(members,usage),matchSystems(systems),business,path);
   const risky=new Set(risks.map(r=>r.endpointId));
   const riskIds=new Set<string>();
   const host=members[0]?.host;
@@ -186,5 +191,5 @@ export async function packetCoverage(assetId:string,physical:boolean,filter:stri
     if(s.related)counts.related++;
     if(!filter||filter===s.status||(filter==="related"&&s.related))ids.push(id);
   }
-  return {counts,states,ids:filter||business||path?ids:undefined,businesses:scope.businesses,riskCount:riskIds.size};
+  return {counts,states,ids:filter||business||path||scope.rows.length!==members.length?ids:undefined,businesses:scope.businesses,riskCount:riskIds.size};
 }

@@ -256,7 +256,7 @@ export function WorkbenchBoard({data,brief,go,filter,open,task,demo,onFact,onErr
       <Health data={data} filter={filter}/>
     </section>
     <section className={styles.rank}>
-      <header><h2>业务排行</h2><small>近 5 分钟</small>
+      <header><h2>业务排行</h2><small>近 5 分钟 · 不含健康检查</small>
         <div className={styles.switches}>
           <button aria-pressed={!failures} onClick={()=>byErrors(false)}>请求量</button>
           <button aria-pressed={failures} onClick={()=>byErrors(true)}>5xx</button>
