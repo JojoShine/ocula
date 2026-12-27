@@ -7,7 +7,7 @@ import { hostSnapshot, type HostSystem } from "@/lib/host-metrics";
 import { evaluateHostAdvisories, parseSoftwareAudit, summarizeHostAdvisories, type AdvisorySeverity, type HostSoftwareAudit } from "@/lib/host-advisories";
 import { advisoryCatalogSchema, BUNDLED_CATALOG, mergeCatalogs } from "@/lib/cve-catalog";
 import { loadActiveCatalog } from "@/lib/cve-catalog-store";
-import { syncLiveCveCatalog } from "@/lib/cve-sync";
+import { cveSyncProgress, isCveSyncRunning, syncLiveCveCatalog } from "@/lib/cve-sync";
 import vendorSnapshot from "@/lib/host-vendor-advisories.json";
 import { auditHostSoftware } from "@/lib/host-software-audit";
 import { buildPaginationMeta, parsePaginationParams } from "@/lib/pagination";
@@ -54,6 +54,13 @@ export async function GET(req: Request) {
   if (!auth.ok) return auth.response;
 
   const searchParams = new URL(req.url).searchParams;
+  if (searchParams.get("syncStatus") === "1") {
+    const cve = await prisma.hostAdvisoryCatalog.findUnique({
+      where: { id: 1 },
+      select: { lastSyncAt: true, lastSyncStatus: true, lastSyncDetails: true, lastSyncError: true, syncIntervalHours: true, autoSync: true },
+    });
+    return NextResponse.json({ ...cveSyncProgress(), cve }, { headers: { "Cache-Control": "no-store" } });
+  }
   if (searchParams.get("export") === "catalog") {
     const admin = requireAdminSession(req);
     if (!admin.ok) return admin.response;
@@ -192,6 +199,7 @@ export async function GET(req: Request) {
       lastSyncAt: catalogState.lastSyncAt,
       lastSyncStatus: catalogState.lastSyncStatus,
       lastSyncError: catalogState.lastSyncError,
+      lastSyncDetails: catalogState.lastSyncDetails,
       syncing: catalogState.syncing,
     },
     stats,
@@ -204,7 +212,7 @@ const postSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("auditOne"), id: z.string().min(1).max(64) }).strict(),
   z.object({ action: z.literal("auditAll") }).strict(),
   z.object({ action: z.literal("importCatalog"), catalog: advisoryCatalogSchema }).strict(),
-  z.object({ action: z.literal("syncOnline") }).strict(),
+  z.object({ action: z.literal("syncOnline"), background: z.boolean().optional() }).strict(),
   z.object({ action: z.literal("syncOsv") }).strict(),
   z.object({
     action: z.literal("updateSchedule"),
@@ -225,6 +233,10 @@ export async function POST(req: Request) {
   const parsed = postSchema.safeParse(body.data);
   if (!parsed.success) return jsonError("请检查盘点参数或 CVE 规则包 JSON 格式。");
   const cmd = parsed.data;
+
+  if ((cmd.action === "importCatalog" || cmd.action === "resetCatalog") && isCveSyncRunning()) {
+    return jsonError("在线同步进行中，请稍后再更换漏洞库", 409);
+  }
 
   if (cmd.action === "importCatalog") {
     const { catalog } = await loadActiveCatalog();
@@ -277,19 +289,28 @@ export async function POST(req: Request) {
   }
 
   if (cmd.action === "syncOnline" || cmd.action === "syncOsv") {
-    const res = await syncLiveCveCatalog();
-    await writeAuditLog({
-      actor: auth.username, action: "device.catalog.syncOnline", targetType: "hostAdvisoryCatalog", targetId: "1",
-      detailJson: {
-        ok: res.ok,
-        nvdComponents: res.nvdComponents,
-        vendorUpdated: res.vendorUpdated,
-        nvdRules: res.nvdRules,
-        osvRules: res.osvRules,
-        kevCount: res.kevCount,
-        cveCount: res.cveCount,
-      },
+    const background = cmd.action === "syncOnline" && cmd.background;
+    if (background && isCveSyncRunning()) return NextResponse.json(cveSyncProgress(), { status: 202 });
+    const job = syncLiveCveCatalog().then(async res => {
+      await writeAuditLog({
+        actor: auth.username, action: "device.catalog.syncOnline", targetType: "hostAdvisoryCatalog", targetId: "1",
+        detailJson: {
+          ok: res.ok,
+          nvdComponents: res.nvdComponents,
+          vendorUpdated: res.vendorUpdated,
+          nvdRules: res.nvdRules,
+          osvRules: res.osvRules,
+          kevCount: res.kevCount,
+          cveCount: res.cveCount,
+        },
+      });
+      return res;
     });
+    if (background) {
+      void job.catch(() => console.warn("[ocula] catalog sync or audit failed"));
+      return NextResponse.json(cveSyncProgress(), { status: 202 });
+    }
+    const res = await job;
     if (!res.ok) return jsonError(res.error ?? "在线漏洞库同步失败", 502);
     return NextResponse.json(res);
   }

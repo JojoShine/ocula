@@ -71,14 +71,20 @@ function urlhausLine(fields:string[]){
 }
 
 // URLhaus recent.csv expands to tens of MiB. Group exact digests by prefix to avoid 250k index rewrites per refresh.
-export async function readUrlhaus(stream:ReadableStream<Uint8Array>){
+export async function readUrlhaus(stream:ReadableStream<Uint8Array>,signal?:AbortSignal,onProgress?:()=>Promise<void>|void){
   const rows=new Map<string,Indicator>();
   const buckets=new Map<string,Set<string>>();
   const reader=stream.getReader(),decoder=new TextDecoder("utf8",{fatal:true});
+  const cancel=()=>{void reader.cancel().catch(()=>{})};
+  signal?.addEventListener("abort",cancel,{once:true});
   let pending="",size=0;
   try{
     while(true){
+      signal?.throwIfAborted();
       const {done,value}=await reader.read();
+      signal?.throwIfAborted();
+      const renewal=onProgress?.();
+      if(renewal)await renewal;
       size+=value?.length??0;
       if(size>128*1024*1024)throw Error("limit");
       const lines=(pending+decoder.decode(value,{stream:!done})).split("\n");
@@ -99,7 +105,10 @@ export async function readUrlhaus(stream:ReadableStream<Uint8Array>){
       }
       if(done)break;
     }
-  }finally{await reader.cancel().catch(()=>{})}
+  }finally{
+    signal?.removeEventListener("abort",cancel);
+    cancel();
+  }
   if(!rows.size)throw Error("unexpected count");
   for(const [value,digests] of buckets)rows.set(value,{kind:"urlset",value,label:[...digests].join("\n")});
   return [...rows.values()];

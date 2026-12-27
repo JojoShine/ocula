@@ -40,3 +40,17 @@ describe("threat intelligence",()=>{
     expect(()=>upstreamVersion("sigma","{}")).toThrow();
   });
 });
+
+it("rejects a stalled URLhaus stream even if valid rows arrived before cancellation",async()=>{
+  const controller=new AbortController();
+  let cancelled=false;
+  const stream=new ReadableStream<Uint8Array>({
+    start(c){c.enqueue(new TextEncoder().encode('"1","ts","https://example.org/a","online"\n'))},
+    cancel(){cancelled=true},
+  });
+  const reading=readUrlhaus(stream,controller.signal);
+  await Promise.resolve();
+  controller.abort(new DOMException("deadline","TimeoutError"));
+  await expect(reading).rejects.toThrow("deadline");
+  expect(cancelled).toBe(true);
+});

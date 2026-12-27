@@ -97,6 +97,7 @@ export type Inspection=z.infer<typeof inspection>;
 export type EngineRow=z.infer<typeof engineRow>;
 export type CatalogView=Partial<Record<Bundle,{size:number;arch:string;sha256:string;local:boolean;online:boolean;multiPort?:boolean;counts:Partial<Record<Engine,number>>;versions:Partial<Record<Engine,string>>}>>;
 export type EngineInventory={
+  serverTime:number;
   detector:Awaited<ReturnType<typeof import("./agent-reporting").detectorStatus>>;
   pending:Partial<Record<Engine,number>>;
   paused:number;

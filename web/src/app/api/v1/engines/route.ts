@@ -29,7 +29,7 @@ export async function GET(req:Request){
   }
   const nodes=installed.map(({checkedAt,lastPushAt,snapshot,...row})=>({...row,row:engineRow.parse(snapshot),
     checkedAt:checkedAt.toISOString(),lastPushAt:lastPushAt?.toISOString()??null}));
-  const result:EngineInventory={devices,nodes,detector,paused,
+  const result:EngineInventory={devices,nodes,detector,paused,serverTime:Date.now(),
     pending:Object.fromEntries(groups.map(g=>[g.provider,g.pending])),alerts:Object.fromEntries(groups.map(g=>[g.provider,g.hits])),
     hitRules:Object.fromEntries(groups.map(g=>[g.provider,g.rules])),
     catalog:await catalogView(data),certificate:!!cert,relayHost:origin?.match(/^https:\/\/([\w.-]+)$/)?.[1]};

@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, ChevronDown, Clock, Cpu, Database, RefreshCw, RotateCcw, Search, Server, ShieldAlert, ShieldCheck, Upload } from "lucide-react";
+import { CatalogStatus } from "./CatalogStatus";
+import type { CveSyncStatus } from "@/lib/intel-status";
 import { apiFetch, formatDateTime, type PaginationMeta } from "@/lib/ui-types";
 import { useReadOnly } from "@/lib/read-only";
 import { appPath } from "@/lib/app-path";
@@ -50,7 +52,7 @@ interface AuditRow {
   summary: HostAdvisorySummary;
 }
 
-interface CatalogMeta {
+interface CatalogMeta extends CveSyncStatus {
   vendorSources: { name: string; url: string; checkedAt?: string; snapshot: string }[];
   version: string;
   updatedAt: string;
@@ -58,11 +60,6 @@ interface CatalogMeta {
   cveCount: number;
   kevCount: number;
   custom: boolean;
-  autoSync: boolean;
-  syncIntervalHours: number;
-  lastSyncAt: string | null;
-  lastSyncStatus: string | null;
-  lastSyncError: string | null;
   syncing: boolean;
 }
 
@@ -370,31 +367,6 @@ export function HostVersionsPanel({
     return () => c.abort();
   }, [refresh, rev, page, pageSize, filterMode, category, appliedQ]);
 
-  async function syncOnline() {
-    setCatalogBusy(true); setError(""); setNotice("");
-    try {
-      const res = await apiFetch<{
-        vendorUpdated: number;
-        nvdComponents: number;
-        nvdRules: number;
-        osvRules: number;
-        kevCount: number;
-        cveCount: number;
-        warnings?: string[];
-      }>("/api/v1/devices/audit", {
-        method: "POST", body: JSON.stringify({ action: "syncOnline" }),
-      });
-      const warnSuffix = res.warnings?.length ? `（部分告警：${res.warnings.slice(0, 2).join("；")}）` : "";
-      setNotice(`已核对 ${res.vendorUpdated}/3 个厂商来源，更新 ${res.nvdRules} 条 NVD CVE、${res.osvRules} 条 OSV 漏洞。当前共 ${res.cveCount} 条 CVE 规则${warnSuffix}。`);
-      setRev(v => v + 1);
-      onAudited();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "在线漏洞库同步失败");
-    } finally {
-      setCatalogBusy(false);
-    }
-  }
-
   async function updateSchedule(autoSync: boolean, syncIntervalHours: number) {
     setCatalogBusy(true); setError(""); setNotice("");
     try {
@@ -512,14 +484,7 @@ export function HostVersionsPanel({
             {data.catalog.syncing && <span className="rounded bg-cyan-500/15 px-2 py-0.5 text-cyan-700 dark:text-cyan-300">后台同步中…</span>}
           </div>
           <div className={muted + " flex flex-wrap items-center gap-x-3 gap-y-1"}>
-            <span>来源：{data.catalog.sources.join(" / ")}</span>
-            <span className="inline-flex items-center gap-1">
-              <Clock size={12} />
-              {data.catalog.lastSyncAt
-                ? `最近在线同步 ${formatDateTime(data.catalog.lastSyncAt)}（${data.catalog.lastSyncStatus === "ok" ? "成功" : data.catalog.lastSyncStatus === "partial" ? "部分完成" : "失败"}）`
-                : "尚无在线同步记录"}
-            </span>
-            {data.catalog.lastSyncError && <span className="text-amber-600 dark:text-amber-400">备注：{data.catalog.lastSyncError}</span>}
+            <span>当前规则来源 · {data.catalog.sources.join(" / ")}</span>
           </div>
           <div className={muted + " flex flex-wrap gap-x-3 gap-y-1"}>
             {data.catalog.vendorSources.map(s => <span key={s.name}>
@@ -551,10 +516,6 @@ export function HostVersionsPanel({
               { value: "168", label: "每 7 天" },
             ]}
           />
-          <button type="button" className={primary} disabled={catalogBusy || data.catalog.syncing} onClick={() => void syncOnline()}>
-            <RefreshCw size={13} className={catalogBusy || data.catalog.syncing ? "animate-spin" : ""} />
-            {catalogBusy || data.catalog.syncing ? "正在同步在线库…" : "立即同步在线漏洞库"}
-          </button>
           <a className={button} download href={appPath("/api/v1/devices/audit?export=catalog")}>导出离线库</a>
           <button type="button" className={button} disabled={catalogBusy} onClick={() => setShowImport(v => !v)}>
             <Upload size={13} />{showImport ? "收起导入" : "导入离线库"}
@@ -564,6 +525,7 @@ export function HostVersionsPanel({
           </button>}
         </div>}
       </div>
+      <CatalogStatus cve={data.catalog} admin={!readOnly} busy={catalogBusy} onSynced={() => { setRev(v => v + 1); onAudited(); }} />
       {showImport && <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="font-medium">仅导入可信 JSON。将替换已保存的 CVE 库，叠加内置规则，并更新包中包含的厂商数据。</span>

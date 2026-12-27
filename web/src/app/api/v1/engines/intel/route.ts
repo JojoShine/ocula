@@ -11,17 +11,18 @@ export async function GET(req:Request){
   if(!auth.ok)return auth.response;
   const [rows,active,cve,scans,nodes,subscriptions]=await Promise.all([
     prisma.intelSource.findMany(),running(),
-    prisma.hostAdvisoryCatalog.findUnique({where:{id:1},select:{lastSyncAt:true,lastSyncStatus:true,syncIntervalHours:true,autoSync:true}}),
+    prisma.hostAdvisoryCatalog.findUnique({where:{id:1},select:{lastSyncAt:true,lastSyncStatus:true,lastSyncDetails:true,lastSyncError:true,syncIntervalHours:true,autoSync:true}}),
     prisma.intelScan.findMany(),prisma.agentNode.findMany({where:{mode:"unified",status:"active"},select:{name:true,id:true,statsJson:true}}),
     prisma.ruleSource.findMany({where:{url:{not:null}},select:{name:true,enabled:true,checkedAt:true,lastError:true,version:true}})
   ]);
-  const configured=!!(process.env.OCULA_ABUSECH_KEY||rows.find(r=>r.id==="auth")?.sealed);
+  const mirror=rows.find(r=>r.id==="relay"&&r.enabled&&r.version!=="publish")?.version;
+  const configured=!!(mirror||process.env.OCULA_ABUSECH_KEY||rows.find(r=>r.id==="auth")?.sealed);
   return Response.json({
-    admin:auth.isAdmin,configured,publicKey:auth.isAdmin&&!process.env.OCULA_ABUSECH_KEY?devicePublicKey():null,
+    admin:auth.isAdmin,configured,mirror,publicKey:auth.isAdmin&&!mirror&&!process.env.OCULA_ABUSECH_KEY?devicePublicKey():null,
     sources:sources.map(id=>{
       const row=rows.find(s=>s.id===id);
       const inactive=engine(id)&&!active.has(id);
-      const due=+(row?.checkedAt??0)+(row?.failures?1:period(id))*3600000;
+      const due=+(row?.checkedAt??0)+(row?.failures?(mirror&&isFeed(id)?0.25:1):period(id))*3600000;
       const disabled=inactive||row?.enabled===false||isFeed(id)&&!configured;
       return {id,name:names[id],hours:period(id),feed:isFeed(id),inactive,enabled:row?.enabled??true,count:row?.count??0,
         version:row?.version,previous:row?.prior,checked:row?.checkedAt,success:row?.successAt,failures:row?.failures??0,
@@ -55,6 +56,8 @@ export async function POST(req:Request){
   if(data.action==="key"||data.action==="switch"){
     const target=data.action==="key"?"auth":data.id;
     if(data.action==="key"){
+      const relay=await prisma.intelSource.findUnique({where:{id:"relay"}});
+      if(relay?.enabled&&relay.version!=="publish")return jsonError("当前使用情报镜像，请在源站更新密钥");
       if(process.env.OCULA_ABUSECH_KEY)return jsonError("已由环境变量提供密钥");
       try{
         if(!/^[\w-]{12,160}$/.test(unsealBoundCredential("intel:abuse.ch",data.sealed)))throw Error();

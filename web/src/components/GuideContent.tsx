@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useEngineStatus } from "./useEngineStatus";
+import { CatalogStatus } from "./CatalogStatus";
 import Markdown from "markdown-to-jsx";
 import { apiFetch, formatDateTime } from "@/lib/ui-types";
 import { sourceStatus, type IntelState } from "@/lib/intel-status";
@@ -8,23 +10,14 @@ import { sourceStatus, type IntelState } from "@/lib/intel-status";
 type Chapter = { label: string; content: string };
 
 function UpdateSummary() {
-  const [data, setData] = useState<IntelState | null>();
-  useEffect(() => {
-    const controller = new AbortController();
-    apiFetch<IntelState>("/api/v1/engines/intel", { signal: controller.signal, cache: "no-store" })
-      .then(setData)
-      .catch(() => { if (!controller.signal.aborted) setData(null); });
-    return () => controller.abort();
-  }, []);
-
+  const { data, refreshError } = useEngineStatus<IntelState>("/api/v1/engines/intel", 30000);
   if (!data) return <p role="status" className="mt-4 text-sm">
-    {data === null ? "暂时无法读取更新状态，请到「系统设置 → 检测引擎 → 规则与情报更新」核对。" : "正在读取本环境的更新状态…"}
+    {refreshError ? "暂时无法读取更新状态，请到「系统设置 → 检测引擎 → 规则与情报更新」核对。" : "正在读取本环境的更新状态…"}
   </p>;
   const { cve, sources, configured } = data;
-  const result = cve?.lastSyncStatus === "ok" ? "成功" : cve?.lastSyncStatus === "partial" ? "部分成功"
-    : cve?.lastSyncStatus === "failed" ? "失败" : "暂无同步结果";
   return <section aria-label="本环境更新情况" className="mt-6 space-y-4 border-t border-slate-200 pt-6 leading-6 dark:border-slate-800">
     <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">本环境更新情况</h3>
+    {data.mirror && <p className="text-sm">情报镜像 · {data.mirror} · 每小时拉取，校验通过后生效</p>}
     <div className="grid gap-3 md:grid-cols-3">
       {sources.filter(s => s.feed).map(s =>
         <div key={s.id} className="space-y-1 rounded-lg bg-slate-50 px-4 py-3 dark:bg-slate-800/60">
@@ -33,10 +26,11 @@ function UpdateSummary() {
             <span className={s.error || s.stale ? "text-amber-700 dark:text-amber-400" : "text-xs"}>{sourceStatus(s, configured)}</span>
           </div>
           <p>{s.count.toLocaleString("zh-CN")} 项指标</p>
-          <p className="text-xs leading-5 text-slate-500 dark:text-slate-400">上次成功 <span className="whitespace-nowrap">{formatDateTime(s.success)}</span></p>
+          <p className="text-xs leading-5 text-slate-500 dark:text-slate-400">{data.mirror ? "源站更新" : "上次成功"} <span className="whitespace-nowrap">{formatDateTime(s.success)}</span></p>
+          {s.error && !s.busy && <p className="text-xs text-amber-700 dark:text-amber-400">{s.error}</p>}
         </div>)}
     </div>
-    <p>漏洞库 · {cve?.autoSync === false ? "自动同步已暂停" : `每 ${cve?.syncIntervalHours ?? 24} 小时`} · {result} <span className="whitespace-nowrap">{formatDateTime(cve?.lastSyncAt)}</span></p>
+    <CatalogStatus cve={cve} admin={data.admin} />
     <details className="border-y border-slate-200 dark:border-slate-800">
       <summary className="cursor-pointer py-3 text-cyan-700 dark:text-cyan-300">查看第三方规则版本检查结果</summary>
       <ul className="divide-y divide-slate-200 pb-2 dark:divide-slate-800">

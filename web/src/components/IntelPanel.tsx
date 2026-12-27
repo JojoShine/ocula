@@ -1,5 +1,7 @@
 "use client";
-import {useEffect,useRef,useState} from "react";
+import {CatalogStatus} from "./CatalogStatus";
+import {useEngineStatus} from "./useEngineStatus";
+import {useRef,useState} from "react";
 import {apiFetch,formatDateTime} from "@/lib/ui-types";
 import type {EngineInventory} from "@/lib/engines";
 import {sealBoundCredential} from "@/lib/device-seal";
@@ -14,16 +16,10 @@ const btn="rounded-lg border border-slate-300 px-3 py-2 text-xs hover:border-cya
 const when=(s?:string)=>s?formatDateTime(s):"—";
 
 export function IntelPanel({nodes}:{nodes:EngineInventory["nodes"]}){
-  const [data,set]=useState<State>(),[busy,wait]=useState(false),[message,report]=useState(""),[error,fail]=useState("");
+  const {data,load,refreshError}=useEngineStatus<State>(path,15000);
+  const [busy,wait]=useState(false),[message,report]=useState(""),[error,fail]=useState("");
   const [source,pick]=useState("bazaar");
   const key=useRef<HTMLInputElement>(null),file=useRef<HTMLInputElement>(null),digest=useRef<HTMLInputElement>(null);
-  const load=()=>apiFetch<State>(path).then(set);
-  useEffect(()=>{
-    const run=()=>load().catch(()=>fail("无法获取更新状态"));
-    void run();
-    const timer=setInterval(()=>{if(!document.hidden)void run()},15000);
-    return ()=>clearInterval(timer);
-  },[]);
   async function send(action:string,id?:string,extra?:object){
     wait(true);report("");fail("");
     try{
@@ -42,18 +38,20 @@ export function IntelPanel({nodes}:{nodes:EngineInventory["nodes"]}){
       report(action==="key"?"密钥已加密保存，正在检查已启用的订阅。请核对各来源的同步结果。":
         action==="sync"&&id==="urlhaus"?"已提交后台同步，请查看 URLhaus 状态。":action==="rollback"?"已恢复上一版并暂停该来源的自动同步。":"操作完成");
     }catch(e){fail(e instanceof Error?e.message:"操作失败")}
-    finally{wait(false);await load().catch(()=>fail("无法刷新状态"))}
+    finally{wait(false);await load()}
   }
-  if(!data)return <p role="status">{error||"正在读取规则与情报…"}</p>;
+  if(!data)return <p role="status">{refreshError||"正在读取规则与情报…"}</p>;
   const warnings=data.sources.filter(s=>!s.inactive&&s.enabled&&(s.failures>=3||s.stale));
   return <div className="space-y-4">
+    {refreshError&&<p role="alert" className="text-amber-600">{refreshError}，当前显示上次统计</p>}
+    <section className={panel}><CatalogStatus cve={data.cve} admin={data.admin}/></section>
     <section className={panel}>
       <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">恶意软件与访问情报</h3>
-        <a className="text-xs text-cyan-600 dark:text-cyan-300" href="https://auth.abuse.ch/user/me#api-access" target="_blank" rel="noreferrer">abuse.ch 账号与密钥 ↗</a>
+        {!data.mirror&&<a className="text-xs text-cyan-600 dark:text-cyan-300" href="https://auth.abuse.ch/user/me#api-access" target="_blank" rel="noreferrer">abuse.ch 账号与密钥 ↗</a>}
       </div>
-      <p className={small}>三项订阅共用一把 Auth-Key。本地比对访问来源 IP、请求参数中的链接、外联目标和文件指纹。仅检查已采集的内容，不访问链接。请到「风险研判」核实命中，地址关联不能证明攻击或感染。</p>
+      <p className={small}>{data.mirror?"三个情报库每小时从镜像同步，失败后 15 分钟重试，期间沿用上次成功的版本。":"三项订阅共用一把 Auth-Key。"}本地比对访问来源 IP、请求参数中的链接、外联目标和文件指纹。仅检查已采集的内容，不访问链接。请到「风险研判」核实命中，地址关联不能证明攻击或感染。</p>
       <div className="flex flex-wrap items-center gap-2">
-        <span>{data.configured?"密钥已配置":"尚未配置密钥"}</span>
+        <span>{data.mirror?"情报镜像 · "+data.mirror:data.configured?"密钥已配置":"尚未配置密钥"}</span>
         {data.admin&&data.publicKey&&<>
           <Input type="password" autoComplete="new-password" ref={key} aria-label="abuse.ch Auth-Key" placeholder={data.configured?"填写新密钥以替换":"abuse.ch Auth-Key"} className="max-w-sm" />
           <button className={btn} disabled={busy} onClick={()=>send("key")}>加密保存并同步</button>
@@ -84,8 +82,8 @@ export function IntelPanel({nodes}:{nodes:EngineInventory["nodes"]}){
             <p className={small}>{feed?s.count.toLocaleString()+" 项指标":"上游 "+(s.version?.slice(0,20)??"—")}{!feed&&s.previous&&s.previous!==s.version?" · 检测到上游变更":""}</p>
             {!feed&&installed.map((n,i)=><p key={i} className={small}>{n.row.key==="live"?"实时":n.host} · {n.row.running?"运行中":"已停用"} · {n.row.version??"—"} · {n.row.rules??"—"} 条</p>)}</div>
           <div className="min-w-0 flex-1 basis-56"><span className={s.error||s.stale?"text-amber-500":s.enabled&&!s.inactive&&!missing?"text-cyan-600 dark:text-cyan-300":small}>{status}</span>
-            <p className={small}>上次成功 {when(s.success)} · 下次 {when(s.next)}</p>
-            {s.error&&<p className="text-xs text-amber-500">{s.error} · 连续 {s.failures} 次</p>}</div>
+            <p className={small}>{feed&&data.mirror?"源站更新":"上次成功"} {when(s.success)}{feed&&data.mirror&&<> · 本机检查 {when(s.checked)}</>}{s.busy ? " · 更新期间继续使用上次成功的版本" : " · 下次 "+when(s.next)}</p>
+            {s.error&&!s.busy&&<p className="text-xs text-amber-500">{s.error} · 连续 {s.failures} 次</p>}</div>
           {data.admin&&!s.inactive&&<div className="flex flex-wrap gap-2">
             <button className={btn} disabled={busy||missing||!s.enabled||s.busy} onClick={()=>send("sync",s.id)}>{feed?"立即同步":"立即检查"}</button>
             <button className={btn} disabled={busy||s.busy} onClick={()=>send("switch",s.id,{enabled:!s.enabled})}>{s.enabled?"暂停":"恢复"}</button>
@@ -101,9 +99,8 @@ export function IntelPanel({nodes}:{nodes:EngineInventory["nodes"]}){
       {!data.scans.length&&<p>暂无文件检查回执</p>}
       {data.scans.map((s,i)=><p key={i}>{s.name} · {when(s.at)} · {Date.now()-Date.parse(s.at)>300000?"回执过期 · ":""}YARA {s.yara?"已配置":"未配置"} · 缓存及新查 {s.files} · 新查 {s.scanned} · 跳过 {s.skipped} · 错误 {s.errors}</p>)}
     </section>
-    <section className={panel}><h3 className="font-semibold">漏洞库与外部规则源</h3>
-      {data.cve&&<p>CVE · {data.cve.autoSync?"每 "+data.cve.syncIntervalHours+" 小时":"已暂停"} · {when(data.cve.lastSyncAt)} · {data.cve.lastSyncStatus==="partial"?"部分成功":data.cve.lastSyncStatus==="ok"?"成功":data.cve.lastSyncStatus==="failed"?"失败":"待检查"}</p>}
+    {data.subscriptions.length>0&&<section className={panel}><h3 className="font-semibold">外部规则源</h3>
       {data.subscriptions.map((s,i)=><p key={i}>{s.name} · v{s.version} · {s.enabled?"每 24 小时":"已暂停"} · {when(s.checkedAt)} {s.failed?"失败":""}</p>)}
-    </section>
+    </section>}
   </div>;
 }

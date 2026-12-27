@@ -1,4 +1,5 @@
 "use client";
+import {useEngineStatus} from "./useEngineStatus";
 import {IntelPanel} from "./IntelPanel";
 import {SuricataMetrics} from "./SuricataMetrics";
 import {useEffect,useState,useRef} from "react";
@@ -57,7 +58,7 @@ async function stream(input:EngineRequest,onEvent:(e:EngineEvent)=>void){
 
 export function EnginesPanel({onAlerts,onAgents}:{onAlerts:()=>void;onAgents?:()=>void}){
   const [intel,showIntel]=useState(false);
-  const [data,setData]=useState<EngineInventory>();
+  const {data,load,refreshError}=useEngineStatus<EngineInventory>(api,30000,!intel);
   const [target,setTarget]=useState(manual);
   const [login,auth]=useState<"password"|"privateKey">("password");
   const [busy,wait]=useState(false),[error,fail]=useState("");
@@ -73,16 +74,13 @@ export function EnginesPanel({onAlerts,onAgents}:{onAlerts:()=>void;onAgents?:()
   const secret=useRef<HTMLInputElement>(null),key=useRef<HTMLTextAreaElement>(null),phrase=useRef<HTMLInputElement>(null);
   const [trusted,trust]=useState(false);
   const events=useRef<HTMLDivElement>(null);
-  const load=()=>apiFetch<EngineInventory>(api).then(setData);
+  const initialized=useRef(false);
   useEffect(()=>{
-    const controller=new AbortController();
-    apiFetch<EngineInventory>(api,{signal:controller.signal}).then(d=>{
-      setData(d);
-      const first=d.nodes[0];
-      if(first)setTarget(prev=>prev.host?prev:{host:first.host,port:first.port,username:"root",fingerprint:first.fingerprint});
-    }).catch(e=>{if(!controller.signal.aborted)fail(errorText(e));});
-    return ()=>controller.abort();
-  },[]);
+    if(!data||initialized.current)return;
+    initialized.current=true;
+    const first=data.nodes[0];
+    if(first)setTarget(prev=>prev.host?prev:{host:first.host,port:first.port,username:"root",fingerprint:first.fingerprint});
+  },[data]);
   useEffect(()=>{if(events.current)events.current.scrollTop=events.current.scrollHeight;},[logs]);
   const same=(v:typeof manual|{host:string;port:number})=>v.host===target.host&&v.port===target.port;
   const known=data?.nodes.filter(same)??[];
@@ -202,28 +200,32 @@ export function EnginesPanel({onAlerts,onAgents}:{onAlerts:()=>void;onAgents?:()
   }
   const status=data?.detector;
   const batchKeys=engines.filter(k=>k!=="live").filter(k=>status?.batches?.[k]||data?.nodes.some(n=>n.row.key===k&&n.row.running));
-  const now=Date.now()/1000;
+  const now=(data?.serverTime??Date.now())/1000;
   const when=(t?:number)=>t?formatDateTime(new Date(t*1000).toISOString()):"—";
   const stale=!status||now-status.at>300;
   return <div className="space-y-4">
     <nav aria-label="引擎视图" className="flex flex-wrap gap-2">
-      {["检测引擎","规则与情报更新"].map((text,i)=><button key={text} className={btn+" aria-pressed:bg-cyan-50 aria-pressed:text-cyan-800 dark:aria-pressed:bg-cyan-950 dark:aria-pressed:text-cyan-300"} disabled={busy} aria-pressed={intel===!!i} onClick={()=>showIntel(!!i)}>{text}</button>)}
+      {["检测引擎","规则与情报更新"].map((text,i)=><button key={text} className={btn+" aria-pressed:bg-cyan-50 aria-pressed:text-cyan-800 dark:aria-pressed:bg-cyan-950 dark:aria-pressed:text-cyan-300"} disabled={busy} aria-pressed={intel===!!i} onClick={()=>showIntel(!!i)}>
+        {text}{i===1&&<span className="hidden font-normal sm:inline">· NVD / OSV / CISA KEV</span>}
+      </button>)}
     </nav>
     {intel?<IntelPanel nodes={data?.nodes??[]}/>:<>
     <section className={panel}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="flex items-center gap-2 font-semibold"><Server size={16}/>检测引擎管理</h3>
         <div className="flex flex-wrap gap-2">
-          <button className={btn} disabled={busy} onClick={()=>load().catch(e=>fail(errorText(e)))}><RefreshCw size={13}/>刷新统计</button>
+          <button className={btn} disabled={busy} onClick={()=>void load()}><RefreshCw size={13}/>刷新统计</button>
           {onAgents&&<button className={btn} onClick={onAgents}>配置过滤报文上报</button>}
           <button className={btn} onClick={onAlerts}>查看第三方告警</button>
         </div>
       </div>
+      {refreshError&&<p role="alert" className="text-amber-600">{refreshError}{data?"，当前显示上次统计":""}</p>}
       {data&&batchKeys.length>0&&<div className="space-y-2">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <strong>本站批处理</strong>
           <span className={muted}>最近回执 {when(status?.at)}</span>
-          {stale&&<span role="alert" className="text-amber-600">未收到近期回执，请检查定时任务</span>}
+          <span className={muted}>每 30 秒刷新</span>
+          {!refreshError&&stale&&<span role="alert" className="text-amber-600">{status?"超过 5 分钟未收到回执，请检查定时任务":"未读取到批处理回执，请检查定时任务"}</span>}
           {!!data.paused&&status?.enabled.length!==0&&<span role="alert" className="text-amber-600">{data.paused} 台 Agent 上报暂停，请复核业务授权</span>}
         </div>
         <div className="overflow-x-auto">
@@ -233,7 +235,7 @@ export function EnginesPanel({onAlerts,onAgents}:{onAlerts:()=>void;onAgents?:()
             <tbody>{batchKeys.map(k=>{
               const b=status?.batches?.[k],http=k==="crs"||k==="zap";
               const last=http?status?.[k]?.at:b?.at;
-              const warning=stale?"状态待核实":!b?"等待统计":b.failed?"本轮处理失败":
+              const warning=refreshError?"上次统计":stale?"状态待核实":!b?"等待统计":b.failed?"本轮处理失败":
                 http&&status.expired?"有报文过期":http&&status.queued?"有报文排队":
                 k==="suricata"?"离线文件":!last?"等待样本":now-last>600?(http?"近 10 分钟无在线样本":"检测批次延迟"):
                 !http&&!b.checked?"本批无访问":"已收到样本";
