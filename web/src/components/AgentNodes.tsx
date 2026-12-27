@@ -85,14 +85,14 @@ export function AgentNodes({sessionAgent,params,change,summary,agents,release,lo
       </>}>
         {!rows.length && <tr><td colSpan={7} className="text-center text-slate-500">{loading?"正在加载…":summary?.counts[filters[0]]?"没有匹配的节点":"暂无节点，部署 Agent 后可在这里查看运行状态"}</td></tr>}
         {rows.map(({agent:a,health,version,managed,tags})=><Fragment key={a.id}><tr>
-          <td className="max-w-52 break-all font-medium">{a.name}<span className={muted}>{a.mode==="unified"?"统一 Agent":a.mode} · {a.tokenPrefix}</span>
+          <td className="max-w-52 break-all font-medium">{a.name}<span className={muted}>{a.statsJson?.platform==="windows"?"Windows 只读":a.mode==="unified"?"统一 Agent":a.mode} · {a.tokenPrefix}</span>
             {a.mode==="unified" && <span className={muted}>{a.logCollections?.length??0} 个日志源 · {a.pendingLogs??"—"} 个候选待确认</span>}</td>
           <td className="whitespace-nowrap"><span className={"mr-2 inline-block size-2 rounded-full "+(a.online?"bg-emerald-500":"bg-slate-400")}/>{tags[1]}
             <span className={muted}>{formatRelativeTime(a.lastHeartbeatAt)}</span></td>
           <td className="break-all">{a.version||"—"}<span className={muted}>{version}</span></td>
           <td className="min-w-36"><span className={health.state==="需关注"?"text-amber-600 dark:text-amber-300":""}>{health.state}</span>
             <span className={muted}>{health.reason}</span>
-            {a.status==="active" && a.mode==="unified" && expanded!==a.id && (!a.flowEnabled || !a.flowDNS || !a.flowProcess) &&
+            {a.status==="active" && a.mode==="unified" && a.statsJson?.platform!=="windows" && expanded!==a.id && (!a.flowEnabled || !a.flowDNS || !a.flowProcess) &&
               <button className="mt-1 text-xs text-cyan-700 hover:underline dark:text-cyan-300" onClick={()=>setExpanded(a.id)}>
                 {!a.flowEnabled?"配置网络会话":"配置会话关联"}
               </button>}</td>
@@ -192,6 +192,28 @@ function ModulePanel({agent,refresh,logs,focusSession}:{focusSession:boolean;age
       refresh();
     } catch(e){setError(e instanceof Error?e.message:"网络会话设置失败");}
     finally {setBusy(false);}
+  }
+  if(agent.statsJson?.platform==="windows"){
+    const iis=agent.statsJson.logSources===true;
+    const events=agent.statsJson.eventsEnabled===true;
+    return <section className={panel+" space-y-3"}>
+      <h3 className="font-medium">Windows 只读采集</h3>
+      <p className={muted}>仅使用本机授权的数据源。事件仅上传近 5 分钟计数和最近的事件编号、来源、时间。</p>
+      <div className="flex flex-wrap gap-5">
+        {(["host","security","discovery","logs"] as const).map(key=>{
+          const available=key==="host" || (key==="security"?events:iis);
+          const label={host:"主机指标",security:"Windows 事件日志",discovery:"发现 IIS 站点",logs:"IIS 访问日志"}[key];
+          return <label className="flex items-center gap-2" key={key}>
+            <Checkbox checked={available && !!draft[key]} disabled={busy||!available||key==="security"&&!draft.host}
+              onChange={e=>setDraft({...draft,[key]:e.target.checked,...(key==="host"&&!e.target.checked?{security:false}:{})})}/>
+            {label} · {available?state(key):"本机未配置"}
+          </label>;
+        })}
+      </div>
+      {iis&&<button className={button} onClick={logs}>验证 IIS 日志源</button>}
+      <button className={button} disabled={busy} onClick={save}>{busy?"保存中…":"保存设置"}</button>
+      {error&&<p role="alert">{error}</p>}
+    </section>;
   }
   return <section className="space-y-4 rounded-lg bg-slate-50 p-4 dark:bg-slate-950">
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">

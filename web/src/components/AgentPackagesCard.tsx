@@ -19,11 +19,12 @@ import { appPath } from "@/lib/app-path";
 
 export interface AgentPackagesCardProps {
   unified?: boolean;
+  windows?: boolean;
   serverUrl?: string;
   token?: string;
 }
 
-type GuideMode = "unified" | "sniff" | "proxy" | "mac_proxy";
+type GuideMode = "unified" | "sniff" | "proxy" | "mac_proxy" | "windows";
 
 const PLACEHOLDER_TOKEN = "<你的采集器_TOKEN>";
 
@@ -43,6 +44,7 @@ function isPlaceholderToken(value: string): boolean {
 
 interface CommandBlockProps {
   label: string;
+  copyLabel?: string;
   hint?: string;
   command: string;
   copyKey: string;
@@ -53,6 +55,7 @@ interface CommandBlockProps {
 
 function CommandBlock({
   label,
+  copyLabel = "复制命令",
   hint,
   command,
   copyKey,
@@ -86,7 +89,7 @@ function CommandBlock({
           ) : (
             <>
               <Copy className="h-3 w-3" />
-              <span>复制命令</span>
+              <span>{copyLabel}</span>
             </>
           )}
         </button>
@@ -129,13 +132,15 @@ function formatBytes(bytes: number | null): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function AgentPackagesCard({ serverUrl, token, unified=true }: AgentPackagesCardProps = {}) {
+export function AgentPackagesCard({ serverUrl, token, unified=true, windows=false }: AgentPackagesCardProps = {}) {
   const [data, setData] = useState<AgentPackagesResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [guideOpen, setGuideOpen] = useState(true);
-  const [guideMode, setGuideMode] = useState<GuideMode>(unified?"unified":"sniff");
+  const [guideMode, setGuideMode] = useState<GuideMode>(windows ? "windows" : unified ? "unified" : "sniff");
+  const [events, setEvents] = useState(false);
+  const [iis, setIis] = useState(false);
   const [clientOrigin, setClientOrigin] = useState("http://localhost:3000");
 
   useEffect(() => {
@@ -172,7 +177,8 @@ export function AgentPackagesCard({ serverUrl, token, unified=true }: AgentPacka
 
   const installScriptPath = data?.installScriptPath ?? appPath("/api/v1/agents/install.sh");
   const effectiveServerUrl = (serverUrl?.trim() || `${clientOrigin}${appPath()}`).replace(/\/+$/, "");
-  const hasRealToken = Boolean(token && !isPlaceholderToken(token)) && (unified === (guideMode==="unified"));
+  const isWindows = guideMode === "windows";
+  const hasRealToken = !isWindows && !windows && Boolean(token && !isPlaceholderToken(token)) && (unified === (guideMode==="unified"));
   const effectiveToken = hasRealToken ? token!.trim() : PLACEHOLDER_TOKEN;
 
   const safeServer = escapeSingleQuote(effectiveServerUrl);
@@ -237,7 +243,7 @@ export function AgentPackagesCard({ serverUrl, token, unified=true }: AgentPacka
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <HardDriveDownload className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Agent 安装包下载中心{data?.version && " · v"+data.version}</h3>
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Agent 安装包下载中心{data?.version && " · Linux / macOS v"+data.version}</h3>
           </div>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             采集器二进制随 Ocula 控制台内置托管（目录可通过{" "}
@@ -250,10 +256,10 @@ export function AgentPackagesCard({ serverUrl, token, unified=true }: AgentPacka
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>刷新</span>
           </button>
-          <a href={installScriptPath+"?template=1&mode="+(guideMode==="unified"?"unified":"sniff")+"&server="+encodeURIComponent(effectiveServerUrl)} download="ocula-agent-install.sh" className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-cyan-300 bg-cyan-50 px-3 text-xs font-medium text-cyan-800 hover:bg-cyan-100 dark:border-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-200 dark:hover:bg-cyan-900/60">
+          {!isWindows && <a href={installScriptPath+"?template=1&mode="+(guideMode==="unified"?"unified":"sniff")+"&server="+encodeURIComponent(effectiveServerUrl)} download="ocula-agent-install.sh" className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-cyan-300 bg-cyan-50 px-3 text-xs font-medium text-cyan-800 hover:bg-cyan-100 dark:border-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-200 dark:hover:bg-cyan-900/60">
             <FileCode2 className="h-3.5 w-3.5" />
-            <span>下载 {guideMode==="unified"?"统一 Agent":"旁路"} 安装脚本</span>
-          </a>
+            <span>下载 Linux {guideMode==="unified"?"统一 Agent":"旁路"} 安装脚本</span>
+          </a>}
         </div>
       </div>
 
@@ -266,7 +272,7 @@ export function AgentPackagesCard({ serverUrl, token, unified=true }: AgentPacka
           const key = `${pkg.os}/${pkg.arch}`;
           const isCopied = copiedKey === key;
           return (
-            <div key={key} className="flex flex-col justify-between gap-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+            <div key={key} className={`${pkg.os === "windows" ? "md:col-span-2" : ""} flex flex-col justify-between gap-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60`}>
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
@@ -283,6 +289,12 @@ export function AgentPackagesCard({ serverUrl, token, unified=true }: AgentPacka
                   {pkg.available ? "已就绪" : "未构建"}
                 </span>
               </div>
+              {pkg.os === "windows" && (
+                <p className="text-xs leading-5 text-slate-600 dark:text-slate-300">
+                  未签名试用版，尚未实机验证。默认采集主机指标，可选 IIS W3C 访问日志和 Windows 事件摘要。
+                  请在「部署与维护」单独创建 Windows Token，按压缩包内的 README.md 安装。
+                </p>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 pt-2 dark:border-slate-800">
                 {pkg.sha256 ? (
                   <button type="button" onClick={() => void handleCopy(key, pkg.sha256!)} title={`点击复制完整 SHA-256：${pkg.sha256}`} className="inline-flex items-center gap-1.5 rounded bg-white px-2 py-1 font-mono text-[11px] text-slate-600 ring-1 ring-slate-200 hover:text-slate-900 dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-700 dark:hover:text-white">
@@ -293,9 +305,11 @@ export function AgentPackagesCard({ serverUrl, token, unified=true }: AgentPacka
                   <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">SHA-256: 暂无校验值</span>
                 )}
                 {pkg.available ? (
-                  <a href={pkg.downloadPath} download={pkg.filename} className="inline-flex items-center gap-1.5 rounded-md bg-cyan-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-cyan-500 active:bg-cyan-700 dark:bg-cyan-600 dark:text-white dark:hover:bg-cyan-500">
+                  <a href={pkg.downloadPath} download={pkg.filename}
+                    onClick={pkg.os === "windows" ? () => { setGuideMode("windows"); setGuideOpen(true); } : undefined}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-cyan-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-cyan-500 active:bg-cyan-700 dark:bg-cyan-600 dark:text-white dark:hover:bg-cyan-500">
                     <Download className="h-3.5 w-3.5" />
-                    <span>下载二进制</span>
+                    <span>{pkg.os === "windows" ? "下载 Windows 安装包" : "下载二进制"}</span>
                   </a>
                 ) : (
                   <span className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-md bg-slate-200 px-2.5 py-1 text-xs font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-500">
@@ -330,11 +344,11 @@ export function AgentPackagesCard({ serverUrl, token, unified=true }: AgentPacka
                       : "bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300"
                   }`}
                 >
-                  {hasRealToken ? "已自动填入专属 Token" : "当前使用占位 Token"}
+                  {isWindows ? "安装时输入 Token" : hasRealToken ? "已自动填入专属 Token" : "当前使用占位 Token"}
                 </span>
               </div>
               <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
-                支持内网 / 离线机器上传二进制后零外网启动，命令已自动带入当前服务端回连地址{" "}
+                {isWindows ? "Windows Server x64 需要能通过 HTTPS 访问控制台 " : "支持内网 / 离线机器上传二进制后零外网启动，命令已自动带入当前服务端回连地址 "}
                 <code className="rounded bg-slate-200/80 px-1 py-0.5 font-mono text-[10.5px] text-slate-800 dark:bg-slate-800 dark:text-slate-200">
                   {effectiveServerUrl}
                 </code>
@@ -367,6 +381,15 @@ export function AgentPackagesCard({ serverUrl, token, unified=true }: AgentPacka
                   }`}
                 >
                   Linux 统一 Agent（推荐）
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isWindows}
+                  onClick={() => setGuideMode("windows")}
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${isWindows ? "bg-cyan-600 text-white shadow-sm hover:bg-cyan-500" : "text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"}`}
+                >
+                  Windows 只读探针
                 </button>
                 <button
                   type="button"
@@ -406,11 +429,44 @@ export function AgentPackagesCard({ serverUrl, token, unified=true }: AgentPacka
               </div>
               <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
                 <Terminal className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
-                <span>{guideMode==="unified" ? "单服务 · 单凭据 · 统一心跳" : guideMode === "sniff" ? "无需改动业务或 Nginx 配置" : guideMode === "proxy" ? "可和 Linux 旁路服务同机运行" : "前台启动，无需 root 权限"}</span>
+                <span>{isWindows ? "管理员 PowerShell · 只读采集" : guideMode==="unified" ? "单服务 · 单凭据 · 统一心跳" : guideMode === "sniff" ? "无需改动业务或 Nginx 配置" : guideMode === "proxy" ? "可和 Linux 旁路服务同机运行" : "前台启动，无需 root 权限"}</span>
               </span>
             </div>
 
-            {guideMode==="unified" ? <div className="space-y-3 text-xs leading-6">
+            {isWindows ? <div className="min-w-0 space-y-4 text-xs leading-5">
+              <section className="space-y-2">
+                <h4 className="font-semibold">1. 校验安装包，准备专属 Token</h4>
+                <p>将 ZIP 传到 Windows 服务器。在文件所在目录打开 PowerShell，核对结果与上方 Windows 卡片的 SHA-256 一致后，解压到仅管理员可写的目录。</p>
+                <CommandBlock label="计算安装包的 SHA-256" copyKey="win-hash" copiedKey={copiedKey} onCopy={handleCopy}
+                  command={String.raw`Get-FileHash .\ocula-windows-amd64.zip -Algorithm SHA256`} />
+                <p>在「部署与维护 → 手动创建 Token」选择「Windows 只读探针（x64）」。每台主机单独创建，立即保存仅显示一次的 Token。</p>
+              </section>
+              <section className="space-y-2">
+                <h4 className="font-semibold">2. 配置采集范围</h4>
+                <p>默认只采集主机指标。按需勾选下方日志，将生成的配置复制到解压目录的 <code>config.example.json</code>。使用私有 CA 时，将证书另存为同目录的 <code>ca.pem</code>。</p>
+                <div className="flex flex-wrap gap-x-5 gap-y-1">
+                  <label className="flex items-center gap-2"><input type="checkbox" checked={iis} onChange={e => setIis(e.target.checked)} />IIS 访问日志</label>
+                  <label className="flex items-center gap-2"><input type="checkbox" checked={events} onChange={e => setEvents(e.target.checked)} />Windows 事件日志</label>
+                </div>
+                <CommandBlock label="config.example.json" copyLabel="复制配置" copyKey={`win-config-${iis}-${events}`} copiedKey={copiedKey} onCopy={handleCopy}
+                  command={JSON.stringify({
+                    server: effectiveServerUrl.startsWith("https://") ? effectiveServerUrl : "https://console.example.com" + appPath(),
+                    events, iis: iis ? { site1: String.raw`C:\inetpub\logs\LogFiles\W3SVC1` } : {},
+                  }, null, 2)} />
+                {!effectiveServerUrl.startsWith("https://") && <p className="text-amber-600 dark:text-amber-300">请将示例地址替换为服务器可访问的控制台 HTTPS 地址，保留部署子路径。</p>}
+                {iis && <p>把 W3SVC1 示例目录改为实际的 IIS W3C 日志目录，保留 JSON 中的双反斜杠。</p>}
+              </section>
+              <section className="space-y-2">
+                <h4 className="font-semibold">3. 安装服务并确认上线</h4>
+                <p>在解压目录以管理员身份打开 PowerShell。运行脚本后按提示粘贴 Token，服务将自动启动。安装后的 config.json 含明文 Token，请勿分享。</p>
+                <CommandBlock label="安装并检查服务" copyKey="win-install" copiedKey={copiedKey} onCopy={handleCopy}
+                  command={".\\install.ps1\nGet-Service OculaWindows"} />
+                <p>看到 Running 后，约 30 秒内到「节点与健康」查看心跳，再到「主机设备」查看指标。CPU 和网速需等第二次采样。</p>
+                {(iis || events) && <p>为服务账号 <code>NT SERVICE\OculaWindows</code> 授予所选日志的读取权限，在「节点与健康 → 采集设置」启用对应模块并保存。</p>}
+                {iis && <p>IIS 访问日志需开启「发现 IIS 站点」和「IIS 访问日志」。在「日志源 → 发现日志」选择 <code>/iis/site1</code>，验证通过后点「开始采集」。默认只采新增记录。</p>}
+                {events && <p>保留「主机指标」并开启「Windows 事件日志」。主机详情会显示近 5 分钟的登录失败、系统和应用错误摘要。</p>}
+              </section>
+            </div> : guideMode==="unified" ? <div className="space-y-3 text-xs leading-6">
               <p>1. 在「部署与维护」创建统一 Agent 凭据，校验并上传与 Linux 架构匹配的 0.4.0 或更新版本。</p>
               <CommandBlock label="2. 前台验证（以 amd64 为例）" copyKey="unified" copiedKey={copiedKey}
                 onCopy={(k,t)=>void handleCopy(k,t)}
@@ -537,7 +593,7 @@ sudo ./ocula-agent-linux-amd64 --mode unified --server '${safeServer}' --token '
               </div>
             </div>}
 
-            {!hasRealToken && (
+            {!isWindows && !hasRealToken && (
               <div className="flex items-start gap-2 rounded-lg border border-amber-300/90 bg-amber-50/90 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/50 dark:text-amber-200">
                 <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
                 <span>

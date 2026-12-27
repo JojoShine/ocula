@@ -16,6 +16,12 @@ RUN mkdir -p /out/dist && \
     awk -F'"' '/^const agentVersion = / {print $2}' cmd/ocula-agent/main.go > /out/dist/version.txt && test -s /out/dist/version.txt && \
     cd /out/dist && sha256sum ocula-agent-* > checksums.sha256
 
+FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS windows-builder
+WORKDIR /src/windows-agent
+RUN apk add --no-cache bash zip
+COPY windows-agent/ ./
+RUN bash build.sh
+
 # ==============================================================================
 # Stage 2: Build Next.js production bundle & generate Prisma Client
 # ==============================================================================
@@ -55,6 +61,7 @@ ENV NODE_ENV=production \
     OCULA_AGENT_DIST_DIR=/app/agent/dist
 
 COPY --from=agent-builder /out/dist /app/agent/dist
+COPY --from=windows-builder /src/windows-agent/dist /app/windows-agent/dist
 COPY --from=web-builder /app/web/package.json ./package.json
 COPY --from=web-builder /app/web/pnpm-lock.yaml ./pnpm-lock.yaml
 COPY --from=web-builder /app/web/next.config.ts ./next.config.ts

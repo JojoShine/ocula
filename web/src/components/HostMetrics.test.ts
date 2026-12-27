@@ -31,3 +31,20 @@ it("does not claim a clean result for stale or empty snapshots", () => {
   expect(render({ ...complete, sshFailures: 10 })).toContain("1 项达到告警阈值");
   expect(render(complete)).toContain("本次采样未发现异常");
 });
+
+it("shows Windows event coverage and fixed drives without Linux-only controls",()=>{
+  const item: React.ComponentProps<typeof HostMetrics>["item"]={
+    device:undefined,advisory:undefined,softwareAudit:null,id:"agent-win",name:"win",source:"Agent",fresh:true,
+    tags:[],status:"",received:1,logEvidence:false,
+    host:{osId:"windows",disk:"C:",interface:"Ethernet",values:{processes:85,rootTotal:2048,rootUsed:256},
+      mounts:[{path:"D:",total:8192}],windowsEvents:{failedLogons:null,systemErrors:{count:0},
+        applicationErrors:{count:256,recent:[{id:1000,provider:"Example",at:"2026-12-27T05:00:00Z"}]}}},
+  };
+  const html=renderToStaticMarkup(createElement(HostMetrics,{item})).replace(/<[^>]+>/g,"");
+  expect(html).toContain("不可读，请检查权限");
+  expect(html).toContain("系统 · 严重和错误0 次");
+  expect(html).toContain("≥ 256 次");
+  expect(html).toContain("Example · ID 1000");
+  expect(html).toContain("D:");
+  expect(html).not.toMatch(/根文件系统|SSH 认证|系统负载/);
+});

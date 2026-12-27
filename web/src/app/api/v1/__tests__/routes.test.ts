@@ -59,6 +59,7 @@ import { encryptRawPayload } from "@/lib/ephemeral-vault";
 import { GET as agentsGet } from "../agents/route";
 import { GET as installScriptGet } from "../agents/install.sh/route";
 import { GET as agentPackagesGet } from "../agents/packages/route";
+import * as windowsPackage from "@/lib/windows-package";
 import { GET as rulesGet } from "../rules/route";
 import { GET as whitelistsGet } from "../whitelists/route";
 import { apiFetch } from "@/lib/ui-types";
@@ -320,7 +321,8 @@ describe("Ocula /api/v1 Route Handlers", () => {
     expect(logout.headers.get("set-cookie")).toContain("Max-Age=0");
   });
 
-  it("publishes package and installer URLs under the configured base path", async () => {
+  it("publishes existing package and installer URLs without a Windows build", async () => {
+    vi.spyOn(windowsPackage, "readWindowsPackage").mockResolvedValueOnce(null);
     vi.stubEnv("NEXT_PUBLIC_OCULA_BASE_PATH", "/ocula");
     const login = await verifiedLogin("https://console.example.test/ocula/api/v1/auth/login");
     const cookie = login.headers.get("set-cookie")!.split(";")[0];

@@ -1,3 +1,4 @@
+import { readWindowsPackage } from "@/lib/windows-package";
 import { NextResponse } from "next/server";
 import { listAgentPackages, releaseVersion } from "@/lib/agent-deploy";
 import { jsonError, requireReadSession } from "@/lib/api-auth";
@@ -10,11 +11,11 @@ export async function GET(req: Request) {
   if (!auth.ok) return auth.response;
 
   try {
-    const { distRoot, packages } = await listAgentPackages();
+    const [{ distRoot, packages }, windows] = await Promise.all([listAgentPackages(), readWindowsPackage()]);
     return NextResponse.json({
       version:await releaseVersion(distRoot),
       distRoot,
-      packages,
+      packages: windows ? [...packages, windows.info] : packages,
       installScriptPath: appPath("/api/v1/agents/install.sh"),
     });
   } catch (err) {

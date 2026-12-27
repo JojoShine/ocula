@@ -46,10 +46,11 @@ const SUMMARY_LABELS: Record<string, string> = {
 };
 const CARD_CLS = "min-w-0 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900";
 
-type ManualAgentMode = "unified" | "sniff" | "proxy" | "mirror" | "replay" | "logs";
+type ManualAgentMode = "windows" | "unified" | "sniff" | "proxy" | "mirror" | "replay" | "logs";
 
 const AGENT_MODE_OPTIONS: SelectOption<ManualAgentMode>[] = [
   { value: "unified", label: "统一 Agent（Linux · 推荐）" },
+  { value: "windows", label: "Windows 只读探针（x64）" },
   { value: "sniff", label: "sniff（零侵入旁路抓包）" },
   { value: "proxy", label: "proxy（代理）" },
   { value: "mirror", label: "mirror（镜像）" },
@@ -117,7 +118,7 @@ export function CollectorsTab({ onDataImported,onFact,onAttacks,onAgents, onConf
     setError(null);
     try {
       const res = await apiFetch<{ ok: boolean; agent: AgentNodeDTO; token: string }>("/api/v1/agents", {
-        method: "POST", body: JSON.stringify({ name: agentName.trim(), mode: agentMode }),
+        method: "POST", body: JSON.stringify({ name: agentName.trim(), mode: agentMode==="windows"?"unified":agentMode }),
       });
       setCreatedToken(res.token);
       setCreatedMode(agentMode);
@@ -204,7 +205,7 @@ export function CollectorsTab({ onDataImported,onFact,onAttacks,onAgents, onConf
           else if (id) setUninstallTargetId(id);
           setSubTab("deploy");
         }}/>}
-      {subTab==="packages" && <AgentPackagesCard serverUrl={serverUrl} unified={createdMode==="unified"} token={createdToken??undefined}/>}
+      {subTab==="packages" && <AgentPackagesCard serverUrl={serverUrl} windows={createdMode==="windows"} unified={createdMode==="unified"} token={createdMode==="windows"?undefined:createdToken??undefined}/>}
       {subTab === "deploy" && (
         <div className="min-w-0 space-y-4">
           {!upgrade && !uninstallTargetId && <p className="text-sm leading-6 text-slate-600 dark:text-slate-300">
@@ -230,7 +231,7 @@ export function CollectorsTab({ onDataImported,onFact,onAttacks,onAgents, onConf
                     </h3>
                   </div>
                   <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    适用于无 SSH 直连权限或需通过堡垒机/CI 批量安装的 Linux 主机，创建后直接生成一行 curl 安装命令。
+                    {agentMode==="windows"?"每台 Windows Server 单独创建一个 Token。使用独立安装包，无需填写抓包网卡或端口。":"适用于无 SSH 直连权限或需通过堡垒机/CI 批量安装的 Linux 主机，创建后直接生成一行 curl 安装命令。"}
                   </p>
                 </div>
 
@@ -268,7 +269,7 @@ export function CollectorsTab({ onDataImported,onFact,onAttacks,onAgents, onConf
                 )}
 
                 <button type="submit" className="h-9 rounded-lg bg-cyan-600 px-4 text-sm font-medium text-white transition-colors hover:bg-cyan-500 active:bg-cyan-700 dark:bg-cyan-600 dark:text-white dark:hover:bg-cyan-500">
-                  生成 Token 与安装命令
+                  {agentMode==="windows"?"生成 Windows 探针 Token":"生成 Token 与安装命令"}
                 </button>
               </form>
 
@@ -301,6 +302,13 @@ export function CollectorsTab({ onDataImported,onFact,onAttacks,onAgents, onConf
                       {createdToken}
                     </code>
 
+                    {createdMode==="windows"?<div className="space-y-1.5 pt-1">
+                      <strong>Windows Server x64 · 独立只读探针</strong>
+                      <a className="block font-medium text-cyan-700 underline dark:text-cyan-300" href={appPath("/api/v1/agents/packages/windows")} download="ocula-windows-amd64.zip">下载 Windows 安装包（未签名试用版）</a>
+                      <button type="button" className="font-medium text-cyan-700 underline dark:text-cyan-300" onClick={() => setSubTab("packages")}>查看 Windows 安装步骤与配置示例</button>
+                      <p>解压 ocula-windows-amd64.zip，在 config.example.json 中填写控制台 HTTPS 地址，按需授权 IIS 目录和 Windows 事件日志。</p>
+                      <p>用管理员 PowerShell 在解压目录运行 <code>.\install.ps1</code>，按提示粘贴上方 Token。上线后，在「节点与健康」启用事件采集，在「日志源」验证 IIS 站点。</p>
+                    </div>:<>
                     <div className="space-y-1.5 pt-1">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-semibold text-emerald-800 dark:text-emerald-300">
@@ -328,7 +336,7 @@ export function CollectorsTab({ onDataImported,onFact,onAttacks,onAgents, onConf
 {createdMode === "unified" ? `ocula-agent --mode unified --server ${serverUrl} --token ${createdToken} --iface ${manualIface.trim() || "lo"} --ports ${manualPorts.trim() || "auto"}` : createdMode === "logs" ? `ocula-agent --mode logs --server ${serverUrl} --token ${createdToken}` : `ocula-agent --mode sniff --server ${serverUrl} --token ${createdToken} --iface ${manualIface.trim() || "lo"} --ports ${manualPorts.trim() || "auto"}
 ocula-agent --mode proxy --server ${serverUrl} --token ${createdToken} --listen :18080 --target http://127.0.0.1:8080`}
                       </pre>
-                    </details>
+                    </details></>}
                   </div>
                 );
               })()}

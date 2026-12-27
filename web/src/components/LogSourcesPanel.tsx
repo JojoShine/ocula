@@ -32,7 +32,7 @@ const STATUS_LABEL: Record<LogSourceVerification["status"], string> = {
   unreadable: "Agent 无法读取该文件，请检查文件权限",
   invalid_path: "请输入目标机上的有效绝对路径",
 };
-const FORMAT_LABEL = { combined: "Nginx / Apache 访问日志", json: "JSON 访问日志", nginx: "Nginx 自定义日志", haian_dedicated: "六列访问日志" };
+const FORMAT_LABEL = { iis:"IIS W3C", combined: "Nginx / Apache 访问日志", json: "JSON 访问日志", nginx: "Nginx 自定义日志", haian_dedicated: "六列访问日志" };
 export function LogSourcesPanel({
   agents, loading, onRefresh, initialAgent="",
 }: {
@@ -64,6 +64,7 @@ export function LogSourcesPanel({
   },[agents,agentId,loading]);
 
   const agent = agents.find((item) => item.id === agentId);
+  const win=agent?.statsJson?.platform==="windows";
   const canVerify = !!agent?.online && supportsLogSources(agent.statsJson);
   const collectingAgent = agent?.mode === "logs" || agent?.mode === "unified";
   const paused = agent?.collectionPolicy?.logs===false;
@@ -255,7 +256,7 @@ export function LogSourcesPanel({
         </div>
         {agent && !canVerify && (
           <p className="text-sm text-amber-700 dark:text-amber-300">
-            {agent.online ? "此 Agent 版本尚不支持日志源检查，请更新 Agent。" : "Agent 当前离线，上线后可检查日志源。"}
+            {agent.online && win ? "请先在 Windows 探针的 config.json 中配置 IIS 站点目录。" : agent.online ? "此 Agent 版本尚不支持日志源检查，请更新 Agent。" : "Agent 当前离线，上线后可检查日志源。"}
           </p>
         )}
       </div>
@@ -340,11 +341,11 @@ export function LogSourcesPanel({
         </div>
 
         <form onSubmit={verify} className="min-w-0 space-y-2">
-          <label htmlFor="log-source-path" className="text-sm font-medium text-slate-900 dark:text-slate-100">日志文件路径</label>
-          <p className="text-sm text-slate-500 dark:text-slate-400">选择一个候选日志，或填写目标机上的绝对路径。</p>
+          <label htmlFor="log-source-path" className="text-sm font-medium text-slate-900 dark:text-slate-100">{win?"IIS 站点标识":"日志文件路径"}</label>
+          <p className="text-sm text-slate-500 dark:text-slate-400">{win?"选择本机授权的 /iis/站点别名。日志缺少 cs-host 时，请在下方填写固定域名。":"选择一个候选日志，或填写目标机上的绝对路径。"}</p>
           <Input id="log-source-path" value={path} disabled={!canVerify || !!pending || saving}
             onChange={(event) => choosePath(event.target.value)}
-            maxLength={4096} autoComplete="off" spellCheck={false} placeholder="/var/log/nginx/access.log" className="font-mono" />
+            maxLength={4096} autoComplete="off" spellCheck={false} placeholder={win?"/iis/site1":"/var/log/nginx/access.log"} className="font-mono" />
           {collectingAgent && (
             <fieldset disabled={!canVerify || !!pending || saving} className="space-y-2">
               <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
@@ -354,14 +355,14 @@ export function LogSourcesPanel({
                 }} />
                 首次接入只采集新增日志
               </label>
-              <details className="space-y-2 text-sm text-slate-600 dark:text-slate-300">
+              <details key={agentId} open={win} className="space-y-2 text-sm text-slate-600 dark:text-slate-300">
                 <summary className="cursor-pointer">域名与日志格式</summary>
                 <label className="block space-y-1">
                   <span>专用日志的固定域名（选填）</span>
                   <Input value={dedicatedHost} maxLength={255} placeholder="app.example.com:80"
                     onChange={(event) => { setDedicatedHost(event.target.value); invalidateVerification(); }} />
                 </label>
-                <label className="block space-y-1">
+                {!win&&<><label className="block space-y-1">
                   <span>Nginx 日志模板（选填）</span>
                   <Input value={nginxFormat} maxLength={2048} placeholder="$time_iso8601 $request_method $uri $status"
                     onChange={(event) => { setNginxFormat(event.target.value); invalidateVerification(); }} />
@@ -371,7 +372,7 @@ export function LogSourcesPanel({
                   <Textarea value={jsonFields} rows={2} maxLength={1000}
                     placeholder={'{"timestamp":"ts","method":"verb","path":"route","status":"code"}'}
                     onChange={(event) => { setJSONFields(event.target.value); invalidateVerification(); }} />
-                </label>
+                </label></>}
               </details>
             </fieldset>
           )}

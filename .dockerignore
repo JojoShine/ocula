@@ -19,6 +19,14 @@ docs/*
 !docs/Guide.md
 agent/bin
 agent/dist
+windows-agent/*
+!windows-agent/*.go
+!windows-agent/go.mod
+!windows-agent/go.sum
+!windows-agent/config.example.json
+!windows-agent/install.ps1
+!windows-agent/README.md
+!windows-agent/build.sh
 
 # Environment & runtime data
 deploy/.env

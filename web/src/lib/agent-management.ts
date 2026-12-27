@@ -75,14 +75,15 @@ export const agentFilters=["全部节点","在线","离线","需关注","可升�
 export function nodeStatus(agent: Pick<AgentNodeDTO, "mode"|"version"|"online"|"status"|"statsJson"|"collectionPolicy">, release: string|null, now: number) {
   const health=collectionHealth(agent,now);
   const applied=moduleStatus.safeParse(agent.statsJson?.modules).data?.applied;
+  const win=agent.statsJson?.platform==="windows";
   const policy=agent.collectionPolicy;
   if (agent.mode==="unified" && agent.online && agent.status==="active" && policy && applied &&
-      (policy.host!==applied.host || !!policy.security!==!!applied.security || !!policy.nginxErrors!==!!applied.nginxErrors || !!policy.dockerLogs!==!!applied.dockerLogs || policy.logs!==applied.logs || policy.discovery!==applied.discovery || policy.network!==applied.network)) {
+      (policy.host!==applied.host || !!policy.security!==!!applied.security || !!policy.nginxErrors!==!!applied.nginxErrors || !!policy.dockerLogs!==!!applied.dockerLogs || (!win || agent.statsJson?.logSources===true) && (policy.logs!==applied.logs || policy.discovery!==applied.discovery) || policy.network!==applied.network)) {
     health.state="等待同步";
     health.reason="等待下一次心跳确认";
   }
   const active=agent.status==="active";
-  const version=versionState(agent.version,release);
+  const version=win?"Windows 独立版":versionState(agent.version,release);
   const managed=active && agent.mode!=="replay";
   const tags=[agentFilters[0],active?agent.online?"在线":"离线":"已吊销"];
   if (["需关注","数据不足","待确认"].includes(health.state)) tags.push("需关注");

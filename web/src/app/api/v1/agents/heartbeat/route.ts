@@ -81,6 +81,8 @@ export async function POST(req: Request) {
     Reflect.deleteProperty(stats.host,"sshSources");
   }
   if (stats && policy && !policy.host) delete stats.host;
+  if(stats?.host && typeof stats.host==="object" && "windowsEvents" in stats.host && !policy?.security)
+    Reflect.deleteProperty(stats.host,"windowsEvents");
   if(stats?.host && typeof stats.host==="object" && "security" in stats.host){
     const signals=policy?.host&&policy.security?hostSecurity.safeParse(stats.host.security).data:undefined;
     if(signals)stats.host.security=signals;

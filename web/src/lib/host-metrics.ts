@@ -4,7 +4,7 @@ import { z } from "zod";
 const metric = z.number().finite().nonnegative().optional();
 const mountBytes = z.number().int().nonnegative().safe();
 const mount = z.object({
-  path: z.string().min(2).max(256).regex(/^\/[^\x00-\x1f\x7f]+$/),
+  path: z.string().min(2).max(256).regex(/^(?:\/[^\x00-\x1f\x7f]+|[A-Z]:)$/),
   total: mountBytes.positive(),
   used: mountBytes.optional().catch(undefined),
   available: mountBytes.optional().catch(undefined),
@@ -33,7 +33,13 @@ export function systemLabel({osId,osName,osVersion}:HostSystem) {
   return osVersion && !name.includes(osVersion) ? name+" "+osVersion : name;
 }
 
+const windowsChannel = z.object({
+  count:z.number().int().min(0).max(256),
+  recent:z.array(z.object({id:z.number().int().min(0).max(65535),provider:z.string().max(192),at:z.string().datetime()})).max(3).optional(),
+}).nullable();
+
 const snapshot = hostSystem.extend({
+  windowsEvents:z.object({failedLogons:windowsChannel,systemErrors:windowsChannel,applicationErrors:windowsChannel}).optional().catch(undefined),
   serviceLogs:serviceLogs.optional().catch(undefined),
   security:hostSecurity.optional().catch(undefined),
   interface: z.string().max(63),
@@ -42,7 +48,7 @@ const snapshot = hostSystem.extend({
   mounts: z.array(hostMount).max(32).optional().catch(undefined),
   blockLayout: z.string().max(16384).optional().catch(undefined),
   values: z.object({
-    cores: metric, cpuPct: z.number().min(0).max(100).optional(),
+    processes: metric, cores: metric, cpuPct: z.number().min(0).max(100).optional(),
     load1: metric, load5: metric, load15: metric,
     memTotal: metric, memAvailable: metric,
     rootTotal: metric, rootUsed: metric, rootAvailable: metric,

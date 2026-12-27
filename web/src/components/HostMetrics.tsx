@@ -122,13 +122,14 @@ function StorageDetail({host}:{host:Item["host"]}) {
   const rows=storageRows(host.blockLayout);
   const v=host.values;
   const filesystems=new Map<string,Filesystem>();
-  if (v.rootTotal) filesystems.set("/",{path:"/",total:v.rootTotal,used:v.rootUsed,available:v.rootAvailable});
+  const root=host.osId==="windows"?host.disk:"/";
+  if (v.rootTotal) filesystems.set(root,{path:root,total:v.rootTotal,used:v.rootUsed,available:v.rootAvailable});
   for (const m of host.mounts??[]) filesystems.set(m.path,m);
   const unlinked=[...filesystems.values()].filter(m=>!rows.some(row=>row.mount===m.path));
   const line="border-t border-slate-200 dark:border-slate-800";
   return <section className={panel}>
     <h3 className="flex items-center gap-2 font-medium"><HardDrive size={16}/>磁盘与挂载</h3>
-    {!rows.length && <p className={muted+" mt-2"}>本次快照未包含磁盘与分区信息，无法判断设备的分区状态。</p>}
+    {!rows.length && host.osId!=="windows" && <p className={muted+" mt-2"}>本次快照未包含磁盘与分区信息，无法判断设备的分区状态。</p>}
     {(rows.length>0 || unlinked.length>0) && <div className="mt-3 overflow-x-auto">
       <table aria-label="磁盘、分区与挂载目录" className="w-full text-left text-sm tabular-nums">
         <thead className={muted}><tr>{["设备","类型","设备容量","文件系统","挂载目录 / 状态","文件系统容量","已用","可用","使用率"].map((label,i)=>
@@ -148,7 +149,7 @@ function StorageDetail({host}:{host:Item["host"]}) {
             <StorageUsage fs={filesystems.get(r.mount)} mounted={r.mount.startsWith("/")}/>
           </tr>)}
           {unlinked.map(m=><tr key={"mount:"+m.path} className={line}>
-            <td colSpan={4} className={muted+" py-3"}>未关联设备</td>
+            <td colSpan={4} className={muted+" py-3"}>{host.osId==="windows"?"本地固定盘":"未关联设备"}</td>
             <td className="min-w-36 pr-4 font-mono text-cyan-700 [overflow-wrap:anywhere] dark:text-cyan-300">{m.path}</td>
             <StorageUsage fs={m} mounted/>
           </tr>)}
@@ -172,11 +173,11 @@ function SystemInfo({host}:{host:HostSystem}) {
         <Server size={16} className="shrink-0 text-slate-500" aria-hidden/>}
       <span className="[overflow-wrap:anywhere]">{systemLabel(host)}</span>
     </span>
-    <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 [@container(max-width:22rem)]:basis-full [@container(min-width:22.01rem)]:border-l [@container(min-width:22.01rem)]:pl-2.5 border-slate-200 dark:border-slate-700">
+    {host.osId!=="windows"&&<span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 [@container(max-width:22rem)]:basis-full [@container(min-width:22.01rem)]:border-l [@container(min-width:22.01rem)]:pl-2.5 border-slate-200 dark:border-slate-700">
       <Cpu size={15} className="shrink-0 text-slate-500 dark:text-slate-400" aria-hidden/>
       <span className="shrink-0 text-slate-500 dark:text-slate-400">内核</span>
       <span className="[overflow-wrap:anywhere]">{host.kernel || "未采集"}</span>
-    </span>
+    </span>}
   </span>;
 }
 
@@ -194,6 +195,8 @@ function HostReview({agent}:{agent:string}){
 
 export function HostMetrics({ item, onSelect }: { item: Item; onSelect?: () => void }) {
   const {id, name, source, status, received, host, fresh} = item;
+  const win=host.osId==="windows";
+  const channels="windowsEvents" in host ? host.windowsEvents : undefined;
   const logs="serviceLogs" in host?host.serviceLogs:undefined;
   const security="security" in host?host.security:undefined;
   const evidence="logEvidence" in item && item.logEvidence;
@@ -227,7 +230,7 @@ export function HostMetrics({ item, onSelect }: { item: Item; onSelect?: () => v
       </span>
       <span className={muted+" flex items-start justify-between gap-2"}>
         <span className="min-w-0 [overflow-wrap:anywhere]" title={source}>{source}</span>
-        <span className="shrink-0">TCP {value(v.tcp)}</span>
+        <span className="shrink-0">{win?"进程 "+value(v.processes):"TCP "+value(v.tcp)}</span>
       </span>
     </span>
     <SystemInfo host={host}/>
@@ -242,7 +245,7 @@ export function HostMetrics({ item, onSelect }: { item: Item; onSelect?: () => v
     <span className="grid grid-cols-3 gap-2 2xl:gap-3">
       <SummaryMeter title="CPU" pct={v.cpuPct} color="bg-cyan-500" total={value(v.cores, " 核")}/>
       <SummaryMeter title="内存" pct={memory} color="bg-indigo-400" total={shortCapacity(v.memTotal)}/>
-      <SummaryMeter title="根目录 /" pct={disk} color="bg-teal-500" total={shortCapacity(v.rootTotal)}/>
+      <SummaryMeter title={win?"系统盘 "+host.disk:"根目录 /"} pct={disk} color="bg-teal-500" total={shortCapacity(v.rootTotal)}/>
     </span>
     <span className="flex flex-wrap items-center justify-between gap-2 text-xs">
       <span className="inline-flex items-center gap-1"><ArrowDown size={14} className="text-cyan-500"/>入站 {rate(v.rxBps,true)}</span>
@@ -274,7 +277,22 @@ export function HostMetrics({ item, onSelect }: { item: Item; onSelect?: () => v
       {evidence&&<ArchivedLogs key={"archive-"+id} agentId={id.slice(6)} archive="service"/>}
       {evidence&&<LogEvidence key={id} agentId={id.slice(6)} metrics={Object.keys({...logs.nginx,...logs.docker})}/>}
     </section>}
-    {!security&&<p className={muted}>主机入侵检测 · {id.startsWith("agent-")?"未启用或暂无采样":"SSH 资源采集未覆盖"}</p>}
+    {win&&<section className={panel+" space-y-3 text-sm"}>
+      <h3 className="font-medium">Windows 事件日志 · {fresh?"近 5 分钟":"上次快照前 5 分钟"}</h3>
+      {!channels?<p className={muted}>未启用或暂无采样。请核对本机授权和节点采集设置。</p>:
+        <div className="grid gap-4 lg:grid-cols-3">
+          {(["failedLogons","systemErrors","applicationErrors"] as const).map(k=>{
+            const entry=channels[k];
+            return <div key={k} className="space-y-2">
+              <p>{{failedLogons:"安全 · 登录失败 (4625)",systemErrors:"系统 · 严重和错误",applicationErrors:"应用 · 严重和错误"}[k]}</p>
+              <strong className={entry?.count===0?"":"text-amber-600"}>{entry?(entry.count===256?"≥ 256":entry.count)+" 次":"不可读，请检查权限"}</strong>
+              {entry?.recent?.map((e,i)=><p className={muted+" break-all"} key={i}>{new Date(e.at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai"})} · {e.provider} · ID {e.id}</p>)}
+            </div>;
+          })}
+        </div>}
+      <p className={muted}>每个通道最多显示最近 3 条事件摘要，时间为北京时间。只统计系统已记录的事件。</p>
+    </section>}
+    {!win&&!security&&<p className={muted}>主机入侵检测 · {id.startsWith("agent-")?"未启用或暂无采样":"SSH 资源采集未覆盖"}</p>}
     {security&&<section className={panel+" space-y-2 text-sm"}>
       <h3 className="flex flex-wrap items-center gap-2 font-medium">主机入侵检测
         <span className={!fresh||missing.length||findings.length?"text-amber-600 dark:text-amber-400":muted}>
@@ -295,17 +313,17 @@ export function HostMetrics({ item, onSelect }: { item: Item; onSelect?: () => v
       <p className={muted}>按心跳抽样，可能漏掉短时进程。文件以本次启用或重启后的首次读取为基准。正常运维也可能触发提醒。</p>
     </section>}
     <div className="grid gap-4 md:grid-cols-3">
-      <Meter icon={Cpu} title="CPU 使用率" pct={v.cpuPct} detail={value(v.cores, " 个逻辑核") + " · 不含 I/O 等待"} />
+      <Meter icon={Cpu} title="CPU 使用率" pct={v.cpuPct} detail={value(v.cores, " 个逻辑核") + (win?"":" · 不含 I/O 等待")} />
       <Meter icon={MemoryStick} title="内存使用率" pct={memory} detail={capacity(v.memAvailable) + " 可用 / 共 " + capacity(v.memTotal)} />
-      <Meter icon={HardDrive} title="根文件系统使用率 · /" pct={disk} detail={capacity(v.rootAvailable) + " 可用 / 共 " + capacity(v.rootTotal)} />
+      <Meter icon={HardDrive} title={win?"系统盘使用率 · "+host.disk:"根文件系统使用率 · /"} pct={disk} detail={capacity(v.rootAvailable) + " 可用 / 共 " + capacity(v.rootTotal)} />
     </div>
     <StorageDetail host={host}/>
-    <div className="grid gap-4 md:grid-cols-3">
-      <Readings title="系统负载" rows={[["1 分钟", value(v.load1)], ["5 分钟", value(v.load5)], ["15 分钟", value(v.load15)]]} />
-      <Readings title={"磁盘读写 · " + (host.disk || "未指定")} rows={[["读取", rate(v.readBps)], ["写入", rate(v.writeBps)]]} />
+    <div className={win?"grid gap-4 md:grid-cols-2":"grid gap-4 md:grid-cols-3"}>
+      {win?<Readings title="主机进程" rows={[["进程总数",value(v.processes)]]}/>:<><Readings title="系统负载" rows={[["1 分钟", value(v.load1)], ["5 分钟", value(v.load5)], ["15 分钟", value(v.load15)]]} />
+      <Readings title={"磁盘读写 · " + (host.disk || "未指定")} rows={[["读取", rate(v.readBps)], ["写入", rate(v.writeBps)]]} /></>}
       <Readings title={"网卡收发 · " + (host.interface || "未指定")} rows={[["入站", rate(v.rxBps, true)], ["出站", rate(v.txBps, true)]]} />
     </div>
-    <Readings title="整机 TCP" rows={[["当前连接（含 CLOSE_WAIT）", value(v.tcp)], ["重传速率", value(v.retransPerSec, " 段/秒")]]} />
+    {!win&&<Readings title="整机 TCP" rows={[["当前连接（含 CLOSE_WAIT）", value(v.tcp)], ["重传速率", value(v.retransPerSec, " 段/秒")]]} />}
     <p className={muted}>{v.intervalSec ? "CPU 使用率和各项速率取最近 " + value(v.intervalSec, " 秒的平均值。") : "等待两次连续采样后计算 CPU 使用率和速率。"}网卡统计包含该接口上的所有流量。</p>
   </section>;
 }

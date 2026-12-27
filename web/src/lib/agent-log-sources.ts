@@ -34,7 +34,7 @@ export const logSourceQuery = z.object({ agentId, requestId: z.string().uuid() }
 
 const verification = z.object({
   status: z.enum(["verified", "mixed", "unsupported", "empty", "missing", "not_regular", "unreadable", "invalid_path"]),
-  format: z.enum(["combined", "json", "nginx", "haian_dedicated"]).optional(),
+  format: z.enum(["iis", "combined", "json", "nginx", "haian_dedicated"]).optional(),
   modifiedAt: z.string().datetime().optional(),
   sampledLines: z.number().int().min(0).max(20),
   matchedLines: z.number().int().min(0).max(20),
@@ -42,7 +42,7 @@ const verification = z.object({
 
 const port = z.number().int().min(1).max(65535);
 export const service = z.object({
-  service: z.enum(["nginx","openresty","apache","tomcat","spring_boot","node","java"]),
+  service: z.enum(["iis","nginx","openresty","apache","tomcat","spring_boot","node","java"]),
   port: port.optional(),
 }).strict();
 
@@ -58,7 +58,7 @@ export const candidate = service.partial().extend({
 }).strict();
 
 export const serviceNames = {
-  nginx:"Nginx", openresty:"OpenResty", apache:"Apache", tomcat:"Tomcat", spring_boot:"Spring Boot", node:"Node.js", java:"Java",
+  iis:"IIS", nginx:"Nginx", openresty:"OpenResty", apache:"Apache", tomcat:"Tomcat", spring_boot:"Spring Boot", node:"Node.js", java:"Java",
 };
 export const sourceNames = {
   nginx_config:"Nginx 配置", common_path:"常见路径", apache_config:"Apache 配置", tomcat_config:"Tomcat 配置",
