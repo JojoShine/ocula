@@ -3,9 +3,10 @@ import { expect,it } from "vitest";
 import { createSessionToken,getAdminCredentials,SESSION_COOKIE_NAME } from "@/lib/auth";
 import type { BusinessHealth } from "@/lib/business-health";
 import prisma from "@/lib/prisma";
+import { alertKeys } from "@/lib/host-security";
 import { GET } from "./route";
 
-it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("does not propagate unattributed Nginx errors to businesses sharing an agent",async()=>{
+it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("keeps host security and log alerts separate from shared business health",async()=>{
   const db=new URL(process.env.DATABASE_URL!);
   expect([db.hostname,db.pathname]).toEqual(["127.0.0.1","/unified"]);
   const id=randomUUID(),at=new Date();
@@ -28,15 +29,27 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("does not propagate unattributed 
     }
     const normal=["运行正常","运行正常"];
     expect(await states()).toEqual(normal);
-    for(const key of ["nginxBroken","nginxRefused","nginxTimeout"])await alert(key);
+    await alert("sshFailures");
     expect(await states()).toEqual(normal);
-    expect(await prisma.hostAlert.count({where:{agentId:id,resolvedAt:null}})).toBe(3);
+    for(const key of alertKeys)if(key!=="sshFailures")await alert(key);
+    expect(await states()).toEqual(normal);
+    expect(await prisma.hostAlert.count({where:{agentId:id,resolvedAt:null}})).toBe(alertKeys.length);
+    const monitorAlert=await prisma.hostAlert.create({data:{monitorId:names[0],metric:"availability",threshold:3,openedAt:at,lastSeenAt:at}});
+    expect(await states()).toEqual(["运行异常","运行正常"]);
+    await prisma.hostAlert.update({where:{id:monitorAlert.id},data:{resolvedAt:at}});
+    await prisma.sshDevice.create({data:{id,name:id,host:id+".example.test",port:22,username:"test",authType:"password",
+      fingerprint:"",iface:"",disk:"",sealed:"",nextPollAt:at,sampledAt:at,lastError:"timeout",snapshot:{},counters:{},
+      businesses:{connect:{name:names[0]}}}});
+    expect(await states()).toEqual(["监控不完整","运行正常"]);
+    await prisma.sshDevice.update({where:{id},data:{lastError:null}});
+    expect(await states()).toEqual(normal);
     await prisma.serviceCheck.updateMany({where:{monitorId:names[0]},data:{ok:false}});
     expect(await states()).toEqual(["运行异常","运行正常"]);
     await alert("cpu");
     expect(await states()).toEqual(["运行异常","运行异常"]);
   }finally{
     await prisma.businessSystem.deleteMany({where:{name:{in:names}}});
+    await prisma.sshDevice.deleteMany({where:{id}});
     await prisma.serviceMonitor.deleteMany({where:{id:{in:names}}});
     await prisma.agentNode.deleteMany({where:{id}});
   }

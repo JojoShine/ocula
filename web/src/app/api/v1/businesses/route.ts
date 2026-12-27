@@ -15,7 +15,7 @@ import { callEdges } from "@/lib/incident-diagnosis";
 import { businessEndpoints, visitBuckets } from "@/lib/business-traffic";
 import { suggestPrefixes } from "@/lib/business-prefixes";
 import { freshHost } from "@/lib/host-metrics";
-import { nginxMetrics } from "@/lib/host-security";
+import { resources as hostResources } from "@/lib/host-history";
 import { checkService, isHostAllowed, resolveAllowedHostOptions } from "@/lib/service-check";
 import { parseEntry } from "@/lib/business-setup";
 import { checkState, enabledMonitorKinds, kinds, monitorInput } from "@/lib/availability";
@@ -23,13 +23,13 @@ import { buildPaginationMeta, parsePaginationParams } from "@/lib/pagination";
 import prisma from "@/lib/prisma";
 
 const ids = {select:{id:true}};
-// Nginx counters cover the entire host and cannot identify the affected business.
-const activeAlerts = {select:{alerts:{where:{resolvedAt:null,metric:{notIn:nginxMetrics}}}}};
+// Host security and log signals cannot identify which business is affected.
+const activeAlerts = {select:{alerts:{where:{resolvedAt:null,metric:{in:[...hostResources]}}}}};
 async function inventory(now:number,health:boolean) {
   const [agents,devices,monitors,checks,counts] = await Promise.all([
     prisma.agentNode.findMany({where:{status:"active"},select:{id:true,name:true,mode:true,status:true,lastHeartbeatAt:true,statsJson:true,_count:activeAlerts}}),
     prisma.sshDevice.findMany({select:{id:true,name:true,host:true,paused:true,sampledAt:true,lastError:true,_count:activeAlerts}}),
-    prisma.serviceMonitor.findMany({where:{kind:{in:enabledMonitorKinds}},select:{id:true,name:true,kind:true,host:true,port:true,path:true,paused:true,_count:activeAlerts}}),
+    prisma.serviceMonitor.findMany({where:{kind:{in:enabledMonitorKinds}},select:{id:true,name:true,kind:true,host:true,port:true,path:true,paused:true,_count:{select:{alerts:{where:{resolvedAt:null}}}}}}),
     recentChecks(prisma,3),
     prisma.$queryRaw<{id:string;total:number;success:number;successMs?:number}[]>`
       SELECT "monitorId" id, count(*)::int total, count(*) FILTER(WHERE ok)::int success
@@ -98,7 +98,7 @@ export async function GET(req:Request) {
     const web = linked.filter(r=>["HTTP","HTTPS"].includes(r.type) && r.state!=="已暂停");
     const alerts = linked.reduce((n,r)=>n+r.alerts,0);
     const missing = linked.some(r=>r.state!=="正常" && !(r.paused && ["HTTP","HTTPS"].includes(r.type))) || linked.length<keys.length;
-    const state = alerts || linked.some(r=>["异常","采集失败"].includes(r.state)) ? "资源异常"
+    const state = alerts || linked.some(r=>r.state==="异常") ? "资源异常"
       : missing ? "监控不完整" : "正常";
     return {...g,rules:rules as BusinessRule[],resources:keys,activeChecks:web.length,apis:0,risks:0,state,alerts,
       total:web.reduce((n,r)=>n+(r.total??0),0),success:web.reduce((n,r)=>n+(r.success??0),0)};
