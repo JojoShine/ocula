@@ -23,26 +23,32 @@ function UpdateSummary() {
   const { cve, sources, configured } = data;
   const result = cve?.lastSyncStatus === "ok" ? "成功" : cve?.lastSyncStatus === "partial" ? "部分成功"
     : cve?.lastSyncStatus === "failed" ? "失败" : "暂无同步结果";
-  return <section aria-label="本环境更新情况" className="mt-5 space-y-3 border-t border-slate-200 pt-4 text-sm dark:border-slate-800">
-    <h3 className="font-semibold">本环境更新情况</h3>
-    <div className="grid gap-2 sm:grid-cols-3">
+  return <section aria-label="本环境更新情况" className="mt-6 space-y-4 border-t border-slate-200 pt-6 leading-6 dark:border-slate-800">
+    <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">本环境更新情况</h3>
+    <div className="grid gap-3 md:grid-cols-3">
       {sources.filter(s => s.feed).map(s =>
-        <div key={s.id} className="rounded-lg bg-slate-50 px-3 py-2 dark:bg-slate-800/60">
+        <div key={s.id} className="space-y-1 rounded-lg bg-slate-50 px-4 py-3 dark:bg-slate-800/60">
           <div className="flex flex-wrap items-center justify-between gap-x-2">
             <strong>{s.name}</strong>
             <span className={s.error || s.stale ? "text-amber-700 dark:text-amber-400" : "text-xs"}>{sourceStatus(s, configured)}</span>
           </div>
           <p>{s.count.toLocaleString("zh-CN")} 项指标</p>
-          <p className="text-xs text-slate-500 dark:text-slate-400">上次成功 {formatDateTime(s.success)}</p>
+          <p className="text-xs leading-5 text-slate-500 dark:text-slate-400">上次成功 <span className="whitespace-nowrap">{formatDateTime(s.success)}</span></p>
         </div>)}
     </div>
-    <p>漏洞库 · {cve?.autoSync === false ? "自动同步已暂停" : `每 ${cve?.syncIntervalHours ?? 24} 小时`} · {result} {formatDateTime(cve?.lastSyncAt)}</p>
-    <details>
-      <summary className="cursor-pointer text-cyan-700 dark:text-cyan-300">查看第三方规则版本检查结果</summary>
-      {sources.filter(s => !s.feed).map(s =>
-        <p key={s.id}>{s.name} · {sourceStatus(s, configured)}{s.success && " · 上次成功 " + formatDateTime(s.success)}</p>)}
+    <p>漏洞库 · {cve?.autoSync === false ? "自动同步已暂停" : `每 ${cve?.syncIntervalHours ?? 24} 小时`} · {result} <span className="whitespace-nowrap">{formatDateTime(cve?.lastSyncAt)}</span></p>
+    <details className="border-y border-slate-200 dark:border-slate-800">
+      <summary className="cursor-pointer py-3 text-cyan-700 dark:text-cyan-300">查看第三方规则版本检查结果</summary>
+      <ul className="divide-y divide-slate-200 pb-2 dark:divide-slate-800">
+        {sources.filter(s => !s.feed).map(s =>
+          <li key={s.id} className="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 py-2 sm:grid-cols-[10rem_8rem_1fr]">
+            <span className="font-medium">{s.name}</span>
+            <span>{sourceStatus(s, configured)}</span>
+            {s.success && <span className="col-span-full text-xs tabular-nums text-slate-500 sm:col-auto dark:text-slate-400">上次成功 {formatDateTime(s.success)}</span>}
+          </li>)}
+      </ul>
     </details>
-    <p className="text-xs text-slate-500 dark:text-slate-400">指标数是库中可比对的条目数。查看版本或重试同步，请到「系统设置 → 检测引擎 → 规则与情报更新」。</p>
+    <p className="text-xs leading-5 text-slate-500 dark:text-slate-400">指标数是库中可比对的条目数。查看版本或重试同步，请到「系统设置 → 检测引擎 → 规则与情报更新」。</p>
   </section>;
 }
 
