@@ -1,6 +1,8 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
+import { healthPage } from "@/lib/business-health";
+import { WorkbenchBoard } from "./WorkbenchBoard";
 import { WorkbenchTasks, RecentChanges, type Brief } from "./WorkbenchTasks";
 
 const empty:Brief={tasks:[],total:0,unlinked:0,newApis:0,attacks:12,blocked:12,impacts:0};
@@ -32,4 +34,15 @@ it("distinguishes recovery observation from ongoing impact",()=>{
   expect(html).toContain("恢复观察");
   expect(html).toContain("信号已结束");
   expect(html).not.toContain("持续");
+});
+
+it.each([0,2])("shows only %i confirmed outstanding vulnerabilities on the main card",confirmed=>{
+  const data=healthPage({at:Date.now(),systems:[]},1,10,"","");
+  const brief={...empty,confirmed,reviewCount:30,risks:30,impacts:5,
+    categories:{confirmed,potential:4,vulnerabilities:confirmed+4,data:8,hardening:9,attack:3}};
+  const html=renderToStaticMarkup(createElement(WorkbenchBoard,{
+    data,brief,demo:false,go:()=>{},filter:()=>{},task:()=>{},open:()=>{},
+  }));
+  expect(html).toContain("待修复漏洞</span><strong>"+confirmed+"</strong>");
+  expect(html).toContain("待研判线索 <b>30</b>");
 });

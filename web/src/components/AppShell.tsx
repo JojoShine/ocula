@@ -1,5 +1,7 @@
 "use client";
 
+import { workbenchPurpose } from "./WorkbenchHeading";
+import { AssetViews } from "./AssetViews";
 import React, { useEffect, useRef, useState } from "react";
 import {
   ClipboardCheck, Activity, Inbox, Users, SlidersHorizontal,
@@ -39,6 +41,7 @@ interface NavItemConfig {
   parent?:NavTabId;
   label: string;
   subtitle: string;
+  purpose: string;
   icon: React.ComponentType<{ className?: string }>;
 }
 
@@ -47,6 +50,7 @@ const NAV_ITEMS: NavItemConfig[] = [
     id: "health",
     group: "工作台",
     label: "综合看板",
+    purpose: workbenchPurpose,
     subtitle: "运行看板、运行态势 · 按业务查看请求、错误率、可用性和待处置风险",
     icon: HeartPulse,
   },
@@ -54,6 +58,7 @@ const NAV_ITEMS: NavItemConfig[] = [
     id: "inbox",
     group: "工作台",
     label: "我的通知",
+    purpose: "查看与你有关的分派、协作和超时提醒，进入对应事件跟进。",
     subtitle: "分派、协作、超时提醒与恢复验证",
     icon: Inbox,
   },
@@ -61,17 +66,20 @@ const NAV_ITEMS: NavItemConfig[] = [
     id: "incidents",
     group: "事件中心",
     label: "业务事件",
+    purpose: "按业务查看多条告警的共同影响，跟进负责人、处理进度和恢复结果。",
     subtitle: "事件中心 · 按业务关联 API、主机和服务异常，查看影响与事件时间线",
     icon: ListTree,
   },
   {
-    id:"attack-attempts", parent:"attack-events", group:"安全分析", label:"攻击尝试",
+    id:"attack-attempts", parent:"facts", group:"安全分析", label:"攻击尝试",
+    purpose: "按接口和规则汇总攻击尝试，核对响应和证据，判断业务是否受到影响。",
     subtitle:"按规则和接口汇总可疑请求，查看业务结果和证据", icon:ShieldAlert,
   },
   {
     id: "alerts",
     group: "事件中心",
     label: "告警明细",
+    purpose: "逐条核对主机、采集和服务监控告警的触发原因与恢复时间。",
     subtitle: "告警中心 · 主机资源、采集断连与服务监控运行态告警跟踪",
     icon: BellRing,
   },
@@ -79,6 +87,7 @@ const NAV_ITEMS: NavItemConfig[] = [
     id: "businesses",
     group: "资产中心",
     label: "业务系统",
+    purpose: "将接口、主机和监控服务归入业务系统，明确负责人和依赖关系。",
     subtitle: "业务列表 · 管理业务归属、API 匹配规则、主机和服务依赖",
     icon: Boxes,
   },
@@ -87,6 +96,7 @@ const NAV_ITEMS: NavItemConfig[] = [
     parent: "businesses",
     group: "资产中心",
     label: "业务拓扑",
+    purpose: "查看业务依赖哪些接口和主机，判断共享资源故障会影响哪些系统。",
     subtitle: "查看 API 归属、业务系统和共享资源的关系",
     icon: Workflow,
   },
@@ -94,6 +104,7 @@ const NAV_ITEMS: NavItemConfig[] = [
     id: "assets",
     group: "资产中心",
     label: "API 资产",
+    purpose: "查找已发现的接口，查看调用记录、请求报文和反向代理路径。",
     subtitle: "接口清单、资产台账 · 按业务系统或路径查找接口、反代链路与报文",
     icon: Layers,
   },
@@ -102,6 +113,7 @@ const NAV_ITEMS: NavItemConfig[] = [
     parent: "assets",
     group: "资产中心",
     label: "敏感数据治理",
+    purpose: "核对接口收发的敏感字段，纠正误识别并查看变更记录。",
     subtitle: "敏感字段复核 · 核实识别结果、排除误识别并查看历史",
     icon: ClipboardCheck,
   },
@@ -109,6 +121,7 @@ const NAV_ITEMS: NavItemConfig[] = [
     id: "devices",
     group: "资产中心",
     label: "主机设备",
+    purpose: "查看主机运行状态、软件版本和入侵线索，排查资源异常与网络通信。",
     subtitle: "主机列表、设备管理 · 查看主机运行指标，管理 SSH 设备与探针",
     icon: ServerCog,
   },
@@ -116,6 +129,7 @@ const NAV_ITEMS: NavItemConfig[] = [
     id: "monitors",
     group: "资产中心",
     label: "服务监控",
+    purpose: "检查站点和端口是否可用，追踪响应耗时、失败原因及证书到期时间。",
     subtitle: "HTTP、HTTPS、TCP 和 ICMP 可用性与响应耗时",
     icon: HeartPulse,
   },
@@ -124,25 +138,27 @@ const NAV_ITEMS: NavItemConfig[] = [
     parent: "devices",
     group: "资产中心",
     label: "网络流量",
+    purpose: "对照主机带宽、接口请求和外联记录，查明流量变化来自哪些连接。",
     subtitle: "网络流量分析 · 对照整机收发带宽、API 请求与 HTTP 错误",
     icon: ChartSpline,
   },
-  { id:"scans", group:"资产中心", label:"主动自查", subtitle:"资产授权、自查计划与整改清单", icon:ScanSearch },
-  { id:"facts", group:"安全分析", label:"风险研判", subtitle:"风险发现、待研判风险、已处置风险与证据", icon:ShieldAlert },
-  { id:"external-alerts", group:"安全分析", label:"第三方告警", subtitle:"待核对目标、来源记录、已忽略告警与推送配置", icon:Radar },
-  { id:"ip-guard", group:"安全分析", label:"IP 封禁", subtitle:"高频 SQL 注入阈值发现、手动限时封禁和站点白名单", icon:ShieldAlert },
-  { id:"attack-events", group:"安全分析", label:"攻击分析", subtitle:"攻击记录、接口汇总（攻击尝试）、来源、目标与攻击链路", icon:ShieldCheck },
-  { id:"behavior", group:"安全分析", label:"行为分析", subtitle:"API 行为、用户画像、敏感数据行为、流量分类与权限", icon:ChartNoAxesCombined },
-  { id:"observations", group:"安全分析", label:"外联分析", subtitle:"流量与外联、异常外联、外联记录、通信拓扑与外联白名单", icon:Radio },
-  { id:"agents", group:"系统设置", label:"Agent 管理", subtitle:"节点状态、日志源、部署、采集质量与关联质量", icon:Radio },
-  { id:"collectors", group:"系统设置", label:"检测规则", subtitle:"采集与规则、规则库与白名单、HAR 离线导入、被动检测", icon:SlidersHorizontal },
-  { id:"engines", group:"系统设置", label:"检测引擎", subtitle:"检测引擎管理与第三方告警", icon:Activity },
-  { id:"graph", parent:"assets", group:"资产中心", label:"关联溯源", subtitle:"知识图谱、API 资产与风险关系", icon:Network },
-  { id:"baselines", parent:"behavior", group:"安全分析", label:"行为基线", subtitle:"偏离核实、学习样本与基线管理", icon:ChartSpline },
+  { id:"observations", parent:"devices", group:"资产中心", label:"主机外联", purpose: "查看主机主动连接的目标、端口和发送量，核对陌生连接与异常外发。", subtitle:"外联分析、流量与外联、异常外联、外联记录、通信拓扑与外联白名单", icon:Radio },
+  { id:"scans", group:"资产中心", label:"主动自查", purpose: "对已授权的资产安排自查，查看检查结果并跟进整改。", subtitle:"资产授权、自查计划与整改清单", icon:ScanSearch },
+  { id:"facts", group:"安全分析", label:"风险研判", purpose: "按风险分类核对证据，判断是否需要处置或转为事件。", subtitle:"风险发现、待研判风险、已处置风险与证据", icon:ShieldAlert },
+  { id:"behavior", group:"安全分析", label:"行为分析", purpose: "查看谁在访问哪些接口，识别异常读取、访问频率变化和权限问题。", subtitle:"API 行为、用户画像、敏感数据行为、流量分类与权限", icon:ChartNoAxesCombined },
+  { id:"external-alerts", group:"安全分析", label:"第三方告警", purpose: "核对第三方引擎的告警来源和受影响资产，查看关联的风险与证据。", subtitle:"待核对目标、来源记录、已忽略告警与推送配置", icon:Radar },
+  { id:"ip-guard", group:"安全分析", label:"IP 封禁", purpose: "管理站点的限时封禁和白名单，核对执行范围、到期时间与同步状态。", subtitle:"高频 SQL 注入阈值发现、手动限时封禁和站点白名单", icon:ShieldAlert },
+  { id:"collectors", group:"安全分析", label:"检测规则", purpose: "管理检测规则和例外范围，核对哪些请求或敏感数据会触发风险提示。", subtitle:"采集与规则、规则库与白名单、HAR 离线导入、被动检测", icon:SlidersHorizontal },
+  { id:"attack-events", parent:"facts", group:"安全分析", label:"攻击记录", purpose: "按来源 IP、站点或接口追溯可疑请求，区分攻击尝试、已拦截和已证实影响。", subtitle:"攻击分析、按接口汇总、来源、目标与攻击链路", icon:ShieldCheck },
+  { id:"agents", group:"系统设置", label:"Agent 管理", purpose: "接入采集节点，检查在线状态、采集范围和日志来源。", subtitle:"节点状态、日志源、部署、采集质量与关联质量", icon:Radio },
+  { id:"engines", group:"系统设置", label:"检测引擎", purpose: "安装和维护第三方检测引擎，检查运行状态、规则版本和最近检测结果。", subtitle:"检测引擎管理与第三方告警", icon:Activity },
+  { id:"graph", parent:"assets", group:"资产中心", label:"关联溯源", purpose: "从接口或风险追溯关联的资产、敏感字段和命中规则。", subtitle:"知识图谱、API 资产与风险关系", icon:Network },
+  { id:"baselines", parent:"behavior", group:"安全分析", label:"行为基线", purpose: "查看正常访问模式的学习情况，核实偏离日常规律的行为。", subtitle:"偏离核实、学习样本与基线管理", icon:ChartSpline },
   {
     id: "members",
     group: "系统设置",
     label: "账号与权限",
+    purpose: "管理账号角色和业务授权，限定每位成员能查看和处理的业务。",
     subtitle: "管理协作员、只读账号与业务授权",
     icon: Users,
   },
@@ -156,6 +172,7 @@ export interface AppShellProps {
   demoTabs?: readonly NavTabId[];
   demoControls?: React.ReactNode;
   backHome?: () => void;
+  hidePageIntro?: boolean;
   onChangePassword?: () => void;
   onLogout: () => void | Promise<void>;
   badges?: Partial<Record<NavTabId, number>>;
@@ -175,10 +192,17 @@ type NavigationProps = Pick<AppShellProps, "onTabChange" | "badges" | "role" | "
   current: NavItemConfig;
 };
 
+function menuParent(item:NavItemConfig,demoTabs?:readonly NavTabId[]){
+  if(!demoTabs)return item.parent;
+  // The demo has separate pages for views it doesn't embed in the parent.
+  return (item.parent==="facts"||item.parent==="devices")&&demoTabs.includes(item.parent)?item.parent:undefined;
+}
+
 export function availableItems({role,demoTabs}:Pick<AppShellProps,"role"|"demoTabs">,search=false) {
   if(role==="reset")return [];
   if(role==="viewer")return NAV_ITEMS.filter(item=>item.id!=="members" && item.id!=="inbox" && (!item.parent || search));
-  return NAV_ITEMS.filter(item=>role ? item.id==="incidents" || item.id==="inbox" : demoTabs ? demoTabs.includes(item.id) : !item.parent || search);
+  if(role)return NAV_ITEMS.filter(item=>item.id==="incidents"||item.id==="inbox");
+  return NAV_ITEMS.filter(item=>(!demoTabs||demoTabs.includes(item.id))&&(search||!menuParent(item,demoTabs)));
 }
 
 function PageLink({item,current,badges,onTabChange,role}:NavigationProps & {item:NavItemConfig}) {
@@ -197,7 +221,7 @@ function Navigation(props:NavigationProps) {
   const items=availableItems(props,!!keyword);
   const contains=(text:string)=>text.replace(/\s+/g,"").toLowerCase().includes(keyword);
   const named=items.filter(item=>contains(item.label)||(!item.parent&&contains(item.group)));
-  const matches=named.length?named:items.filter(item=>contains(item.subtitle));
+  const matches=named.length?named:items.filter(item=>contains(item.subtitle)||contains(item.purpose));
   const fullNav = !props.role || props.role === "viewer";
   return <nav aria-label="页面目录" className="flex min-h-0 flex-1 flex-col gap-3 px-3 py-4">
     {fullNav && <Input autoFocus type="search" aria-label="搜索菜单" placeholder="搜索页面或功能" leftIcon={<Search size={16}/>}
@@ -259,7 +283,7 @@ function TopNav(props:NavigationProps) {
 export function AppShell({
   activeTab,
   onTabChange,
-  username, role, demoTabs, demoControls, backHome, onChangePassword,
+  username, role, demoTabs, demoControls, backHome, hidePageIntro, onChangePassword,
   onLogout,
   badges,
   children,
@@ -303,7 +327,10 @@ export function AppShell({
 
   const currentNav =
     NAV_ITEMS.find((item) => item.id === activeTab) ?? NAV_ITEMS[0];
-  const selectedNav = (!demoTabs && currentNav.parent && NAV_ITEMS.find(item=>item.id===currentNav.parent)) || currentNav;
+  const parent=menuParent(currentNav,demoTabs);
+  const selectedNav = NAV_ITEMS.find(item=>item.id===parent) ?? currentNav;
+  const review=selectedNav.id==="facts"&&(!demoTabs||demoTabs.includes("attack-events"));
+  const assigned=role&&role!=="viewer"&&activeTab==="incidents";
   const main = useRef<HTMLElement>(null);
   const homeScroll = useRef(0);
   React.useLayoutEffect(()=>{
@@ -410,11 +437,16 @@ export function AppShell({
             </div>}
           </div>
         </header>
-        {activeTab!=="health" && <div className="flex shrink-0 items-center gap-3 px-3 pt-3 sm:px-5">
+        {!hidePageIntro&&role!=="reset"&&activeTab!=="health" && <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 pt-3 sm:px-5">
           {backHome && <button onClick={backHome} className="flex items-center gap-1 text-xs text-cyan-700 hover:underline dark:text-cyan-300">
             <ChevronRight className="rotate-180" size={14}/>返回工作台
           </button>}
-          <h1 className="text-base font-semibold">{role && activeTab==="incidents"?role==="viewer"?"业务事件":"我的事件":activeTab==="graph"?currentNav.label:selectedNav.label}</h1>
+          <h1 className="text-base font-semibold">{assigned?"我的事件":activeTab==="graph"?currentNav.label:selectedNav.label}</h1>
+          <p className="order-last w-full text-xs leading-5 text-slate-600 lg:order-none lg:w-auto lg:flex-1 dark:text-slate-400">
+            {assigned?"查看分派给你的事件，跟进处理进度并记录结果。":currentNav.purpose}
+          </p>
+          {review&&<AssetViews section="风险研判" secondary={activeTab!=="facts"}
+            onChange={records=>onTabChange(records?"attack-events":"facts")}/>}
         </div>}
 
         <main ref={main} onClickCapture={event=>{

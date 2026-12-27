@@ -12,6 +12,8 @@ const { mockPrisma, mockIngestEvents } = vi.hoisted(() => ({
     $transaction: vi.fn(),
     $queryRaw: vi.fn(),
     asset: { findUnique: vi.fn(), update: vi.fn(), findUniqueOrThrow: vi.fn() },
+    attackObservation: { findMany: vi.fn() },
+    apiVisit: { findMany: vi.fn() },
     apiEndpoint: { findMany: vi.fn(), updateMany: vi.fn() },
     factEvidence: { findFirst: vi.fn() },
     incident: { findMany: vi.fn() },
@@ -204,6 +206,8 @@ describe("Ocula /api/v1 Route Handlers", () => {
       ],
       _count: { evidences: 2 },
     });
+    mockPrisma.attackObservation.findMany.mockResolvedValue([]);
+    mockPrisma.apiVisit.findMany.mockResolvedValue([]);
     mockPrisma.evidenceVault.findMany.mockResolvedValue([{evidenceId:"ev_raw_1",expiresAt:null}]);
 
     mockPrisma.incident.findMany.mockResolvedValue([{id:"case",stage:"working",businessName:"测试"}]);

@@ -2,15 +2,20 @@ import type { Incident, IncidentSignal, IncidentActivity } from "@prisma/client"
 import { windowMs } from "./business-health";
 
 export type Observation = Omit<IncidentSignal,"id"|"incidentId"|"observedAt"|"endedAt"|"uncertain"> & { businessId:string };
-type Anchor = Pick<Incident,"businessId"|"openedAt"|"id">;
+type Related=Pick<IncidentSignal,"kind"|"fingerprint"|"resource"|"title">;
+type Anchor = Pick<Incident,"businessId"|"openedAt"|"id"> & {signals?:Related[]};
 type Batch = { businessId:string; openedAt:Date; incidentId?:string; signals:Observation[] };
 
-export function correlate(incoming:Observation[], open:Anchor[]):Batch[] {
+export function correlate(incoming:Observation[], open:Anchor[],requests:Map<string,string>|null=new Map()):Batch[] {
+  const cause=(s:Related)=>requests?.get(s.fingerprint)??(s.kind==="host"||s.kind==="service"?JSON.stringify([s.kind,s.resource,s.title]):s.kind+":"+s.fingerprint);
+  const prior=new Map(open.map(i=>[i.id,i.signals]));
   // Anchor on the first signal so a long series of unrelated alerts cannot extend the window.
   const batches:Batch[] = open.map(a=>({businessId:a.businessId,openedAt:a.openedAt,incidentId:a.id,signals:[]}));
   for (const signal of [...incoming].sort((a,b)=>+a.openedAt - +b.openedAt)) {
     const {businessId,openedAt} = signal;
-    const batch = batches.find(b=>b.businessId===businessId && b.openedAt<=openedAt && +openedAt - +b.openedAt<=windowMs);
+    const batch = batches.find(b=>b.businessId===businessId &&
+      (!requests||(b.incidentId?prior.get(b.incidentId)?.some(s=>cause(s)===cause(signal))??true:cause(b.signals[0])===cause(signal))) &&
+      b.openedAt<=openedAt && +openedAt - +b.openedAt<=windowMs);
     if (batch) batch.signals.push(signal);
     else batches.push({businessId,openedAt,signals:[signal]});
   }

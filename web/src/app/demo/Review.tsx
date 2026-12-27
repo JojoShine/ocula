@@ -78,7 +78,7 @@ export function Review({id,state,change,attempts=false}:Props & {attempts?:boole
           {r.category!=="confirmed"&&<button className={button} onClick={()=>decide(r,"false_positive")}>标记误报</button>}
         </div>}
         <div className={actions}>
-          {r.category==="attack"&&<Jump tab="attack-events" id={r.id}>查看攻击分析</Jump>}
+          {r.category==="attack"&&<Jump tab="attack-events" id={r.id}>查看攻击记录</Jump>}
           {incidents(state).some(t=>t.id===r.id)&&<Jump tab="incidents" id={r.id}>关联事件</Jump>}
           <Jump tab="assets" id={r.id}>接口详情</Jump><Jump tab="graph" id={r.id}>关联溯源</Jump>
         </div>

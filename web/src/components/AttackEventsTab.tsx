@@ -1,5 +1,6 @@
 "use client";
 
+import {SourceBlock} from "./SourceBlock";
 import { samePageScope } from "@/lib/pagination";
 import dynamic from "next/dynamic";
 import { Fragment, useEffect, useState } from "react";
@@ -17,6 +18,7 @@ const FactsTab = dynamic(() => import("./FactsTab").then(m => m.FactsTab), {
 });
 
 interface AttackGroup {
+  webSource?:import("@/lib/review").WebSource;
   assetId: string;
   host: string;
   ruleCode: string;
@@ -205,7 +207,7 @@ function Analysis({view,query,focus,page,pageSize,setPage,setPageSize}:{
   </>;
 }
 
-export function AttackEventsTab({onFact,onIncident,onNavigateTab,initialImpact,initialView="records"}:Actions & {initialImpact?:boolean;initialView?:View}) {
+export function AttackEventsTab({onReview,onFact,onIncident,onNavigateTab,initialImpact,initialView="records"}:Actions & {initialImpact?:boolean;initialView?:View;onReview?:(q:string,host?:boolean)=>void}) {
   const [origin,setOrigin]=useState("primary");
   const [outcome,setOutcome]=useState(initialImpact?"impact":"");
   const [view,setView]=useState<View>(initialView);
@@ -246,7 +248,9 @@ export function AttackEventsTab({onFact,onIncident,onNavigateTab,initialImpact,i
         <div className="flex flex-wrap items-center gap-1">
           <Layers3 size={17} className="mr-1 hidden text-cyan-600 sm:block dark:text-cyan-400"/>
           {(["records","attempts","sources","targets"] as const).map((key,i)=><button key={key} className={tab} aria-pressed={view===key}
-            onClick={()=>{reset();setFocus(undefined);setView(key);}}>{["全部记录","接口汇总（攻击尝试）","来源分析","目标分析"][i]}</button>)}
+            onClick={()=>{reset();setFocus(undefined);setView(key);}}>{["全部记录","按接口汇总","来源分析","站点与入口"][i]}</button>)}
+          <button className={tab} onClick={()=>onReview?.("",true)}>主机风险</button>
+          {focus&&<button className={tab} onClick={()=>onReview?.(focus.kind==="source"?focus.id:focus.label)}>查看关联风险 →</button>}
         </div>
         {view!=="attempts" && <div className="flex flex-wrap items-center gap-1">
           {[1,7,30].map(n=><button key={n} className={tab} aria-pressed={!day&&days===n} onClick={()=>{reset();setDay("");setDays(n);}}>{n===1?"24 小时":n+" 天"}</button>)}
@@ -299,8 +303,10 @@ export function AttackEventsTab({onFact,onIncident,onNavigateTab,initialImpact,i
                   <button className={action+" font-mono"} onClick={e=>{e.stopPropagation();drill({kind:"source",id:group.sourceIp||group.sourceKey||"unknown",label:sourceName(group.sourceIp||group.sourceKey)});}}>
                     {sourceName(group.sourceIp||group.sourceKey)}
                   </button>
+                  {group.webSource&&<SourceBlock source={group.webSource} reason={title+" · "+group.host}/>}
                   {group.sourceIp && <p className={muted}>{basis(group.sourceBasis)} · {group.location}</p>}
                   <button className="mt-1 block break-all text-left font-mono text-[13px] hover:underline" onClick={e=>{e.stopPropagation();drill({kind:"target",id:group.assetId+":"+group.observedPort,label:targetName(group)});}}>→ {targetName(group)}</button>
+                  <button className={action+" mt-1"} onClick={e=>{e.stopPropagation();onReview?.(group.sourceIp||group.host)}}>关联风险 →</button>
                 </td>
                 <td className="tabular-nums">
                   <time dateTime={group.bucket} className="whitespace-nowrap text-[13px]">{start.slice(0, 10)}</time>

@@ -14,12 +14,14 @@ const DefaultSoftwareAuditInterval = 6 * time.Hour
 
 // SoftwareComponent matches web/src/lib/host-advisories.ts softwareComponentSchema.
 type SoftwareComponent struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
-	Source  string `json:"source"`
-	Detail  string `json:"detail,omitempty"`
-	Running bool   `json:"running,omitempty"`
-	BuiltAt string `json:"builtAt,omitempty"`
+	PatchedCVEs   []string `json:"patchedCves,omitempty"`
+	VersionSource string   `json:"versionSource,omitempty"`
+	Name          string   `json:"name"`
+	Version       string   `json:"version"`
+	Source        string   `json:"source"`
+	Detail        string   `json:"detail,omitempty"`
+	Running       bool     `json:"running,omitempty"`
+	BuiltAt       string   `json:"builtAt,omitempty"`
 }
 
 // OSSecurityUpdate matches web/src/lib/host-advisories.ts osSecurityUpdateSchema.
@@ -33,6 +35,7 @@ type OSSecurityUpdate struct {
 
 // SoftwareAudit matches web/src/lib/host-advisories.ts hostSoftwareAuditSchema.
 type SoftwareAudit struct {
+	Architecture       string              `json:"architecture,omitempty"`
 	AuditedAt          string              `json:"auditedAt"`
 	Virtualization     string              `json:"virtualization"`
 	BiosVendor         string              `json:"biosVendor,omitempty"`
@@ -102,25 +105,25 @@ func newSoftwareAuditorWithCollector(interval time.Duration, collect func(contex
 }
 
 var (
-	reOpenSSH  = regexp.MustCompile(`(?i)OpenSSH_([0-9.]+p\d+|[0-9.]+)`)
-	reOpenSSL  = regexp.MustCompile(`(?i)OpenSSL\s+([0-9.]+[a-z]?)`)
-	reNginx    = regexp.MustCompile(`(?i)(?:nginx|openresty)/([0-9.]+)`)
-	reNode     = regexp.MustCompile(`v?([0-9]+\.[0-9]+\.[0-9]+)`)
-	reRedisV   = regexp.MustCompile(`(?i)v=([0-9.]+)`)
-	reSemver3  = regexp.MustCompile(`([0-9]+\.[0-9]+\.[0-9]+)`)
-	rePostgres = regexp.MustCompile(`(\d+(?:\.\d+)+)`)
-	reMySQL    = regexp.MustCompile(`(?i)Ver\s+([0-9.]+)`)
-	reJava     = regexp.MustCompile(`"([^"]+)"`)
-	reMinio    = regexp.MustCompile(`(?i)(RELEASE\.\d{4}-\d{2}-\d{2}[^\s]*)`)
-	reDocker   = regexp.MustCompile(`(?i)version\s+([0-9.]+)`)
-	reHAProxy  = regexp.MustCompile(`(?i)version\s+([0-9.]+)`)
-	reTagVer   = regexp.MustCompile(`(\d+\.\d+(?:\.\d+)?)`)
-	reNodeTag  = regexp.MustCompile(`^v?(\d+(?:\.\d+(?:\.\d+)?)?)`)
-	rePgTag    = regexp.MustCompile(`^(\d+(?:\.\d+)?)`)
-	reSSProc   = regexp.MustCompile(`"([^"]+)"`)
-	reSSPid    = regexp.MustCompile(`pid=(\d+)`)
-	reRpmNevra = regexp.MustCompile(`^([a-zA-Z0-9_+.-]+?)-(\d[^-]*-[^-]+)$`)
-	reAptInst  = regexp.MustCompile(`^Inst\s+(\S+)\s+\[[^\]]+\]\s+\(([^\s)]+)`)
+	reOpenSSH     = regexp.MustCompile(`(?i)OpenSSH_([0-9.]+p\d+|[0-9.]+)`)
+	reOpenSSL     = regexp.MustCompile(`(?i)OpenSSL\s+([0-9.]+[a-z]?)`)
+	reNginx       = regexp.MustCompile(`(?i)(?:nginx|openresty)/([0-9.]+)`)
+	reNode        = regexp.MustCompile(`v?([0-9]+\.[0-9]+\.[0-9]+)`)
+	reRedisV      = regexp.MustCompile(`(?i)v=([0-9.]+)`)
+	reSemver3     = regexp.MustCompile(`([0-9]+\.[0-9]+\.[0-9]+)`)
+	rePostgres    = regexp.MustCompile(`(\d+(?:\.\d+)+)`)
+	reMySQL       = regexp.MustCompile(`(?i)Ver\s+([0-9.]+)`)
+	reJava        = regexp.MustCompile(`"([^"]+)"`)
+	reMinio       = regexp.MustCompile(`(?i)(RELEASE\.\d{4}-\d{2}-\d{2}[^\s]*)`)
+	reDocker      = regexp.MustCompile(`(?i)version\s+([0-9.]+)`)
+	reHAProxy     = regexp.MustCompile(`(?i)version\s+([0-9.]+)`)
+	reTagVer      = regexp.MustCompile(`(\d+\.\d+(?:\.\d+)?)`)
+	reNodeTag     = regexp.MustCompile(`^v?(\d+(?:\.\d+(?:\.\d+)?)?)`)
+	reDatabaseTag = regexp.MustCompile(`^(\d+(?:\.\d+){0,2})(?:-|$)`)
+	reSSProc      = regexp.MustCompile(`"([^"]+)"`)
+	reSSPid       = regexp.MustCompile(`pid=(\d+)`)
+	reRpmNevra    = regexp.MustCompile(`^([a-zA-Z0-9_+.-]+?)-(\d[^-]*-[^-]+)$`)
+	reAptInst     = regexp.MustCompile(`^Inst\s+(\S+)\s+\[[^\]]+\]\s+\(([^\s)]+)`)
 )
 
 func parseBinVersion(kind, text string) (string, string, bool) {
@@ -198,11 +201,11 @@ func extractVersionFromImage(image string) (string, string, bool) {
 			return "node", m[1], true
 		}
 	case repo == "redis":
-		if m := reTagVer.FindStringSubmatch(tag); len(m) == 2 {
+		if m := reDatabaseTag.FindStringSubmatch(tag); len(m) == 2 {
 			return "redis", m[1], true
 		}
 	case repo == "postgres" || repo == "postgresql" || strings.HasSuffix(repo, "-postgres"):
-		if m := rePgTag.FindStringSubmatch(tag); len(m) == 2 {
+		if m := reDatabaseTag.FindStringSubmatch(tag); len(m) == 2 {
 			return "postgres", m[1], true
 		}
 	case repo == "mysql" || repo == "mariadb":
@@ -290,7 +293,7 @@ func mapPackageName(pkg string) (string, bool) {
 		return "polkit", true
 	case "systemd":
 		return "systemd", true
-	case "nginx":
+	case "nginx", "nginx-core", "nginx-full", "nginx-light", "nginx-extras":
 		return "nginx", true
 	case "nodejs":
 		return "node", true

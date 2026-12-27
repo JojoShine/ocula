@@ -6,6 +6,7 @@ import { apiFetch, formatDateTime, formatTraffic } from "@/lib/ui-types";
 import { ServerErrors, type ErrorWindow } from "./ServerErrors";
 import { Select } from "./ui/Select";
 import styles from "./WorkbenchBoard.module.css";
+import { WorkbenchHeading } from "./WorkbenchHeading";
 
 const periods = [
   { value: "", label: "实时总览" },
@@ -114,10 +115,10 @@ export function WorkbenchScope({
   return (
     <section className={styles.surface}>
       <div className={styles.toolbar}>
-        <div>
-          <h1>{selectedBizName ? `${selectedBizName} · 业务看板` : "综合看板"}</h1>
+        <WorkbenchHeading title={selectedBizName ? `${selectedBizName} · 业务看板` : "综合看板"}
+          description="查看所选时段的请求、错误与风险变化，定位异常发生的时间。">
           <time dateTime={new Date().toISOString()}>{periodLabel}</time>
-        </div>
+        </WorkbenchHeading>
         <aside className="order-last w-full lg:order-none lg:ml-auto lg:w-auto">{filters}</aside>
         <div>
           <button type="button" onClick={() => change({ business: "", hours: "" })}>

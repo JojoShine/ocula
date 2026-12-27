@@ -1,3 +1,4 @@
+import {evidenceSources} from "@/lib/review-sources";
 import { recheckBaseline, exclusion } from "@/lib/incident-decisions";
 import {visitEvidence} from "@/lib/visit-evidence";
 import {externalName} from "@/lib/external-guidance";
@@ -118,7 +119,7 @@ export async function GET(
   const evidencePagination = buildPaginationMeta(factCount.evidences, pagedEvidences ? evPage : 1, pagedEvidences ? evPageSize : Math.max(1, factCount.evidences));
 
   const ids = factData.evidences.map(ev => ev.id);
-  const [summaries, snapshotStatus, verifications, knowledge, incidents] = await Promise.all([
+  const [summaries, snapshotStatus, verifications, knowledge, incidents, sources] = await Promise.all([
     evidenceSummaries(ids),
     getBatchPersistentRawEvidenceStatus(ids),
     ["confirmed", "fixed"].includes(fact.status) ? verificationHistory(prisma, id, fact.reopenCount) : [],
@@ -126,6 +127,7 @@ export async function GET(
     prisma.incident.findMany({where:{signals:{some:{kind:"risk",sourceId:id,
       OR:[{reopenCount:fact.reopenCount},...(fact.reopenCount===0?[{reopenCount:null}]:[])]}}},
       select:{id:true,stage:true,businessName:true},orderBy:[{closedAt:{sort:"desc",nulls:"first"}},{openedAt:"desc"}],take:5}),
+    evidenceSources(prisma,factData.evidences),
   ]);
 
   const timeline = factData.evidences.map(ev => ({
@@ -176,7 +178,7 @@ export async function GET(
         summaries.get(ev.id)?.hasSummary || ev.agent?.mode !== "unified");
       return {
         id: ev.id, occurredAt: ev.occurredAt, httpStatus: ev.httpStatus, authType: ev.authType,
-        actorHash: ev.actorHash, sourceIp: ev.sourceIp, agent: ev.agent,
+        actorHash: ev.actorHash, sourceIp: ev.sourceIp, webSource:sources.source(fact.asset.host,ev), agent: ev.agent,
         matchedDataTypes: ev.matchedDataTypes, matchedPaths: ev.matchedPaths, matchedCount: ev.matchedCount,
         ...(bulk && {bulk:{windowed:fact.rule.code==="BEHAVIOR_DISTINCT",
           phones:historical.get(ev.id) ?? phoneStatsSchema.safeParse(meta.phoneStats).data}}),

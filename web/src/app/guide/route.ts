@@ -4,18 +4,10 @@ import path from "node:path";
 export const dynamic = "force-static";
 
 export async function GET() {
-  const files = ["Getting-Started.md", "Quick-Start.md", "User-Guide.md", "Business-Setup.md", "Migration-Deployment.md"];
-  const chapters = await Promise.all(files.map(async file => {
-    const source = await readFile(path.join(process.cwd(), "../docs", file), "utf8");
-    const sections = source.split(/(?=^## )/m);
-    const group = sections[0].split("\n", 1)[0].replace(/^# Ocula /, "");
-    if (file !== "User-Guide.md") sections.shift();
-    return sections.map((content, index) => {
-      const title = content.split("\n", 1)[0].replace(/^#+ (Ocula )?/, "");
-      const slug = title.replace(/[.，]/g, "").replaceAll(" ", "-");
-      const value = content.startsWith("## ") ? file + "#" + slug : file;
-      return { group, value, label: file === "User-Guide.md" && !index ? "参考目录" : title, content };
-    });
-  }));
-  return Response.json(chapters.flat());
+  const source = await readFile(path.join(process.cwd(), "../docs/Guide.md"), "utf8");
+  const chapters = source.split(/^## /m).slice(1).map(section => {
+    const [label, ...body] = section.split("\n");
+    return { label: label.trim(), content: body.join("\n").trim() };
+  });
+  return Response.json(chapters);
 }

@@ -3,6 +3,7 @@ package hostmetrics
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -137,5 +138,68 @@ Inst curl [7.81.0-1ubuntu1.16] (7.81.0-1ubuntu1.18 Ubuntu:22.04/jammy-updates [a
 	aptUpds := parseAptSecurityLines(aptOut)
 	if len(aptUpds) != 1 || aptUpds[0].Pkg != "openssl" || aptUpds[0].TargetVersion != "3.0.2-0ubuntu1.18" {
 		t.Fatalf("unexpected apt updates: %+v", aptUpds)
+	}
+}
+
+func TestUbuntuSecurityUpdates(t *testing.T) {
+	const log = `openssh (1:8.9p1-3ubuntu0.18) jammy-security; urgency=medium
+  * SECURITY UPDATE: fix
+    - CVE-2024-6387
+    - CVE-2024-6387
+  * unrelated
+    - CVE-2023-1111
+openssh (1:8.9p1-3ubuntu0.10) jammy-updates; urgency=medium
+  * SECURITY UPDATE: fix
+    - CVE-2023-38408
+openssh (1:8.2p1) focal-security; urgency=medium
+  * SECURITY UPDATE: fix
+    - CVE-2022-1234`
+	got := ubuntuSecurityUpdates(strings.NewReader(log), "openssh", "1:8.9p1-3ubuntu0.18")
+	if strings.Join(got, ",") != "CVE-2024-6387,CVE-2023-38408" {
+		t.Fatalf("unexpected security updates: %v", got)
+	}
+	if len(ubuntuSecurityUpdates(strings.NewReader(log), "openssh", "1:8.9p1-3ubuntu0.10")) != 0 {
+		t.Fatal("changelog is for another revision")
+	}
+}
+
+func TestContainerDatabaseVersion(t *testing.T) {
+	if databaseVersion("redis", "Redis server v=7.4.11 sha=00000000:0") != "7.4.11" || databaseImage.MatchString("custom/postgres:16") {
+		t.Fatal("invalid container identification")
+	}
+	for line, want := range map[string]string{
+		"postgres (PostgreSQL) 16.16":                "16.16",
+		"postgres (PostgreSQL) 18.7 (Debian 18.7-1)": "18.7",
+		"Error from daemon 1.2":                      "",
+		"postgres (PostgreSQL) 16beta1":              "",
+	} {
+		if got := databaseVersion("postgres", line); got != want {
+			t.Fatalf("%q: %q", line, got)
+		}
+	}
+}
+
+func TestRPMExplicitFixes(t *testing.T) {
+	lines := `- Fix CVE-2024-21733,CVE-2023-24998
+- DESC: fix CVE-2024-21733
+- Related CVE-2023-1234
+- Revert fix CVE-2023-1235
+- fix path /tmp/CVE-2023-1236`
+	if got := strings.Join(rpmFixes(lines), ","); got != "CVE-2024-21733,CVE-2023-24998" {
+		t.Fatalf("unexpected RPM evidence %s", got)
+	}
+}
+
+func TestSystemPackageRevision(t *testing.T) {
+	pkg := SoftwareComponent{Name: "redis", Version: "1:7.0.1-3.ky10", Source: "package"}
+	bin := SoftwareComponent{Name: "redis", Version: "7.0.1", Source: "host", Running: true, Detail: "/usr/bin/redis-server"}
+	got := addSystemPackage([]SoftwareComponent{bin}, pkg)
+	if len(got) != 1 || got[0].Version != pkg.Version || !got[0].Running {
+		t.Fatal(got)
+	}
+	bin.Detail = "/usr/local/bin/redis-server"
+	got = addSystemPackage([]SoftwareComponent{bin}, pkg)
+	if len(got) != 2 || got[0].Source != "host" || got[1].Version != pkg.Version {
+		t.Fatal(got)
 	}
 }

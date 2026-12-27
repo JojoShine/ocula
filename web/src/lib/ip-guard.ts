@@ -13,6 +13,11 @@ export function address(value:string){
   return isIP(value)===4?value:new URL("http://["+value+"]").hostname.slice(1,-1);
 }
 
+export function localEntry(ip:string){
+  return (process.env.OCULA_LOCAL_HOPS??"").split(",").some(s=>address(s.trim().split("@").pop()??"")===ip)||
+    (process.env.OCULA_NODE_IP_MAP??"").split(",").some(s=>address(s.trim().split("=")[2]??"")===ip);
+}
+
 export function protectedIP(ip:string){
   if(internalHost(ip))return true;
   const reserved=ip.includes(":")?!/^[23][a-f0-9]{3}:/.test(ip)||/^2001:db8:/.test(ip):

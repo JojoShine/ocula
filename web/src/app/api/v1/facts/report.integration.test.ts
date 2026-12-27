@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { createSessionToken, getAdminCredentials, SESSION_COOKIE_NAME } from "@/lib/auth";
 import prisma from "@/lib/prisma";
+import { GET as workbench } from "../workbench/route";
+import { GET as facts } from "./route";
 import { GET, PATCH } from "./[id]/route";
 import { POST } from "./[id]/report/route";
 
@@ -20,6 +22,13 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("binds one evidence to admin conf
     method:"PATCH",headers:{cookie,"content-type":"application/json"},
     body:JSON.stringify({status,verification,resolutionNote:"INTERNAL-NOTE"}),
   }),ctx);
+  const outstanding=async()=>{
+    const read=(path:string)=>new Request("http://localhost/api/v1/"+path,{headers:{cookie}});
+    const board=await (await workbench(read("workbench"))).json();
+    const list=await (await facts(read("facts?groupBy=interface&kind=confirmed"))).json();
+    expect(board.confirmed).toEqual(list.total);
+    return board.confirmed;
+  };
   const confirm={step:"confirm",method:"artifact",evidenceId,summary:"已核对模拟构建产物"};
   try {
     const endpoint=await prisma.apiEndpoint.create({data:{
@@ -32,6 +41,7 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("binds one evidence to admin conf
           maskedRequestJson:{artifactSha256:"a".repeat(64),riskReview:{confidence:"high",keyEvidence:"pem_parsed",reason:"INTERNAL-REASON"}}},
         {...common,occurredAt:new Date(),httpStatus:201},
       ]}}});
+    const before=await outstanding();
     expect((await POST(new Request(url),ctx)).status).toBe(401);
     expect((await POST(request(),ctx)).status).toBe(409);
     expect((await save("confirmed",{...confirm,summary:"Bearer fixture"})).status).toBe(400);
@@ -42,6 +52,7 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("binds one evidence to admin conf
     expect((await prisma.riskFact.findUniqueOrThrow({where:{id}})).severity).toBe("high");
     expect((await save("confirmed",{...confirm,impact:"bulk"})).status).toBe(200);
     expect((await prisma.riskFact.findUniqueOrThrow({where:{id}})).severity).toBe("critical");
+    expect(await outstanding()).toBe(before+1);
     const {fact}=await (await GET(new Request(url,{headers:{cookie}}),ctx)).json();
     expect(fact.verifications[0].proof).toMatchObject({id:evidenceId,keyEvidence:"pem_parsed",status:200,digest:"a".repeat(64)});
     expect(JSON.stringify(fact.verifications)).not.toMatch(/PRIVATE-SNIPPET|INTERNAL-/);
@@ -58,6 +69,7 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("binds one evidence to admin conf
     expect((await prisma.riskFact.findUniqueOrThrow({where:{id}})).status).toBe("confirmed");
     expect((await save("fixed",{step:"passed",method:"owner",summary:"已完成轮换并复核"})).status).toBe(200);
     expect((await POST(request(),ctx)).status).toBe(200);
+    expect(await outstanding()).toBe(before);
     await prisma.riskFact.update({where:{id},data:{status:"reopened",reopenCount:1}});
     expect((await POST(request(),ctx)).status).toBe(409);
     await prisma.riskFact.update({where:{id},data:{status:"fixed"}});

@@ -56,9 +56,17 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("requires pairing, live trusted s
     expect((await view()).sources).toContainEqual(expect.objectContaining({ip,host,hits:10,direct:true}));
     expect((await (await pull()).json()).blocks).toHaveLength(0);
     expect((await POST(request(block))).status).toBe(200);
+    const status=async()=> (await GET(new Request(url+"?sitesOnly=1",{headers:{cookie}}))).json();
+    const pending=await status();
+    expect(Object.keys(pending)).toEqual(["sites","marks"]);
+    expect(pending.sites).toContainEqual(expect.objectContaining({host,synced:false,
+      entries:[expect.objectContaining({ip,mode:"both",until:expect.any(String)})]}));
     const result=await (await pull()).json();
     expect(result.blocks).toMatchObject([{ip,mode:"both"}]);
+    expect((await POST(request({action:"manualBlock",ip,mode:"nginx",minutes:60,reason:"探测",ifAbsent:true}))).status).toBe(409);
+    expect((await (await pull()).json()).blocks).toMatchObject([{ip,mode:"both"}]);
     await pull(result.revision);
+    expect((await status()).sites).toContainEqual(expect.objectContaining({host,synced:true}));
     expect((await view()).sites).toContainEqual(expect.objectContaining({host,synced:true}));
     await POST(request({action:"allow",ip}));
     expect((await (await pull()).json()).blocks).toHaveLength(0);
@@ -69,6 +77,7 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("requires pairing, live trusted s
     expect((await POST(request(block))).status).toBe(409);
     expect((await POST(request({...block,mode:"nginx"}))).status).toBe(200);
     await prisma.guardEntry.updateMany({where:{host},data:{until:new Date(0)}});
+    expect((await status()).sites).toContainEqual(expect.objectContaining({host,entries:[]}));
     expect((await (await pull()).json()).blocks).toHaveLength(0);
     expect((await POST(request({action:"disconnect"}))).status).toBe(200);
     expect((await pull()).status).toBe(403);
@@ -170,3 +179,43 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("authorizes each unified node sep
     await prisma.agentNode.deleteMany({where:{id:{in:nodes.map(n=>n.id)}}});
   }
 },30000);
+
+it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("audits manual marks per site and IP without changing enforcement",async()=>{
+  const db=new URL(process.env.DATABASE_URL!);
+  expect([db.hostname,db.pathname]).toEqual(["127.0.0.1","/unified"]);
+  const host=randomUUID()+".test",other=randomUUID()+".test",ip="8.8.4.4",url="https://example.test/api/v1/ip-guard";
+  const actor=getAdminCredentials().username,cookie=SESSION_COOKIE_NAME+"="+createSessionToken(actor);
+  const send=(body:object={},admin=true)=>POST(new Request(url,{method:"POST",
+    headers:{"content-type":"application/json",cookie:admin?cookie:""},
+    body:JSON.stringify({action:"mark",host:host.toUpperCase(),ip,blocked:true,note:"141、142",previousId:null,...body})}));
+  const read=async(params:string)=>(await GET(new Request(url+"?"+params,{headers:{cookie}}))).json();
+  const history=()=>read(new URLSearchParams({historyIp:ip,host}).toString());
+  await prisma.asset.createMany({data:[{host},{host:other}]});
+  try{
+    expect((await send({},false)).status).toBe(401);
+    expect((await send({ip:"127.0.0.1"})).status).toBe(400);
+    expect((await send({})).status).toBe(200);
+    const [first]=(await history()).history;
+    expect(first).toMatchObject({actor,detailJson:{host,ip,blocked:true,note:"141、142",previous:null}});
+    expect((await send({previousId:first.id})).status).toBe(409);
+    expect((await send({blocked:false})).status).toBe(409);
+    expect((await send({host:other,blocked:false})).status).toBe(200);
+    expect((await send({ip:"8.8.8.8"})).status).toBe(200);
+    const states=async()=>(await read("sitesOnly=1")).marks.filter((m:{host:string})=>m.host===host||m.host===other);
+    expect(await states()).toHaveLength(3);
+    expect((await send({blocked:false,previousId:first.id,note:"已解封"})).status).toBe(200);
+    expect(await states()).toHaveLength(3);
+    expect(await states()).toContainEqual(expect.objectContaining({host,ip,blocked:false}));
+    expect((await history()).history).toMatchObject([{detailJson:{previous:true,blocked:false}},first]);
+    expect(await prisma.guardSite.count({where:{host}})).toBe(0);
+    expect(await prisma.guardEntry.count({where:{host}})).toBe(0);
+    expect((await POST(new Request(url,{method:"POST",headers:{"content-type":"application/json",cookie},
+      body:JSON.stringify({action:"pair",host})}))).status).toBe(200);
+    expect((await send({})).status).toBe(409);
+  }finally{
+    await prisma.auditLog.deleteMany({where:{OR:[{targetType:"guard_mark",detailJson:{path:["host"],equals:host}},
+      {targetType:"guard_mark",detailJson:{path:["host"],equals:other}},{targetType:"guard_site",targetId:host}]}});
+    await prisma.guardSite.deleteMany({where:{host}});
+    await prisma.asset.deleteMany({where:{host:{in:[host,other]}}});
+  }
+});

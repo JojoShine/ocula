@@ -130,6 +130,16 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("merges observations in either or
   ]);
   expect(concurrent.map(r=>r.status)).toEqual([200,200]);
   expect(await prisma.apiVisit.count({where:{agentId}})).toBe(4);
+  const probePath="/.env",peerIp="8.8.8.8";
+  const fromLog={...event(probePath),quality:{peerIp,family:"absent",forwarded:["1.1.1.1"]}};
+  expect((await batch([fromLog],"7")).status).toBe(200);
+  const probes=()=>prisma.apiVisit.findMany({where:{agentId,endpoint:{normalizedPath:probePath}}});
+  expect(await probes()).toMatchObject([{ip:peerIp,sourceBasis:"peer"}]);
+  expect((await batch([{...event(probePath,2),quality:{peerIp:"1.1.1.1",family:"absent"},trafficFingerprint:"4".repeat(32)}])).status).toBe(200);
+  expect(await probes()).toHaveLength(2);
+  expect((await batch([{...event(probePath,3),trafficFingerprint:"5".repeat(32)}])).status).toBe(200);
+  expect(await probes()).toHaveLength(2);
+  expect(await probes()).toContainEqual(expect.objectContaining({ip:peerIp,sourceBasis:"peer"}));
   expect((await patch({...policy,logs:false})).status).toBe(200);
   expect((await batch([event(path)],"d")).status).toBe(409);
   expect((await (await pulse()).json()).logCollections).toEqual([]);

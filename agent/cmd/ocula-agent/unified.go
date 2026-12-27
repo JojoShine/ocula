@@ -34,7 +34,10 @@ type moduleManager struct {
 	mu          sync.Mutex
 	applied     protocol.CollectionPolicy
 	host        func() *hostmetrics.Snapshot
-	security    func() map[string]int
+	landing     func() *hostmetrics.LandingSnapshot
+	intel       func() *hostmetrics.IntelSnapshot
+	stopIntel   context.CancelFunc
+	security    func() (map[string]int, []hostmetrics.SSHSource)
 	serviceLogs func() *hostmetrics.ServiceLogs
 	software    func() *hostmetrics.SoftwareAudit
 	cancel      context.CancelFunc
@@ -82,7 +85,13 @@ func (m *moduleManager) sample() *hostmetrics.Snapshot {
 		snap.ServiceLogs = m.serviceLogs()
 	}
 	if m.security != nil {
-		snap.Security = m.security()
+		snap.Security, snap.SSHSources = m.security()
+		if m.intel != nil {
+			snap.Intel = m.intel()
+			if m.landing != nil {
+				snap.Landing = m.landing()
+			}
+		}
 	}
 	snap.Evidence = m.evidence.Snapshot(time.Now())
 	return snap
@@ -156,9 +165,21 @@ func (m *moduleManager) apply(p protocol.CollectionPolicy) {
 	}
 	if p.Security != m.applied.Security {
 		m.security = nil
+		if m.stopIntel != nil {
+			m.stopIntel()
+			m.intel = nil
+			m.landing = nil
+			m.stopIntel = nil
+		}
 		if p.Security {
 			m.security = hostmetrics.NewSecurity(m.evidence)
 			p.Security = m.security != nil
+			if p.Security && os.Getenv("OCULA_EXECUTABLE_INTEL") == "1" {
+				ctx, cancel := context.WithCancel(m.ctx)
+				m.stopIntel = cancel
+				m.intel = hostmetrics.NewIntel(ctx)
+				m.landing = hostmetrics.NewLanding(ctx, os.Getenv("OCULA_LANDING_DIRS"))
+			}
 		}
 	}
 	if p.Network {

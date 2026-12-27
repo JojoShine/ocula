@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, ChevronDown, Clock, Cpu, Database, RefreshCw, RotateCcw, Search, Server, ShieldAlert, ShieldCheck, Upload } from "lucide-react";
 import { apiFetch, formatDateTime, type PaginationMeta } from "@/lib/ui-types";
 import { useReadOnly } from "@/lib/read-only";
+import { appPath } from "@/lib/app-path";
 import { systemLabel } from "@/lib/host-metrics";
 import type { AdvisoryCategory, AdvisorySeverity, HostAdvisory, HostAdvisoryGroup, HostAdvisorySummary, HostSoftwareAudit } from "@/lib/host-advisories";
 import { Input } from "./ui/Input";
@@ -50,6 +51,7 @@ interface AuditRow {
 }
 
 interface CatalogMeta {
+  vendorSources: { name: string; url: string; checkedAt?: string; snapshot: string }[];
   version: string;
   updatedAt: string;
   sources: string[];
@@ -94,6 +96,7 @@ function AdvisoryGroup({ hostId, group }: { hostId: string; group: HostAdvisoryG
       <strong className="break-all">{group.component}</strong>
       <span className={muted}>{categoryLabel[group.category]}</span>
       <span className="min-w-0 break-all font-mono">{group.currentVersion}</span>
+      {group.cves > 0 && /-\d+ubuntu|\.ky10|\.el\d+/i.test(group.currentVersion) && <span className={muted}>待核实回补</span>}
       {group.kev && <span className="rounded bg-rose-600 px-1.5 py-0.5 text-white">在野利用</span>}
       <span className="ml-auto font-medium text-cyan-700 dark:text-cyan-300">{label}</span>
     </button>
@@ -128,13 +131,14 @@ function AdvisoryDetails({ hostId, group }: { hostId: string; group: HostAdvisor
   if (!data) return <p role="status" className={muted + " p-3"}>正在读取风险明细…</p>;
   const { pagination } = data;
   return <div className="rounded-lg bg-slate-50 px-3 pb-2 dark:bg-slate-950/60">
+    {group.cves > 0 && data.rows[0] && <p className="pt-3 pb-1 text-xs leading-5 text-cyan-700 dark:text-cyan-300">处理建议　{data.rows[0].recommendedVersion}</p>}
     <div aria-busy={loading} className="overflow-x-auto aria-busy:opacity-50">
       <table className="w-full text-left text-xs [overflow-wrap:anywhere]">
         <thead className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
           <tr>
             <th className="w-16 py-2 pr-3 font-medium">级别</th>
             <th className="py-2 pr-3 font-medium">风险与说明</th>
-            <th className="w-1/4 py-2 font-medium">建议升级目标</th>
+            <th className="w-1/4 py-2 font-medium">{group.cves > 0 ? "上游修复版本" : "处置建议"}</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -153,7 +157,7 @@ function AdvisoryDetails({ hostId, group }: { hostId: string; group: HostAdvisor
                 </div>}
                 <div className={muted + " mt-0.5"}>{a.reason}</div>
               </td>
-              <td className="py-2.5 font-medium text-cyan-700 dark:text-cyan-300">{a.recommendedVersion}</td>
+              <td className="py-2.5 font-medium text-cyan-700 dark:text-cyan-300">{group.cves > 0 ? a.upstreamFix ?? "以公告为准" : a.recommendedVersion}</td>
             </tr>;
           })}
         </tbody>
@@ -180,16 +184,30 @@ function AdvisoryTable({
   const { groups } = summary;
   const total = groups.length;
 
-  if (!total) {
-    return <p className="inline-flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-300">
-      <ShieldCheck size={14} />当前已采集项未发现需立即升级的系统、固件或中间件风险。
-    </p>;
-  }
-
   const currentPage = Math.min(page, Math.max(1, Math.ceil(total / pageSize)));
   const visible = groups.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
   return <div className="space-y-1">
+    {!!summary.vendorExclusions?.length && <details className={muted}>
+      <summary className="cursor-pointer">厂商公告核对 · 已排除 {summary.vendorExclusions.length} 条</summary>
+      <ul className="max-h-48 overflow-y-auto break-words">
+        {summary.vendorExclusions.map(x => <li key={x.component + ":" + x.version + ":" + x.cveId}>
+          {x.component} {x.version} · {x.cveId} · {x.basis}
+        </li>)}
+      </ul>
+    </details>}
+    {!!summary.pendingBackports?.length && <details className={muted}>
+      <summary className="cursor-pointer text-amber-700 dark:text-amber-300">回补待核实 · {summary.pendingBackports.length} 个软件包</summary>
+      <p>上游版本匹配，缺少发行版修复证据。构建日期不能证明已修复，以下候选项单独列出。</p>
+      <ul className="max-h-48 overflow-y-auto break-words">
+        {summary.pendingBackports.map(x => <li key={x.component + ":" + x.version}>
+          {x.component} {x.version} · {x.cveIds.join("、")}
+        </li>)}
+      </ul>
+    </details>}
+    {!total && !summary.pendingBackports?.length && <p className="inline-flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-300">
+      <ShieldCheck size={14} />已采集项暂无升级提醒。
+    </p>}
     <div className="divide-y divide-slate-200 dark:divide-slate-800">
       {visible.map(group => <AdvisoryGroup key={group.id} hostId={hostId} group={group} />)}
     </div>
@@ -221,7 +239,7 @@ function ComponentList({ audit }: { audit: HostSoftwareAudit }) {
         {biosInfo && <span>BIOS/UEFI：<b>{biosInfo}</b></span>}
         {audit.microcode && <span>CPU 微码：<b>{audit.microcode}</b></span>}
         {audit.kernelBuiltAt && <span>内核构建日：<b>{audit.kernelBuiltAt}</b></span>}
-        {audit.osUpdateSource && <span>系统安全源：<b>{audit.osUpdateSource === "unavailable" ? "无 updateinfo 元数据（已启用 RPM 构建时间交叉校验）" : `${audit.osUpdateSource}（待装 ${audit.osUpdates?.length ?? 0} 项）`}</b></span>}
+        {audit.osUpdateSource && <span>系统安全源：<b>{audit.osUpdateSource === "unavailable" ? "未获取系统更新清单" : `${audit.osUpdateSource}（待装 ${audit.osUpdates?.length ?? 0} 项）`}</b></span>}
       </div>
       {audit.cpuVulnerabilities.length > 0 && <p className="text-amber-700 dark:text-amber-300">
         未缓解 CPU 漏洞：{audit.cpuVulnerabilities.join("；")}
@@ -231,7 +249,9 @@ function ComponentList({ audit }: { audit: HostSoftwareAudit }) {
           className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-900">
           <b>{c.name}</b> {c.version}
           <span className="font-sans text-slate-500 dark:text-slate-400">
-            ({c.source === "container" ? c.detail ?? "容器" : c.source === "package" ? (c.builtAt ? `系统包·${c.builtAt}` : "系统包") : c.running ? "宿主机·运行中" : "宿主机"})
+            ({c.source === "container" ? `${c.versionSource === "binary" ? "容器内实测" : "镜像标签"} · ${c.detail ?? "容器"}`
+              : c.source === "package" ? (c.builtAt ? `系统包·${c.builtAt}` : "系统包") : c.running ? "宿主机·运行中" : "宿主机"}
+            {c.patchedCves?.length ? ` · 更新记录含 ${c.patchedCves.length} 个 CVE` : ""})
           </span>
         </span>)}
       </div> : <p className={muted}>未检测到常见中间件与核心系统包。</p>}
@@ -290,9 +310,9 @@ export function HostSoftwareCard({
     </div>
     <p className={muted}>
       {sshId
-        ? "基于内置 CVE/EOL 知识库自动比对系统、内核、固件微码与中间件版本；点击深度盘点可通过只读 SSH 采集运行进程二进制路径（含非默认 PATH 的 Nginx/OpenResty/Node）、系统包与 Docker 容器镜像。"
+        ? "通过只读 SSH 深度盘点运行程序、系统包和容器版本，结合漏洞库、厂商公告与本机补丁记录核对。"
         : audit
-          ? "由统一 Agent 自动低频上报固件、系统包、宿主机中间件及 Docker 容器镜像清单，并与内置/自定义 CVE 与 EOL 知识库自动比对。"
+          ? "统一 Agent 定期上报版本清单，控制台结合漏洞库、厂商公告与本机补丁记录核对。"
           : "当前基于探针系统/内核快照评估；将统一 Agent 升级至 v0.5.17+ 后将每 6 小时自动低频上报固件、宿主机中间件与 Docker 容器清单。"}
     </p>
     {error && <p role="alert" className="text-xs text-rose-500">{error}</p>}
@@ -354,6 +374,7 @@ export function HostVersionsPanel({
     setCatalogBusy(true); setError(""); setNotice("");
     try {
       const res = await apiFetch<{
+        vendorUpdated: number;
         nvdComponents: number;
         nvdRules: number;
         osvRules: number;
@@ -364,7 +385,7 @@ export function HostVersionsPanel({
         method: "POST", body: JSON.stringify({ action: "syncOnline" }),
       });
       const warnSuffix = res.warnings?.length ? `（部分告警：${res.warnings.slice(0, 2).join("；")}）` : "";
-      setNotice(`在线漏洞库同步完成：已同步 ${res.nvdComponents} 类组件共 ${res.nvdRules} 条 NVD CVE、${res.osvRules} 条 OSV 漏洞，标记 ${res.kevCount} 条 CISA KEV 在野利用，当前知识库共 ${res.cveCount} 条 CVE 规则${warnSuffix}。`);
+      setNotice(`已核对 ${res.vendorUpdated}/3 个厂商来源，更新 ${res.nvdRules} 条 NVD CVE、${res.osvRules} 条 OSV 漏洞。当前共 ${res.cveCount} 条 CVE 规则${warnSuffix}。`);
       setRev(v => v + 1);
       onAudited();
     } catch (e) {
@@ -381,7 +402,7 @@ export function HostVersionsPanel({
         method: "POST",
         body: JSON.stringify({ action: "updateSchedule", autoSync, syncIntervalHours }),
       });
-      setNotice(autoSync ? `已开启漏洞库自动同步（每 ${syncIntervalHours} 小时自动拉取 NVD + CISA KEV + OSV）。` : "已暂停漏洞库自动定时同步。");
+      setNotice(autoSync ? `每 ${syncIntervalHours} 小时同步漏洞库和厂商公告。` : "已暂停漏洞库和厂商公告定时同步。");
       setRev(v => v + 1);
     } catch (e) {
       setError(e instanceof Error ? e.message : "更新自动同步设置失败");
@@ -484,7 +505,7 @@ export function HostVersionsPanel({
         <div className="space-y-1 text-xs">
           <div className="flex flex-wrap items-center gap-2">
             <Database size={15} className="text-cyan-600" />
-            <span className="font-medium text-slate-900 dark:text-slate-100">在线 CVE 漏洞库（NVD + CISA KEV + OSV）</span>
+            <span className="font-medium text-slate-900 dark:text-slate-100">CVE 漏洞库与厂商公告</span>
             <span className="rounded bg-cyan-500/10 px-2 py-0.5 font-mono text-[11px] text-cyan-700 dark:text-cyan-300">v{data.catalog.version}</span>
             <span className="rounded bg-slate-100 px-2 py-0.5 text-slate-700 dark:bg-slate-800 dark:text-slate-300">{data.catalog.cveCount} 条 CVE</span>
             {data.catalog.kevCount > 0 && <span className="rounded bg-rose-500/15 px-2 py-0.5 font-medium text-rose-700 dark:text-rose-300">{data.catalog.kevCount} 条 CISA KEV 在野利用</span>}
@@ -496,9 +517,15 @@ export function HostVersionsPanel({
               <Clock size={12} />
               {data.catalog.lastSyncAt
                 ? `最近在线同步 ${formatDateTime(data.catalog.lastSyncAt)}（${data.catalog.lastSyncStatus === "ok" ? "成功" : data.catalog.lastSyncStatus === "partial" ? "部分完成" : "失败"}）`
-                : "尚未完成首次在线同步（服务端启动后自动拉取，也可点击右侧立即同步）"}
+                : "尚无在线同步记录"}
             </span>
             {data.catalog.lastSyncError && <span className="text-amber-600 dark:text-amber-400">备注：{data.catalog.lastSyncError}</span>}
+          </div>
+          <div className={muted + " flex flex-wrap gap-x-3 gap-y-1"}>
+            {data.catalog.vendorSources.map(s => <span key={s.name}>
+              <a className="text-cyan-700 hover:underline dark:text-cyan-300" href={s.url} target="_blank" rel="noreferrer">{s.name}</a>
+              {s.checkedAt ? " · 数据核对于 " + formatDateTime(s.checkedAt) : " · 内置快照 " + s.snapshot}
+            </span>)}
           </div>
         </div>
         {!readOnly && <div className="flex flex-wrap items-center gap-2">
@@ -528,8 +555,9 @@ export function HostVersionsPanel({
             <RefreshCw size={13} className={catalogBusy || data.catalog.syncing ? "animate-spin" : ""} />
             {catalogBusy || data.catalog.syncing ? "正在同步在线库…" : "立即同步在线漏洞库"}
           </button>
+          <a className={button} download href={appPath("/api/v1/devices/audit?export=catalog")}>导出离线库</a>
           <button type="button" className={button} disabled={catalogBusy} onClick={() => setShowImport(v => !v)}>
-            <Upload size={13} />{showImport ? "收起补充" : "自定义补充"}
+            <Upload size={13} />{showImport ? "收起导入" : "导入离线库"}
           </button>
           {data.catalog.custom && <button type="button" className={button} disabled={catalogBusy} onClick={() => void resetCatalog()}>
             <RotateCcw size={13} />重置兜底库
@@ -538,7 +566,7 @@ export function HostVersionsPanel({
       </div>
       {showImport && <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="font-medium">可选：补充自定义 CVE 规则（JSON，按 CVE ID 与当前库合并去重）</span>
+          <span className="font-medium">仅导入可信 JSON。将替换已保存的 CVE 库，叠加内置规则，并更新包中包含的厂商数据。</span>
           <label className="cursor-pointer text-cyan-700 hover:underline dark:text-cyan-300">
             选择 JSON 文件
             <input type="file" accept=".json,application/json" className="hidden" onChange={onImportFile} />
@@ -615,8 +643,8 @@ export function HostVersionsPanel({
                   {r.summary.virtualization && <span className="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">{r.summary.virtualization}</span>}
                   {r.summary.total > 0 ? <span className={"inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium " + (r.summary.highest === "critical" || r.summary.highest === "high" ? "bg-rose-500/10 text-rose-700 dark:text-rose-300" : "bg-amber-500/15 text-amber-700 dark:text-amber-300")}>
                     <AlertTriangle size={12} />{r.summary.groupCount} 组升级提醒
-                  </span> : <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-xs text-emerald-700 dark:text-emerald-300">
-                    <ShieldCheck size={12} />暂无风险
+                  </span> : <span className={muted}>
+                    {r.summary.pendingBackports?.length ? "回补待核实" : r.audit ? "暂无升级提醒" : "尚未盘点"}
                   </span>}
                 </div>
                 <div className={muted + " flex flex-wrap items-center gap-x-3 gap-y-1"}>

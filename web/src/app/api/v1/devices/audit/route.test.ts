@@ -1,14 +1,19 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { GET } from "./route";
+import { GET, POST } from "./route";
+import { BUNDLED_CATALOG } from "@/lib/cve-catalog";
 
 const mocks = vi.hoisted(() => ({
-  read: vi.fn(), ssh: vi.fn(), agent: vi.fn(), devices: vi.fn(), agents: vi.fn(), catalog: vi.fn(),
+  upsert: vi.fn(), admin: vi.fn(), read: vi.fn(), ssh: vi.fn(), agent: vi.fn(), devices: vi.fn(), agents: vi.fn(), catalog: vi.fn(),
 }));
 vi.mock("@/lib/api-auth", () => ({
   requireReadSession: mocks.read,
+  requireAdminSession: mocks.admin,
+  parseJsonBody: async (req: Request) => ({ ok: true, data: await req.json() }),
+  writeAuditLog: vi.fn(),
   jsonError: (error: string, status = 400) => Response.json({ error }, { status }),
 }));
 vi.mock("@/lib/prisma", () => ({ default: {
+  hostAdvisoryCatalog: { upsert: mocks.upsert },
   sshDevice: { findUnique: mocks.ssh, findMany: mocks.devices },
   agentNode: { findFirst: mocks.agent, findMany: mocks.agents },
 } }));
@@ -76,4 +81,33 @@ it("scopes Agent details and rejects invalid, missing or unauthorized requests",
   expect((await read(req)).status).toBe(404);
   mocks.read.mockResolvedValueOnce({ ok: false, response: new Response(null, { status: 401 }) });
   expect((await read(req)).status).toBe(401);
+});
+
+it("exports the catalog without inventory only for administrators", async () => {
+  mocks.admin.mockReturnValueOnce({ ok: false, response: new Response(null, { status: 403 }) });
+  expect((await read({ export: "catalog" })).status).toBe(403);
+  mocks.admin.mockReturnValueOnce({ ok: true });
+  const catalog = { version: "offline", vendor: { curl: { checkedAt: "2026-12-27T00:00:00Z" } } };
+  mocks.catalog.mockResolvedValueOnce({ catalog });
+  const res = await read({ export: "catalog" });
+  expect(res.headers.get("content-disposition")).toContain("attachment");
+  expect(await res.json()).toEqual(catalog);
+  expect(mocks.devices).not.toHaveBeenCalled();
+  expect(mocks.agents).not.toHaveBeenCalled();
+});
+
+it("imports an exported vendor feed into a fresh environment and preserves it on a CVE-only import", async () => {
+  mocks.admin.mockReturnValue({ ok: true, username: "admin" });
+  const vendor = { curl: { checkedAt: "2026-12-27T01:00:00.000Z", ranges: { "CVE-2020-8177": [["7.20.0", "7.71.0"]] } } };
+  const catalog = { ...BUNDLED_CATALOG, vendor };
+  mocks.catalog.mockResolvedValueOnce({ catalog }).mockResolvedValueOnce({ catalog: BUNDLED_CATALOG }).mockResolvedValueOnce({ catalog });
+  const downloaded = await (await read({ export: "catalog" })).json();
+  for (const payload of [downloaded, BUNDLED_CATALOG]) {
+    const res = await POST(new Request("http://localhost/api/v1/devices/audit", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "importCatalog", catalog: payload }),
+    }));
+    expect(res.status).toBe(200);
+    expect(mocks.upsert.mock.lastCall?.[0].update.payload.vendor).toEqual(vendor);
+  }
 });

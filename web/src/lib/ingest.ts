@@ -1177,6 +1177,7 @@ export class PrismaIngestStore implements IngestStore {
 }
 
 export interface IngestOptions {
+  intelVisits?: Map<number,string>;
   passiveVisits?: Map<number,string>;
   proxyRoutes?:Parameters<typeof resolveProxyRoute>[0];
   samplePackets?:boolean;
@@ -1381,7 +1382,8 @@ export async function ingestEvents(
         ? await findOverlap(db, agentId, existingEndpoint?.id, event, source, host, observedPort, method, normalizedPath, scope,asset.id)
         : null;
       if (match && source !== "network") {
-        await db.apiVisit.update({where:{id:match.id},data:{observedBy:{push:source}}});
+        await db.apiVisit.update({where:{id:match.id},data:{observedBy:{push:source},
+          ...(!match.ip&&event.quality?.peerIp&&{ip:event.quality.peerIp,peerIp:event.quality.peerIp,sourceBasis:"peer"})}});
         return null;
       }
       const counted = match && match.endpointId === existingEndpoint?.id;
@@ -1523,6 +1525,7 @@ export async function ingestEvents(
     if (!observed) continue;
     const {asset,endpoint,resourceKind,visits} = observed;
     let visitId=observed.visitId;
+    if(visitId && source==="network" && event.ephemeralRaw)options.intelVisits?.set(index,visitId);
     if(visitId && source==="network" && options.packetScope?.(host,normalizedPath,observedPort)) options.passiveVisits?.set(index,visitId);
     result.endpointsUpserted += 1;
 
@@ -1735,6 +1738,7 @@ export async function ingestEvents(
       const observeOnly = watchAttempt || !!page || pendingOnly || (automatic && (query?.review.confidence==="watch" || shadow || ambiguous || hit.review?.confidence==="watch")) || !!linked;
       const persist = async (db: PrismaClientLike, scoped: boolean) => {
         const traversalImpact = scoped ? await recordTraversalObservation(db, event, {
+          visitId,
           assetId: asset.id, agentId, service: `${asset.id}:${observedPort}`, method, path: normalizedPath,
           port: observedPort, occurredAt: safeOccurredAt, trustedAudit: !!options.attackAuditTrusted,
           requestHit: hit.matchedSignals?.some((signal) => signal.signalType === "path_traversal") ?? false,

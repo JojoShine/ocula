@@ -1,3 +1,5 @@
+import {enabled} from "./review-signals";
+import {securitySignal} from "./review";
 import { discovery } from "./log-discovery";
 import { createTransport } from "nodemailer";
 import type { Prisma } from "@prisma/client";
@@ -79,20 +81,27 @@ export async function flushMail() {
         where:{recipient,activityId:{in:activityIds},nextTry:lease},data:{delivery,nextTry}});
 
       // Check both assignment and business access again after the lease, before combining messages.
+      const slot=/^@review\/(hosts|risks)\/(\d+)\/(\d+)$/.exec(recipient);
+      const cfg=slot?await prisma.alertMailConfig.findUnique({where:{id:1}}):null;
+      const configured=slot&&cfg?.enabled&&cfg.revision===Number(slot[2])&&(slot[1]==="hosts"?cfg.hosts:cfg.risks)
+        ?cfg.recipients[Number(slot[3])]:undefined;
       const admin=recipient===getAdminCredentials().username;
-      const member=admin?null:await prisma.incidentMember.findFirst({
+      const member=admin||slot?null:await prisma.incidentMember.findFirst({
         where:{username:recipient,enabled:true,accountType:"collaborator"},select:{id:true,email:true,businessIds:true}});
-      const to=mailbox.safeParse(admin?process.env.OCULA_ADMIN_EMAIL:member?.email).data;
-      const rows=to && (admin||member)?await prisma.incidentActivity.findMany({
+      const to=mailbox.safeParse(configured??(admin?process.env.OCULA_ADMIN_EMAIL:member?.email)).data;
+      const rows=to && (admin||member||configured)?await prisma.incidentActivity.findMany({
         where:{id:{in:claimed.map(r=>r.activityId)},...(member&&{incident:{
           assignee:recipient,assigneeMemberId:member.id,businessId:{in:member.businessIds}}})},
         select:{id:true,action:true,incidentId:true,incident:{select:{businessName:true,endedAt:true,
-          signals:{select:{kind:true,sourceId:true,fingerprint:true}}}}},orderBy:{at:"asc"}}):[];
+          signals:{select:{kind:true,sourceId:true,fingerprint:true,severity:true}}}}},orderBy:{at:"asc"}}):[];
 
       const sources=rows.flatMap(r=>r.incident.signals.filter(s=>s.kind==="host").map(s=>s.sourceId));
       const covered=await hostMailCoverage(to,sources);
       const send=rows.filter(({action,incident:{signals,endedAt}})=>{
         if (samplingOnly(action,signals)) return false;
+        if(enabled()&&signals.length&&signals.every(securitySignal))
+          return ["create","attached"].includes(action)&&signals.some(s=>s.severity==="critical");
+        if(slot)return false;
         let kind:string;
         if (action==="create" || action==="attached") kind="host";
         else if (action==="inactive" || (action==="escalate" && endedAt)) kind="recovery";

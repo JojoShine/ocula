@@ -128,3 +128,28 @@ func TestJSONFieldMappingUsesLogHostAndKeepsMissingHostUnattributed(t *testing.T
 		}
 	}
 }
+
+func TestAccessPeerOnlyFromAddressField(t *testing.T) {
+	const base = `{"time":"2026-12-08T14:00:00Z","method":"GET","path":"/ping","status":"200","http_x_forwarded_for":"8.8.8.8"`
+	for _, test := range []struct{ format, line, ip string }{
+		{"", base + `,"remote_addr":"2001:db8::1"}`, "2001:db8::1"},
+		{"", base + `,"remote_addr":"192.0.2.1, 8.8.8.8"}`, ""},
+		{"", base + "}", ""},
+		{"", `192.0.2.3 - - [08/Dec/2026:14:00:00 +0000] "GET /ping HTTP/1.1" 200 12`, "192.0.2.3"},
+		{`$remote_addr $time_iso8601 $request_method $uri $status`, "192.0.2.4 2026-12-08T14:00:00Z GET /ping 200", "192.0.2.4"},
+		{`$http_x_forwarded_for $time_iso8601 $request_method $uri $status`, "8.8.8.8 2026-12-08T14:00:00Z GET /ping 200", ""},
+	} {
+		p, err := newAccessParser(protocol.LogCollection{NginxFormat: test.format})
+		if err != nil {
+			t.Fatal(err)
+		}
+		event, format := p.parse(test.line)
+		var peer string
+		if event.Quality != nil {
+			peer = event.Quality.PeerIP
+		}
+		if format == "" || peer != test.ip || event.SourceIP != "" || event.EphemeralRaw != nil {
+			t.Errorf("format %s peer %q, want %q", format, peer, test.ip)
+		}
+	}
+}

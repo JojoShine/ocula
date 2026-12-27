@@ -1,5 +1,8 @@
 "use client";
 
+import {useEffect,useState} from "react";
+import {apiFetch} from "@/lib/ui-types";
+import type {Review} from "@/lib/review";
 import {fileLabels,logLabels,logSources,securityKeys,securityLabels,securityDetail,securityLimit} from "@/lib/host-security";
 import { ArchivedLogs, LogEvidence } from "./LogEvidence";
 import { HostTagList } from "./HostTags";
@@ -177,6 +180,18 @@ function SystemInfo({host}:{host:HostSystem}) {
   </span>;
 }
 
+function HostReview({agent}:{agent:string}){
+  const [rows,set]=useState<Review[]|null>();
+  useEffect(()=>{
+    const controller=new AbortController();
+    apiFetch<{rows:Review[]}>("/api/v1/review?agent="+encodeURIComponent(agent),{signal:controller.signal})
+      .then(data=>set(data.rows.filter(r=>r.state==="pending"||r.state==="linked"))).catch(()=>{if(!controller.signal.aborted)set(null)});
+    return ()=>controller.abort();
+  },[agent]);
+  return <div className={muted}>历史风险 · {rows===undefined?"读取中…":!rows?"状态未知":!rows.length?"暂无待复核风险":rows.map(r=>
+    <span key={r.id}>{r.title}（{r.links.length?"已关联事件":"仍待复核"}） </span>)} · 可在风险研判按主机名查询</div>;
+}
+
 export function HostMetrics({ item, onSelect }: { item: Item; onSelect?: () => void }) {
   const {id, name, source, status, received, host, fresh} = item;
   const logs="serviceLogs" in host?host.serviceLogs:undefined;
@@ -184,6 +199,11 @@ export function HostMetrics({ item, onSelect }: { item: Item; onSelect?: () => v
   const evidence="logEvidence" in item && item.logEvidence;
   const findings=securityKeys.filter(k=>(security?.[k]??0)>=securityLimit(k));
   const missing=securityKeys.filter(k=>security?.[k]===undefined);
+  const coverage=securityKeys.length-missing.length;
+  const securityStatus=!coverage?"暂无可用检测数据"
+    :findings.length?`${findings.length} 项达到告警阈值`
+    :missing.length||securityKeys.some(k=>security?.[k])?"已采集项均未达到告警阈值"
+    :"本次采样未发现异常";
   const v = host.values;
   const memUsed = v.memTotal !== undefined && v.memAvailable !== undefined ? v.memTotal - v.memAvailable : undefined;
   const memory = usage(memUsed, v.memTotal);
@@ -244,7 +264,7 @@ export function HostMetrics({ item, onSelect }: { item: Item; onSelect?: () => v
     </div>
     <SystemInfo host={host}/>
     {logs&&<section className={panel+" space-y-2 text-sm"}>
-      <h3 className="font-medium">服务日志 · {fresh?"":"上次快照 · "}近 5 分钟</h3>
+      <h3 className="font-medium">服务日志 · {fresh?"近 5 分钟":"快照已过期 · 采样前 5 分钟"}</h3>
       {logs.nginx!==undefined && (logs.nginx?<p>Nginx · 上游超时 {logs.nginx.nginxTimeout} · 连接失败 {logs.nginx.nginxRefused} · 响应异常 {logs.nginx.nginxBroken}</p>
         :<p className="text-amber-600">未读到 Nginx 错误日志，请核对路径和权限。</p>)}
       {logs.docker!==undefined && (logs.docker?<p>Docker · 已读 {logs.read}/{logs.total} 个运行中容器 · 程序异常 {logs.docker.dockerCrash} · 内存不足 {logs.docker.dockerMemory} · 数据库连接异常 {logs.docker.dockerDB}</p>
@@ -254,17 +274,24 @@ export function HostMetrics({ item, onSelect }: { item: Item; onSelect?: () => v
       {evidence&&<ArchivedLogs key={"archive-"+id} agentId={id.slice(6)} archive="service"/>}
       {evidence&&<LogEvidence key={id} agentId={id.slice(6)} metrics={Object.keys({...logs.nginx,...logs.docker})}/>}
     </section>}
+    {!security&&<p className={muted}>主机入侵检测 · {id.startsWith("agent-")?"未启用或暂无采样":"SSH 资源采集未覆盖"}</p>}
     {security&&<section className={panel+" space-y-2 text-sm"}>
-      <h3 className="font-medium">主机入侵检测 · {fresh?"":"上次快照 · "}{findings.length} 项待核实</h3>
+      <h3 className="flex flex-wrap items-center gap-2 font-medium">主机入侵检测
+        <span className={!fresh||missing.length||findings.length?"text-amber-600 dark:text-amber-400":muted}>
+          {fresh?securityStatus:"快照已过期 · 当前状态未知"}
+        </span>
+        <span className={muted}>{fresh?"":"上次快照 · "}已采集 {coverage}/{securityKeys.length} 项</span>
+      </h3>
+      {!!missing.length&&<p className="text-xs text-amber-600 dark:text-amber-400">未采集 {missing.length} 项 · {missing.map(k=>securityLabels[k]).join("、")}。请核对采集权限和数据来源。</p>}
       {findings.map(k=><p key={k} className="text-amber-700 dark:text-amber-400">{securityDetail(k,security[k]!)}</p>)}
-      <p className={muted}>近 5 分钟 SSH 认证失败 {value(security.sshFailures)} 次 · 临时目录程序 {security.tempPid===undefined?"覆盖不完整":security.tempPid?"有记录":"未发现"} · 关键文件监测 {securityKeys.filter(k=>k in fileLabels && security[k]!==undefined).length} / {Object.keys(fileLabels).length}</p>
+      <p className={muted}>{fresh?"近":"采样前"} 5 分钟 SSH 认证失败 {security.sshFailures===undefined?"未采集":value(security.sshFailures)+" 次"}（累计 {securityLimit("sshFailures")} 次触发） · 临时目录程序 {security.tempPid===undefined?"未采集":security.tempPid?"有记录":"未发现"} · 近 10 分钟关键文件监测 {securityKeys.filter(k=>k in fileLabels && security[k]!==undefined).length} / {Object.keys(fileLabels).length}</p>
       <p className={muted}>系统日志 · {security.logSource?logSources[security.logSource]:"未上报"} · 近 5 分钟
         {securityKeys.filter(k=>k in logLabels && security[k]!==undefined).map(k=><span key={k}> · {securityLabels[k]} {security[k]} 次</span>)}
       </p>
+      <HostReview key={"review-"+id} agent={id.slice(6)}/>
       {evidence&&<ArchivedLogs key={"archive-"+id} agentId={id.slice(6)} archive="security"/>}
       {evidence&&<LogEvidence key={id} agentId={id.slice(6)}
         metrics={["sshFailures",...Object.keys(logLabels)].filter(k=>k in security)}/>}
-      {!!missing.length&&<p className="text-xs text-amber-600">采集不足 · {missing.map(k=>securityLabels[k]).join("、")}。请核对日志来源及读取权限。</p>}
       <p className={muted}>按心跳抽样，可能漏掉短时进程。文件以本次启用或重启后的首次读取为基准。正常运维也可能触发提醒。</p>
     </section>}
     <div className="grid gap-4 md:grid-cols-3">

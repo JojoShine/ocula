@@ -280,3 +280,87 @@ describe("host firmware, OS and middleware advisories", () => {
     expect(res2.advisories.some(a => a.id.startsWith("kernel:kylin:stale:"))).toBe(true);
   });
 });
+
+describe("精确版本盘点", () => {
+  const host = { osId: "ubuntu", osName: "Ubuntu", osVersion: "22.04", kernel: "5.15.0" };
+  const now = new Date("2026-12-25T00:00:00Z");
+  it("只排除当前 Ubuntu 包已回补的 CVE，epoch 不参与上游范围比较", () => {
+    const audit = parseSoftwareAuditOutput("pkg openssh-server 1:8.9p1-3ubuntu0.18", now.toISOString());
+    const component = { ...audit.components[0], patchedCves: ["CVE-2024-6387"] };
+    const result = evaluateHostAdvisories(host, { ...audit, components: [component] }, now);
+    expect(result.advisories.flatMap(a => a.cveIds ?? [])).toContain("CVE-2023-38408");
+    expect(result.advisories.some(a => a.title.includes("6387") || a.title.includes("版本过旧"))).toBe(false);
+    expect(evaluateHostAdvisories(host, audit, now).advisories.flatMap(a => a.cveIds ?? [])).toContain("CVE-2024-6387");
+  });
+  it("大版本仅提示核实，精确版本仍能区分受影响与已修复", () => {
+    const check = (v: string) => evaluateHostAdvisories(host, parseSoftwareAuditOutput(
+      "ctr db\tpostgres:" + v + "-alpine\t5432/tcp", now.toISOString()), now).advisories.filter(a => a.component === "PostgreSQL");
+    expect(check("16").map(a => a.severity)).toEqual(["low"]);
+    expect(check("16.6").flatMap(a => a.cveIds ?? [])).toContain("CVE-2025-1094");
+    expect(check("16.16")).toEqual([]);
+    expect(check("18.7")).toEqual([]);
+  });
+});
+
+it("keeps RPM evidence scoped to the installed package and preserves unverified matches", () => {
+  const host = { osId: "kylin", osName: "Kylin", osVersion: "V10", kernel: "4.19.90" };
+  const audit = parseSoftwareAuditOutput([
+    "pkg tomcat 9.0.10-31.ky10 1706866333",
+    "fix tomcat 9.0.10-31.ky10 CVE-2024-21733",
+    "fix tomcat 9.0.10-30.ky10 CVE-2024-12345",
+  ].join("\n"));
+  const catalog = { ...BUNDLED_CATALOG, cves: ["CVE-2024-21733", "CVE-2024-12345"].map(cveId => ({
+    ...BUNDLED_CATALOG.cves[0], component: "tomcat", cveId, distroBackportAware: false,
+    ranges: [{ min: "9.0.0", maxExclusive: "9.0.90" }],
+  })) };
+  const result = evaluateHostAdvisories(host, audit, new Date(), catalog);
+  expect(result.advisories.flatMap(a => a.cveIds ?? [])).toEqual(["CVE-2024-12345"]);
+});
+
+describe("厂商公告核对", () => {
+  const centos = { osId: "centos", osVersion: "7", kernel: "3.10.0-1160.el7.x86_64" };
+  const kylin = { osId: "kylin", osVersion: "V10", kernel: "4.19.90.ky10.x86_64" };
+  function check(host: typeof centos, component: string, version: string, ...ids: string[]) {
+    const audit = parseSoftwareAuditOutput(`pkg ${component} ${version}`);
+    const catalog = { ...BUNDLED_CATALOG, cves: ids.map(cveId => ({
+      ...BUNDLED_CATALOG.cves[0], component, cveId, distroBackportAware: false,
+      ranges: [{ maxExclusive: "99.0.0" }],
+    })) };
+    return evaluateHostAdvisories(host, audit, new Date(), catalog);
+  }
+
+  it("requires matching release, architecture and full RPM build for a backport", () => {
+    const version = "7.29.0-59.el7_9.2";
+    const id = "CVE-2020-8177";
+    const result = check(centos, "curl", version, id, "CVE-2026-999998");
+    expect(result.advisories.flatMap(a => a.cveIds ?? [])).toEqual(["CVE-2026-999998"]);
+    expect(result.vendorExclusions).toEqual([{ component: "curl", version, cveId: id, basis: "CESA-2020:5002" }]);
+    for (const host of [kylin, { ...centos, osVersion: "8" }, { ...centos, kernel: "4.19.aarch64" }]) {
+      expect(check(host, "curl", version, id).advisories.some(a => a.cveIds?.includes(id))).toBe(true);
+    }
+    expect(check(centos, "curl", version + ".local", id).vendorExclusions).toBeUndefined();
+    expect(check(kylin, "glibc", "2.28-98.p02.ky10", "CVE-2023-4806").vendorExclusions).toHaveLength(1);
+  });
+
+  it("respects both ends of upstream ranges without crossing Tomcat branches", () => {
+    const id = "CVE-2024-38286";
+    for (const v of ["9.0.13", "9.0.89", "8.5.10", "9.0.10-custom"]) {
+      expect(check(kylin, "tomcat", v, id).advisories.some(a => a.cveIds?.includes(id))).toBe(true);
+    }
+    for (const v of ["9.0.10-31.ky10", "9.0.90"]) {
+      expect(check(kylin, "tomcat", v, id).vendorExclusions?.[0]?.cveId).toBe(id);
+    }
+    expect(check(kylin, "curl", "7.71.0", "CVE-2020-8177").vendorExclusions).toHaveLength(1);
+    expect(check(kylin, "curl", "7.70.0", "CVE-2020-8177").vendorExclusions).toBeUndefined();
+  });
+});
+
+it("keeps later build dates separate from verified fixes", () => {
+  const host = { osId: "kylin", osVersion: "V10", kernel: "4.19.90.ky10.x86_64" };
+  const audit = parseSoftwareAuditOutput("pkg openssh-server 8.8p1-25.test.ky10 1724112000");
+  const pending = evaluateHostAdvisories(host, audit);
+  expect(pending.pendingBackports?.[0]?.cveIds).toContain("CVE-2024-6387");
+  audit.components[0].patchedCves = ["CVE-2024-6387"];
+  const fixed = evaluateHostAdvisories(host, audit);
+  expect(fixed.pendingBackports?.flatMap(p => p.cveIds) ?? []).not.toContain("CVE-2024-6387");
+});

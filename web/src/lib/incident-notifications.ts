@@ -1,3 +1,5 @@
+import {enabled} from "./review-signals";
+import {securitySignal} from "./review";
 import { addressesFor, mailConfig } from "./incident-mail";
 import type { Incident, Prisma } from "@prisma/client";
 import { getAdminCredentials } from "./auth";
@@ -16,8 +18,26 @@ export async function record(tx:Prisma.TransactionClient,item:Pick<Incident,"id"
   if (item.assignee) recipients.add(item.assignee);
 
   recipients.delete(actor);
+  let channel="";
+  if(enabled()&&!inAppOnly){
+    const signals=await tx.incidentSignal.findMany({where:{incidentId:item.id},select:{kind:true,fingerprint:true,severity:true}});
+    if(signals.length&&signals.every(securitySignal)){
+      inAppOnly=!(["create","attached"].includes(action)&&signals.some(s=>s.severity==="critical"));
+      if(!inAppOnly)channel=signals.every(s=>s.kind==="host")?"hosts":"risks";
+    }
+  }
   const notify=!inAppOnly && action!=="note" && !!process.env.OCULA_INCIDENT_WEBHOOK;
   const emails=!inAppOnly && mailConfig()?await addressesFor(tx,item.businessId,[...recipients]):new Map<string,string>();
+  if(channel&&mailConfig()){
+    const cfg=await tx.alertMailConfig.findUnique({where:{id:1}});
+    if(cfg?.enabled&&(channel==="hosts"?cfg.hosts:cfg.risks)){
+      const seen=new Set([...emails.values()].map(a=>a.toLowerCase()));
+      cfg.recipients.forEach((address,i)=>{
+        if(!seen.has(address.toLowerCase()))emails.set("@review/"+channel+"/"+cfg.revision+"/"+i,address);
+        seen.add(address.toLowerCase());
+      });
+    }
+  }
   return tx.incidentActivity.create({data:{incidentId:item.id,action,body,at,actor,recipients:[...recipients],
     ...(emails.size && {emails:{create:[...emails.keys()].map(recipient=>({recipient,nextTry:at}))}}),
     ...(notify && {delivery:"pending",nextTry:at})}});

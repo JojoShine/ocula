@@ -57,7 +57,7 @@ export async function GET(req:Request){
       const hint=hints[i];
       const info=peerInfo(rules,{...r,agentId,at:window.at,port:r.remotePort,session});
       let risk:SessionRow["risk"]=info.mark?.trust==="watch"?"watch":undefined;
-      if((r.direction==="out"||r.direction==="udp_out")&&r.first&&r.last){
+      if(!host.isSelf(r.remote)&&(r.direction==="out"||r.direction==="udp_out")&&r.first&&r.last){
         for(const signal of byPeer.get(egressSubject(r))??[]){
           if(+signal.firstAt>r.last||+signal.lastAt<r.first)continue;
           if(signal.status==="confirmed"){risk="confirmed";break;}

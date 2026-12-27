@@ -42,3 +42,12 @@ it("combines lifecycle and CVE records but separates versions, packages and cont
   expect(html).toContain("5 组升级提醒");
   expect(html.match(/2 条 CVE · 1 条升级建议/g)).toHaveLength(5);
 });
+
+it("keeps vendor evidence accessible even when all candidates are excluded", () => {
+  const summary = summarizeHostAdvisories({}, null);
+  summary.vendorExclusions = [{ component: "curl", version: "7.29.0-59.el7_9.2", cveId: "CVE-2020-8177", basis: "CESA-2020:5002" }];
+  const html = renderToStaticMarkup(createElement(HostSoftwareCard, { hostId: "ssh-test", summary, onAudited: () => {} }));
+  expect(html).toContain("厂商公告核对 · 已排除 1 条");
+  expect(html).toContain("curl 7.29.0-59.el7_9.2 · CVE-2020-8177 · CESA-2020:5002");
+  expect(html).not.toContain("组升级提醒");
+});

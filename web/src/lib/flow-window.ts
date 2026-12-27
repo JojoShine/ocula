@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { sessionHost } from "./session-host";
 
 const count=z.number().int().nonnegative().safe();
 const port=z.number().int().min(1).max(65535);
@@ -58,10 +59,12 @@ export function flowWindow(raw:unknown,epoch:string,now:number,dns=false,process
 export const egressSubject=(r:Flow)=>r.protocol+" / "+r.remote+" / "+r.remotePort;
 
 export function egressSamples(agentId:string,window:NonNullable<ReturnType<typeof flowWindow>>){
+  const host=sessionHost(agentId,new Set(window.rows.map(r=>r.local)));
   const samples=new Map<string,{first:Date;since:Date;at:Date;tx:number;rx:number;localPort:number;groups:number;
     domain?:string;process?:string;remote:string;port:number;protocol:string}>();
   for(const r of window.rows){
     if(!["out","udp_out"].includes(r.direction??"") || !r.first || !r.last || !r.since)continue;
+    if(host.isSelf(r.remote))continue;
     const subject=egressSubject(r);
     const prior=samples.get(subject);
     if(!prior){

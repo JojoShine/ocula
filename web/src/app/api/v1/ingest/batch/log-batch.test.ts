@@ -33,6 +33,7 @@ describe("durable log batch", () => {
       body: JSON.stringify({
         mode: "logs", logBatch, events: [{
           occurredAt: "2026-12-08T01:02:03Z", host: "example.test", method: "GET",
+          sourceIp:"8.8.8.8",quality:{family:"absent",peerIp:"192.0.2.4",forwarded:["8.8.8.8"]},
           rawPath: "/health", normalizedPath: "/health", authType: "none", statusCode: 200, findings: [],
         }],
       }),
@@ -44,6 +45,7 @@ describe("durable log batch", () => {
       expect(await res.json()).toMatchObject({ accepted: 1, logBatch });
     }
     expect(mocks.ingest).toHaveBeenCalledTimes(1);
+    expect(mocks.ingest.mock.calls[0][0][0].quality).toEqual({family:"absent",peerIp:"192.0.2.4"});
     expect(mocks.ingest.mock.calls[0][1]).toMatchObject({ agentId: "agent-1", db: mocks.db, metadataOnly: true });
   });
 });

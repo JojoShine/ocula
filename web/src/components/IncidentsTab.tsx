@@ -17,7 +17,7 @@ const panel = "rounded-xl border border-slate-200 bg-white dark:border-slate-800
 const muted = "text-xs leading-5 text-slate-500 dark:text-slate-400";
 const button = "inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 hover:border-cyan-500 dark:border-slate-700";
 const link = "inline-flex items-center gap-1 text-cyan-700 hover:underline dark:text-cyan-300";
-const kinds:Record<string,string> = {observation:"流量研判",traffic:"5xx 异常",risk:"接口风险",external:"第三方告警",gateway:"服务可用性",host:"主机告警",service:"服务监控"};
+const kinds:Record<string,string> = {review:"统一研判",observation:"流量研判",traffic:"5xx 异常",risk:"接口风险",external:"第三方告警",gateway:"服务可用性",host:"主机告警",service:"服务监控"};
 const levels:Record<string,string> = {critical:"严重",high:"高",medium:"中",low:"低"};
 const statuses = {open:"未结案",unassigned:"待分派",review:"待复核",mine:"我负责的",active:"信号活跃",ended:"信号已结束",closed:"已结案",feedback:"误报反馈",all:"全部"};
 type Props = {onAttempts?:()=>void;initialScope?:{id:string;name:string};initialId?:string;onFact?:(id:string)=>void};
@@ -296,11 +296,11 @@ export function IncidentsTab({initialScope,initialId,onFact,onAttempts}:Props) {
         <Select ariaLabel="筛选事件状态" className="w-32" value={status} onChange={v=>{setStatus(v);turn(1);}}
           options={Object.entries(statuses).map(([value,label])=>({value,label}))}/>
         <Select ariaLabel="筛选信号来源" className="w-40" value={kind} onChange={v=>{setKind(v);turn(1);}}
-          options={Object.entries({all:"全部来源",...kinds}).map(([value,label])=>({value,label}))}/>
+          options={Object.entries({all:"全部来源",security:"安全事件",operations:"运行事件",...kinds}).map(([value,label])=>({value,label}))}/>
       </>}
       <button className={button+" ml-auto"} onClick={()=>refresh(n=>n+1)}><RefreshCw size={15}/>刷新</button>
     </div>
-    {!id && <p className={muted}>每分钟按业务聚合{onFact && " · 未关联事件的异常可在告警明细中查看"}
+    {!id && <p className={muted}>按业务、对象与行为归组{onFact && " · 未关联事件的异常可在告警明细中查看"}
       {onAttempts && <button type="button" className={link} onClick={onAttempts}>查看攻击尝试<ArrowRight size={14}/></button>}</p>}
     {error && <p role="alert" className="text-rose-600 dark:text-rose-300">{error}{result && "，当前显示上次结果。"}</p>}
     {!result && !error && <p>读取事件中…</p>}

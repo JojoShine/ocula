@@ -2,7 +2,7 @@
 
 package hostmetrics
 
-func NewSecurity(LogBuffer) func() map[string]int { return nil }
+func NewSecurity(LogBuffer) func() (map[string]int, []SSHSource) { return nil }
 
 func NewServiceLogs(bool, bool, LogBuffer) func() *ServiceLogs { return nil }
 

@@ -1,3 +1,7 @@
+import {enabled,reviewStart,retainTriggers} from "./review-signals";
+import {securitySignal} from "./review";
+import {sshDistribution} from "./log-archive";
+import {allowed} from "./log-evidence";
 import { isGateway } from "./alert-providers";
 import { externalName } from "./external-guidance";
 import { flushAlertMail } from "./alert-mail";
@@ -69,6 +73,7 @@ async function observations(tx:Prisma.TransactionClient, at:Date) {
   const facts = await tx.riskFact.findMany({where:ACTIONABLE_FACT_WHERE,select:{
     id:true,title:true,endpointId:true,severity:true,firstSeenAt:true,lastSeenAt:true,source:true,
     endpoint:{select:{method:true,normalizedPath:true,observedPort:true,asset:{select:{host:true}}}},
+    evidences:{where:{excludedAt:null},orderBy:{occurredAt:"desc"},take:1,select:{attackImpact:true,visitId:true}},
     status:true,occurrenceCount:true,reopenCount:true,rule:{select:{name:true,code:true}},
   }});
   // Silence is meaningful only when this endpoint still has complete traffic samples.
@@ -86,16 +91,18 @@ async function observations(tx:Prisma.TransactionClient, at:Date) {
         targetType:"risk_fact",targetId:f.id,detailJson:{previousStatus:f.status,cycle:f.reopenCount,occurrenceCount:f.occurrenceCount,nextStatus:"observing"}}))});
     }
   }
+  const requests=enabled()?new Map<string,string>():null;
   for (const f of facts) {
     if(quiet.has(f.id))continue;
     const endpoint = endpoints.get(f.endpointId);
+    if(f.evidences[0]?.visitId)requests?.set("risk:"+f.id,"visit:"+f.evidences[0].visitId);
     const host=f.endpoint.asset.host;
     const guide=f.source==="external"&&externalName(f.rule.name);
     const businessId=endpoint?.businessId??unassigned(host,f.id);
     signals.push({
       ...noTraffic,businessId,reopenCount:f.reopenCount,sourceId:f.id,fingerprint:"risk:"+f.id,kind:"risk",
       openedAt:f.reopenCount?f.lastSeenAt:f.firstSeenAt,lastSeenAt:f.lastSeenAt,
-      severity:f.severity,title:guide&&f.title.startsWith(f.rule.name)?guide.title+" · "+f.title:f.title,resource:null,endpoints:[pathName(endpoint??{...f.endpoint,host})],
+      severity:enabled()?(f.evidences[0]?.attackImpact||f.status==="confirmed"&&f.severity==="critical"?"critical":f.severity==="critical"?"high":f.severity):f.severity,title:guide&&f.title.startsWith(f.rule.name)?guide.title+" · "+f.title:f.title,resource:null,endpoints:[pathName(endpoint??{...f.endpoint,host})],
       detail:`${f.source==="external"?"第三方告警 · ":""}${f.rule.name} · 累计命中 ${f.occurrenceCount} 次 · 复发 ${f.reopenCount} 次`,
     });
   }
@@ -103,7 +110,7 @@ async function observations(tx:Prisma.TransactionClient, at:Date) {
   const businesses = {select:{id:true}};
   const alerts = await tx.hostAlert.findMany({
     where:activeAlerts,
-    include:{monitor:{select:{name:true,kind:true,businesses}},agent:{select:{name:true,businesses}},ssh:{select:{name:true,businesses}}},
+    include:{monitor:{select:{name:true,kind:true,businesses}},logEvidence:{where:{slot:"sources",expiresAt:{gt:at}},select:{sealed:true}},agent:{select:{name:true,collectionPolicy:true,businesses}},ssh:{select:{name:true,businesses}}},
   });
   for (const a of alerts) {
     const source = a.monitor??a.agent??a.ssh;
@@ -111,23 +118,25 @@ async function observations(tx:Prisma.TransactionClient, at:Date) {
     if (!source || nginxMetrics.includes(a.metric)) continue;
     const resource = a.monitor ? "monitor:"+a.monitorId : a.agent ? "agent:"+a.agentId : "ssh:"+a.sshId;
     const metric = labels[a.metric as keyof typeof labels]??a.metric;
+    const success=enabled()&&a.metric==="sshFailures"&&a.agent&&allowed(a.agent.collectionPolicy,a.metric)&&a.logEvidence.length&&
+      sshDistribution(a.id,a.logEvidence[0].sealed)?.some(s=>s.success);
     let targets=source.businesses;
-    if (!a.monitor && targets.length>1) {
+    if (!a.monitor && (targets.length>1||(!targets.length&&success))) {
       const id="unassigned:host:"+resource;
-      if (!systems.some(s=>s.id===id)) systems.push({id,name:"共享主机 · "+source.name,owner:"",importance:"一般",rules:[]});
+      if (!systems.some(s=>s.id===id)) systems.push({id,name:(targets.length?"共享主机":"未归属主机")+" · "+source.name,owner:"",importance:"一般",rules:[]});
       targets=[{id}];
     }
     for (const business of targets) signals.push({
       ...noTraffic,businessId:business.id,reopenCount:null,kind:a.monitor?"service":"host",resource,endpoints:[],
       sourceId:a.id,fingerprint:resource+":"+a.metric,openedAt:a.openedAt,lastSeenAt:a.lastSeenAt,
       title:source.name+" · "+(a.monitor?a.monitor.kind.toUpperCase()+" 检查异常":metric),
-      severity:a.monitor || ["disk","stale"].includes(a.metric)?"high":"medium",
-      detail:(a.monitor?"连续 "+a.threshold+" 次检查失败":a.metric==="stale"?"超过 "+a.threshold+" 秒未采样":
+      severity:success?"critical":a.monitor || ["disk","stale"].includes(a.metric)?"high":"medium",
+      detail:(success?"同一来源和账号认证失败后登录成功，需核实授权 · ":"")+(a.monitor?"连续 "+a.threshold+" 次检查失败":a.metric==="stale"?"超过 "+a.threshold+" 秒未采样":
         securityDetail(a.metric,a.value)??`使用率 ${a.value?.toFixed(1)??"—"}% · 阈值 ${a.threshold}%`)+
         (source.businesses.length>1?" · "+source.businesses.length+" 个业务共享":""),
     });
   }
-  return {systems,signals,pending,traffic};
+  return {systems,signals,pending,traffic,requests};
 }
 
 const identity = (businessId:string, kind:string, id:string)=>JSON.stringify([businessId,kind,id]);
@@ -149,7 +158,7 @@ export async function syncIncidents(now=Date.now()) {
     // Only one instance can reconcile a snapshot. A failed read leaves existing events untouched.
     const [lock] = await tx.$queryRaw<{acquired:boolean}[]>`SELECT pg_try_advisory_xact_lock(1868786796, 2) AS acquired`;
     if (!lock.acquired) return;
-    const {systems,signals,pending,traffic} = await observations(tx,at);
+    const {systems,signals,pending,traffic,requests} = await observations(tx,at);
     const incoming = new Map(signals.map(s=>[identity(s.businessId,s.kind,s.sourceId),s]));
     // Manually closed incidents still consume their ongoing signals until the episode ends.
     const open = await tx.incident.findMany({where:{endedAt:null},include:{signals:{where:{endedAt:null}}}});
@@ -192,9 +201,13 @@ export async function syncIncidents(now=Date.now()) {
       if (active && incident.stage!=="closed") remaining.push({...incident,lastSeenAt:latest});
     }
     const fresh:Observation[]=[],reopened:Observation[]=[];
-    for(const [key,s] of incoming)(recurring.has(key)?reopened:fresh).push(s);
+    for(const [key,s] of incoming){
+      // Existing cases keep their original signal lifetime. Only new episodes use the rollout policy.
+      if(enabled()&&securitySignal(s)&&(s.severity!=="critical"||+s.lastSeenAt<reviewStart()))continue;
+      (recurring.has(key)?reopened:fresh).push(s);
+    }
     // Never attach a recurrence to the still-active case that contains its prior cycle.
-    for (const batch of [...correlate(fresh,remaining),...correlate(reopened,[])]) {
+    for (const batch of [...correlate(fresh,remaining,requests),...correlate(reopened,[],requests)]) {
       const business = systems.find(s=>s.id===batch.businessId)!;
       const rows = batch.signals.map(({businessId:_,...s})=>({...s,observedAt:s.lastSeenAt}));
       const existing = remaining.find(i=>i.id===batch.incidentId);
@@ -222,7 +235,7 @@ export async function syncIncidents(now=Date.now()) {
 const state = globalThis as typeof globalThis & { oculaIncidentTimer?:NodeJS.Timeout };
 export function startIncidentMonitor() {
   if (state.oculaIncidentTimer) return;
-  const run = ()=>Promise.all([syncIncidents(),flushNotifications(),flushMail(),flushDiscoveryMail(),flushAlertMail()]).catch(e=>console.warn("[ocula] incident sync failed",e instanceof Error?e.name:"unknown"));
+  const run = ()=>Promise.all([syncIncidents(),retainTriggers(prisma,Date.now()),flushNotifications(),flushMail(),flushDiscoveryMail(),flushAlertMail()]).catch(e=>console.warn("[ocula] incident sync failed",e instanceof Error?e.name:"unknown"));
   state.oculaIncidentTimer=setInterval(run,60000);
   state.oculaIncidentTimer.unref();
   void run();

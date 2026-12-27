@@ -1,5 +1,6 @@
 "use client";
 
+import {SourceBlock} from "./SourceBlock";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -543,7 +544,7 @@ export function FactsTab({
         <span>按接口和规则汇总，包含观察中的尝试。命中请求特征不能证明攻击成功。</span>
         {onNavigateTab && !attemptsOnly && <button className="font-medium text-cyan-700 hover:underline dark:text-cyan-300"
           onClick={()=>onNavigateTab("attack-attempts")}>
-          前往攻击分析查看全部记录与尝试 ↗
+          查看攻击记录与尝试 ↗
         </button>}
       </div>}
       <div className="relative z-10 flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
@@ -1104,11 +1105,9 @@ export function FactsTab({
                                 {hop.scope === "loopback" ? "本机回环" : "非回环"}明文 HTTP · 端口 {hop.destinationPort}{hop.basis === "verified_configuration" ? " · 历史命中与配置核验" : ""}
                               </span>
                             )}
-                            {ev.sourceIp && (
-                              <span className="shrink-0 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                                {ev.sourceIp}
-                              </span>
-                            )}
+                            {(ev.webSource||ev.sourceIp)&&<span className="break-all font-mono">来源 IP {ev.webSource?.ip??ev.sourceIp}</span>}
+                            {ev.webSource?.mode==="unverified"&&<span>来源待核实</span>}
+                            {ev.webSource&&<SourceBlock key={ev.id} source={ev.webSource} reason={detail.rule.name+" · "+detail.asset.host}/>}
                             {ev.actorHash && (
                               <span className="shrink-0 font-mono text-[11px] text-slate-500 dark:text-slate-400">
                                 Actor:{ev.actorHash.slice(0, 10)}

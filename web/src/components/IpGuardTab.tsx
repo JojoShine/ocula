@@ -24,11 +24,11 @@ const issues={
   apply:"防火墙写入失败，请检查本机规则及权限",
 };
 type SyncState={firewallIssue?:keyof typeof issues|null;nginxSynced?:boolean;lastSync:string|null;online:boolean;synced:boolean;firewall:boolean};
-type Site=SyncState&{host:string;nodes:(SyncState&{id:string;name:string})[];entries:Entry[];entryCount?:number;entryPagination?:PaginationMeta};
+export type Site=SyncState&{host:string;nodes:(SyncState&{id:string;name:string})[];entries:Entry[];entryCount?:number;entryPagination?:PaginationMeta};
 type Source={host:string;ip:string;hits:number;direct:boolean;last:string};
 type Data={sources:Source[];sourcePagination?:PaginationMeta;sites:Site[];agents:{id:string;name:string;version:string|null}[]};
 const durations=[{value:"15",label:"15 分钟"},{value:"60",label:"1 小时"},{value:"1440",label:"24 小时"}];
-const manualDurations=[...durations,{value:"10080",label:"7 天"}];
+export const manualDurations=[...durations,{value:"10080",label:"7 天"}];
 
 export default function IpGuardTab(){
   const readOnly=useReadOnly();

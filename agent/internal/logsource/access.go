@@ -69,7 +69,7 @@ func newAccessParser(source protocol.LogCollection) (accessParser, error) {
 }
 
 func (p accessParser) parse(line string) (protocol.IngestEvent, string) {
-	var timeText, method, target, request, host, status, size, format, ua string
+	var timeText, method, target, request, host, status, size, format, ua, remote string
 	switch {
 	case strings.HasPrefix(line, "{"):
 		var fields map[string]json.RawMessage
@@ -102,6 +102,7 @@ func (p accessParser) parse(line string) (protocol.IngestEvent, string) {
 		status = get("status", "status", "status_code")
 		size = get("bytes", "body_bytes_sent", "bytes_sent", "response_bytes")
 		ua = get("userAgent", "http_user_agent", "user_agent")
+		_ = json.Unmarshal(fields["remote_addr"], &remote)
 		format = "json"
 	case p.pattern != nil:
 		parts := p.pattern.FindStringSubmatch(line)
@@ -120,12 +121,16 @@ func (p accessParser) parse(line string) (protocol.IngestEvent, string) {
 		status = fields["status"]
 		size = firstField(fields, "body_bytes_sent", "bytes_sent")
 		ua = fields["http_user_agent"]
+		remote = fields["remote_addr"]
 		format = "nginx"
 	default:
 		if parts := combinedAccess.FindStringSubmatch(line); parts != nil {
 			timeText, request, status, size = parts[1], parts[2], parts[3], parts[4]
 			if match := combinedUA.FindStringSubmatch(line[len(parts[0]):]); match != nil {
 				ua = match[1]
+			}
+			if addr, rest, ok := strings.Cut(line, " - "); ok && strings.HasPrefix(rest, "- [") {
+				remote = addr
 			}
 			format = "combined"
 		} else if fields := strings.Fields(line); len(fields) == 6 && strings.HasPrefix(fields[4], "upstream=") && strings.HasPrefix(fields[5], "rt=") {
@@ -170,8 +175,12 @@ func (p accessParser) parse(line string) (protocol.IngestEvent, string) {
 	count, _ := strconv.ParseUint(size, 10, 31)
 
 	var quality *protocol.VisitQuality
-	if ua != "" {
+	peer := net.ParseIP(remote)
+	if ua != "" || peer != nil {
 		quality = &protocol.VisitQuality{Family: protocol.ClientFamily(ua), Client: protocol.ClientType(ua)}
+		if peer != nil {
+			quality.PeerIP = peer.String()
+		}
 	}
 	return protocol.IngestEvent{
 		Quality:    quality,

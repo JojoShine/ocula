@@ -10,7 +10,7 @@ type Task = {
 export type Brief = {
   categories?:import("@/lib/risk-review").CategoryCounts;
   attackHours?:{at:number;attempts:number;blocked:number;impacts:number}[];
-  pendingTotal?:number; outsideExternal?:number;
+  reviewCount?:number;pendingTotal?:number; outsideExternal?:number;
   risks?:number; urgent?:number; pendingExternal?:number;
   confirmed?:number; tasks:Task[]; total:number; unlinked:number; newApis:number; attacks:number; blocked:number; impacts:number;
 };

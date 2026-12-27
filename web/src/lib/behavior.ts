@@ -104,7 +104,8 @@ export async function recordVisit({ endpointId, agentId, event, findings, path, 
       anonymous: anonymous && sensitive > 0, resumed,
     };
     if (unified?.match) {
-      await tx.apiVisit.update({where:{id},data:{...values,endpointId,observedBy:{push:unified.source}}});
+      const {ip,peerIp,sourceBasis}=unified.match;
+      await tx.apiVisit.update({where:{id},data:{...values,...(!quality.ip&&ip&&{ip,peerIp,sourceBasis}),endpointId,observedBy:{push:unified.source}}});
     } else {
       await tx.apiVisit.create({data:{id, endpointId, agentId, ...values, alerts:[],
         ...(unified ? {observedBy:[unified.source]} : {})}});

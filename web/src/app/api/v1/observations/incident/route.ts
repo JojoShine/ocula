@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { jsonError,parseJsonBody,requireAdminSession } from "@/lib/api-auth";
 import { initialDispatch } from "@/lib/incident-scheduler";
+import {observationTitle} from "@/lib/review-signals";
 import { riskNames } from "@/lib/traffic-class";
 import prisma from "@/lib/prisma";
 
@@ -32,7 +33,7 @@ export async function POST(req:Request){
     // A reviewed observation is a snapshot. Recovery still requires fresh monitoring evidence.
     const item=await tx.incident.create({data:{businessId:b.id,businessName:b.name,owner:b.owner,importance:b.importance,
       ...dispatch.fields,openedAt:r.firstAt,lastSeenAt:r.lastAt,endedAt:at,
-      signals:{create:{kind,sourceId:r.id,fingerprint,title:r.kind==="reading"?"敏感数据行为":"异常外联",
+      signals:{create:{kind,sourceId:r.id,fingerprint,title:r.kind==="reading"?"敏感数据行为":observationTitle(r.kind),
         detail:r.codes.map(c=>riskNames[c]??c).join("、")+" · "+d.note,severity:"medium",endpoints:[],
         observedAt:r.lastAt,openedAt:r.firstAt,lastSeenAt:r.lastAt,endedAt:at}}}});
     await tx.auditLog.create({data:{actor:auth.username,action:"observations.incident",targetType:"observation",targetId:r.id,

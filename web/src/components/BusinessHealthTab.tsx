@@ -7,6 +7,7 @@ import {BusinessDrilldown,type BusinessScope} from "./BusinessDrilldown";
 import {ServerErrors,type ErrorWindow} from "./ServerErrors";
 import { WorkbenchBoard } from "./WorkbenchBoard";
 import styles from "./WorkbenchBoard.module.css";
+import { WorkbenchHeading } from "./WorkbenchHeading";
 import { WorkbenchTasks, RecentChanges, type Brief } from "./WorkbenchTasks";
 import { BusinessCheckSetup } from "./BusinessCheckSetup";
 import { WorkbenchSignal } from "./WorkbenchSignal";
@@ -209,12 +210,12 @@ export function BusinessHealthTab({onOpen,onIncidents,onNavigateTab,onTask,onFac
     {scope&&visible&&<BusinessDrilldown scope={scope} close={()=>drill(undefined)} onFact={id=>{drill(undefined);onFact?.(id);}}/>}
     {errors&&<ServerErrors scope={errors} close={()=>inspect(undefined)}/>}
     <div className={styles.toolbar}>
-      <div>
-        <h1>{showingDetails?"运行明细":"综合看板"}</h1>
+      <WorkbenchHeading title={showingDetails?"运行明细":"综合看板"}
+        description={showingDetails?"按业务查看请求量、错误和监控状态，排查服务异常。":undefined}>
         {data && <time data-stale={error} dateTime={new Date(data.at).toISOString()}>
           {error?"上次更新":"每分钟更新"} · {new Date(data.at).toLocaleTimeString("zh-CN",{hour12:false})}
         </time>}
-      </div>
+      </WorkbenchHeading>
       {!large && scopeControls && <aside className="order-last w-full lg:order-none lg:ml-auto lg:w-auto">{scopeControls}</aside>}
       <div>
         {hasSystems && <button onClick={()=>setDetail(!detail)}>

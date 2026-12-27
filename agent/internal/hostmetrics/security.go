@@ -30,20 +30,25 @@ type securitySampler struct {
 }
 
 // The unified heartbeat calls this serially.
-func NewSecurity(buffer LogBuffer) func() map[string]int {
+func NewSecurity(buffer LogBuffer) func() (map[string]int, []SSHSource) {
 	if runtime.GOOS != "linux" {
 		return nil
 	}
 	s := securitySampler{root: "/", logs: logSampler{buffer: buffer}}
 	var next time.Time
 	var last map[string]int
-	return func() map[string]int {
+	var sources []SSHSource
+	return func() (map[string]int, []SSHSource) {
 		now := time.Now()
 		if !now.Before(next) {
 			last = s.sample(now)
+			sources = nil
+			if last["sshFailures"] >= 10 {
+				sources = sshWindow(s.logs.buckets)
+			}
 			next = now.Add(30 * time.Second)
 		}
-		return last
+		return last, sources
 	}
 }
 

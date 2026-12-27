@@ -1,3 +1,4 @@
+import {webSource} from "./review-sources";
 import {createHash} from "node:crypto";
 import {isIP} from "node:net";
 import type {ExternalAlert,Prisma} from "@prisma/client";
@@ -113,7 +114,8 @@ export async function withCrowdSources<T extends ExternalAlert>(tx:Prisma.Transa
   const sources=await crowdSources(tx,rows);
   return rows.map(({probeVisitId:_,...r})=>{
     const source=sources.get(r.id);
-    return r.provider==="crowdsec"?{...r,sourceIp:source?.sourceIp??null,sourceBasis:source?.sourceBasis??null}:r;
+    return r.provider==="crowdsec"?{...r,sourceIp:source?.sourceIp??null,sourceBasis:source?.sourceBasis??null,
+      webSource:r.host&&source?webSource(r.host,source.sourceIp,source.sourceBasis):undefined}:r;
   });
 }
 

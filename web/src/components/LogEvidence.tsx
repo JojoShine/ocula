@@ -70,7 +70,7 @@ function LogLines({items}:{items:Entry[]}){
 type Archive="service"|"security";
 type ArchiveResult={
   options:{id:string;metric:string;openedAt:string;resolvedAt:string|null}[];
-  records:{alertId:string;hits:number;items:(Entry & {slot:string;sampledAt:string;expiresAt:string})[]}[];
+  records:{alertId:string;hits:number;distribution?:{total:number;at:string;rows:{ip:string;account:string;count:number;success:boolean}[]};items:(Entry & {slot:string;sampledAt:string;expiresAt:string})[]}[];
 };
 
 export function ArchivedLogs({agentId,archive,alertId}:{agentId:string;archive:Archive;alertId?:string}){
@@ -92,19 +92,23 @@ export function ArchivedLogs({agentId,archive,alertId}:{agentId:string;archive:A
   if(readOnly)return null;
   const record=data?.records[0];
   const style="text-xs text-cyan-700 hover:underline dark:text-cyan-300";
-  return <div className="min-w-0 space-y-2">
+  return <div className="min-w-0 space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800">
     <div className="flex flex-wrap items-center gap-2 text-xs">
-      <span className="font-medium">告警留证</span>
+      <span className="font-medium">历史告警留证 · 近 24 小时</span>
       {!alertId&&!!data?.options.length&&<Select ariaLabel="告警留证" size="sm" className="w-80 max-w-full"
-        options={data.options.map(o=>({value:o.id,label:(labels[o.metric as keyof typeof labels]??o.metric)+" · "+formatDateTime(o.openedAt)+(o.resolvedAt?" · 已恢复":"")}))}
+        options={data.options.map(o=>({value:o.id,label:(labels[o.metric as keyof typeof labels]??o.metric)+" · "+formatDateTime(o.openedAt)+(o.resolvedAt?" · 已恢复":" · 未恢复")}))}
         value={record?.alertId??""} onChange={v=>{if(v!==record?.alertId){setData(undefined);select(v);}}}/>}
       {error?<span role="alert" className="text-amber-600">{error}</span>:hidden?"已隐藏明文":!data?"正在读取…":
-        record?<span>{record.hits} 次命中 · 加密保留 24 小时 · 查看留痕</span>:
+        record?<span>{record.hits?"累计留证 "+record.hits+" 次":"仅来源统计"} · 加密保留 24 小时 · 查看留痕</span>:
         <span className="text-slate-500">近 24 小时暂无可用片段</span>}
       {record&&<button type="button" className={style} onClick={()=>{setData(undefined);hide(true);}}>隐藏明文</button>}
       <button type="button" className={style} onClick={()=>{fail("");hide(false);setData(undefined);refresh(n=>n+1);}}>
         {hidden?"显示明文":"刷新留证"}</button>
     </div>
+    {record?.distribution?<div className="space-y-1 text-xs">
+      <p>采样于 {formatDateTime(record.distribution.at)} · 近 5 分钟已归属 {record.distribution.rows.reduce((n,r)=>n+r.count,0)} / {record.distribution.total} 次失败 · 最多 20 组</p>
+      {record.distribution.rows.map(r=><p key={r.ip+" "+r.account} className="font-mono">{r.ip} · {r.account} · {r.count} 次{r.success&&" · 失败后有成功认证，需核实授权"}</p>)}
+    </div>:record&&data?.options.find(o=>o.id===record.alertId)?.metric==="sshFailures"&&<p className="text-xs">仅有日志样本，无法还原各来源次数</p>}
     {record&&<LogLines items={record.items}/>}
   </div>;
 }

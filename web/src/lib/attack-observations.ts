@@ -12,14 +12,15 @@ interface ObservationContext {
   path: string;
   port: number;
   occurredAt: Date;
+  visitId?:string;
   trustedAudit: boolean;
   requestHit: boolean;
 }
 
-function attribution(event:IngestEvent,agentId:string|null) {
+function attribution(event:IngestEvent,agentId:string|null,visitId?:string) {
   const fields=attackTrace(event,agentId);
   const key=fields.sourceIp ? fields.sourceBasis+":"+fields.sourceIp : event.actorHash === "act_anonymous" ? "" : event.actorHash;
-  return {...fields,sourceKind:agentId?"agent":"har",sourceKey:key?createHash("sha256").update(key).digest("hex"):""};
+  return {...fields,...(visitId&&{trace:{...fields.trace,visitId}}),sourceKind:agentId?"agent":"har",sourceKey:key?createHash("sha256").update(key).digest("hex"):""};
 }
 
 export async function recordRequestObservation(
@@ -50,7 +51,7 @@ export async function recordTraversalObservation(db: Prisma.TransactionClient, e
       where: { id },
       create: {
         id, assetId, ruleCode: TRAVERSAL_RULE, method, normalizedPath: path, observedPort: port,
-        ...attribution(event,context.agentId), occurredAt, httpStatus: event.statusCode,
+        ...attribution(event,context.agentId,context.visitId), occurredAt, httpStatus: event.statusCode,
         outcome: "attempt", reason: "no_impact_evidence", coverage: assessment.coverage,
       },
       update: {},

@@ -2,6 +2,7 @@ import type { SshDevice } from "@prisma/client";
 import { describeDuration } from "./ssh-diagnostic";
 import { recordHost } from "./host-history";
 import prisma from "./prisma";
+import { scheduleVersionReview } from "./review-precompute";
 import { collect, MonitorError } from "./ssh-monitor";
 import { deviceInput } from "./ssh-device";
 import { auditHostSoftware } from "./host-software-audit";
@@ -38,6 +39,7 @@ async function maybeAutoAuditOne() {
     });
     const audit = await auditHostSoftware(device, stale.sealed);
     await prisma.sshDevice.update({ where: { id: stale.id }, data: { softwareAudit: audit } });
+    scheduleVersionReview();
   } catch {
     // Low-frequency audit failures never interrupt 60s host monitoring
   } finally {

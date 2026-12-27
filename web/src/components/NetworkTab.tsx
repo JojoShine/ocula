@@ -62,9 +62,8 @@ function Timeline({ data,inspect }: { data: Report;inspect?:(p:Point)=>void }) {
   </section>;
 }
 
-export function NetworkTab({sample,username="",onConfigure}: {onConfigure?:(id?:string)=>void;username?:string;sample?: (hours:number)=>Report}) {
+export function NetworkTab({sample,username="",onConfigure,agent="",setAgent}: {agent?:string;setAgent?:(id:string)=>void;onConfigure?:(id?:string)=>void;username?:string;sample?: (hours:number)=>Report}) {
   const [errors,inspect]=useState<ErrorWindow>();
-  const [agent,setAgent]=useState("");
   const [hours,setHours]=useState(1);
   const [update,refresh]=useState(0);
   const [data,setData]=useState<Report|null>(null);
@@ -100,12 +99,12 @@ export function NetworkTab({sample,username="",onConfigure}: {onConfigure?:(id?:
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <Radio className="h-4 w-4 text-cyan-600 dark:text-cyan-300"/>
-        {data?.nodes && data.nodes.length>1 ? <div className="w-60">
+        {setAgent && data?.nodes && data.nodes.length>1 ? <div className="w-60">
           <Select ariaLabel="网络采集节点" value={data.agentId??""} options={data.nodes.map(n=>({value:n.id,label:n.name}))}
             onChange={id=>{setData(null);setAgent(id);}}/>
         </div> : <b>{data?.name}</b>}
         {data?.device && <b>{data.device}</b>}
-        {agent && !data && message && <button onClick={()=>setAgent("")}>返回默认节点</button>}
+        {agent && !data && message && <button onClick={()=>setAgent?.("")}>返回默认节点</button>}
         {data && <span className={muted}>{data.latest?"网卡采样正常":"等待连续采样"} · {online?"探针在线":"探针心跳超时"} · {data.lastSeen?"采样于 "+stamp(data.lastSeen):"暂无样本"}</span>}
       </div>
       <div className="flex gap-1 text-xs">{[1,24,168].map(n=><button key={n} aria-pressed={n===hours} onClick={()=>{if(n!==hours){setData(null);setMessage("");setHours(n);}}}

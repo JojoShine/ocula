@@ -1,3 +1,5 @@
+import {scan,landing,matchFiles} from "@/lib/intel-match";
+import {saveDistribution} from "@/lib/log-archive";
 import { metric, pendingEvidence } from "@/lib/log-evidence";
 import { egressSamples, flowWindow, rejectedFlow } from "@/lib/flow-window";
 import { acceptsLogs, desiredPolicy, matchesMode, portPolicy } from "@/lib/agent-policy";
@@ -8,6 +10,7 @@ import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
+import { scheduleVersionReview } from "@/lib/review-precompute";
 import { randomUUID } from "node:crypto";
 import { discovery, snapshot } from "@/lib/log-discovery";
 import { collections, supportsSmartLogs, logCollection, logSourceResult, supportsLogSources } from "@/lib/agent-log-sources";
@@ -61,6 +64,22 @@ export async function POST(req: Request) {
   const at = new Date();
   const policy = auth.agent.mode==="unified" ? desiredPolicy(auth.agent.collectionPolicy) : undefined;
   const stats=parsed.data.statsJson ?? parsed.data.stats;
+  let distribution:unknown;
+  let landed:z.infer<typeof landing>|undefined;
+  if(stats?.host && typeof stats.host==="object" && "landing" in stats.host){
+    if(policy?.host&&policy.security)landed=landing.safeParse(stats.host.landing).data;
+    if(landed)stats.host.landing={at:landed.at,scanned:landed.scanned,skipped:landed.skipped,errors:landed.errors,watched:landed.watched,yara:landed.yara};
+    else Reflect.deleteProperty(stats.host,"landing");
+  }
+  let intel:z.infer<typeof scan>|undefined;
+  if(stats?.host && typeof stats.host==="object" && "intel" in stats.host){
+    if(policy?.host&&policy.security)intel=scan.safeParse(stats.host.intel).data;
+    Reflect.deleteProperty(stats.host,"intel");
+  }
+  if(stats?.host && typeof stats.host==="object" && "sshSources" in stats.host){
+    distribution=stats.host.sshSources;
+    Reflect.deleteProperty(stats.host,"sshSources");
+  }
   if (stats && policy && !policy.host) delete stats.host;
   if(stats?.host && typeof stats.host==="object" && "security" in stats.host){
     const signals=policy?.host&&policy.security?hostSecurity.safeParse(stats.host.security).data:undefined;
@@ -129,15 +148,26 @@ export async function POST(req: Request) {
         }});
       }
       if (saveHost) {
+        if(intel&&node.status==="active"&&Math.abs(+at-intel.at)<300000){
+          const data={at:new Date(intel.at),sample:intel};
+          await tx.intelScan.upsert({where:{agentId:auth.agent.id},create:{agentId:auth.agent.id,...data},update:data});
+        }
         const active=await recordHost(tx, {agentId:auth.agent.id}, at, saveHost);
         if(policy && stats?.logEvidence===true && node.status==="active")
           captureAlerts=active?.filter(a=>metric.safeParse(a.metric).success);
+        const ssh=captureAlerts?.find(a=>a.metric==="sshFailures");
+        if(ssh&&distribution&&policy?.security)
+          await saveDistribution(tx,ssh.id,at,distribution,(saveHost as {security?:{sshFailures?:number}}).security?.sshFailures);
       }
     });
   } else {
     await prisma.agentNode.update(update);
   }
 
+  if(saveHost&&landed?.files.length&&Math.abs(+at-landed.at)<300000)
+    await matchFiles(auth.agent,"landed",landed.files,new Date(landed.at)).catch(()=>console.warn("Landed file matching failed"));
+
+  if (incomingAudit && nextStats && incomingAudit.auditedAt !== priorAudit?.auditedAt) scheduleVersionReview();
   const result = parsed.data.logSourceResult;
   const config = policy?.logs===false ? [] : collections(auth.agent.logCollection);
   const smart=supportsSmartLogs(nextStats);

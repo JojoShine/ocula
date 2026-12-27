@@ -33,7 +33,7 @@ export function captureScope(agent: Pick<AgentNode, "statsJson" | "logCollection
   return {port, hosts:[...hosts], fallbackIp:ips.size === 1 ? [...ips][0] : undefined};
 }
 
-const select = {id:true, endpointId:true, resumed:true, bytes:true} as const;
+const select = {id:true,ip:true,sourceBasis:true,peerIp:true, endpointId:true, resumed:true, bytes:true} as const;
 export type Observation = Prisma.ApiVisitGetPayload<{select:typeof select}>;
 
 // Pair one observation per source. A repeat from the same file or the wire
@@ -44,6 +44,7 @@ export async function findOverlap(tx: Prisma.TransactionClient, agentId: string,
   const second = Math.floor(Date.parse(event.occurredAt)/1000)*1000;
   const network = source === "network";
   const where: Prisma.ApiVisitWhereInput = {
+    ...(event.sourceIp&&{OR:[{ip:null},{ip:event.sourceIp}]}),
     agentId, httpStatus:event.statusCode, bytes:event.responseBytes,
     occurredAt:{gte:new Date(second),lt:new Date(second+1000)},
     observedBy:{isEmpty:false}, NOT:{observedBy:{has:source}},

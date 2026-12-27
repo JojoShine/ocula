@@ -26,9 +26,33 @@ type ServiceLogs struct {
 	Total      int            `json:"total"`
 }
 
+type Executable struct {
+	Name    string   `json:"name"`
+	SHA     string   `json:"sha256"`
+	Matches []string `json:"matches,omitempty"`
+}
+
+type IntelSnapshot struct {
+	pendingLarge bool
+	At           int64        `json:"at"`
+	Scanned      int          `json:"scanned"`
+	Skipped      int          `json:"skipped"`
+	Errors       int          `json:"errors"`
+	Yara         bool         `json:"yara"`
+	Files        []Executable `json:"files"`
+}
+
+type LandingSnapshot struct {
+	IntelSnapshot
+	Watched int `json:"watched"`
+}
+
 type Snapshot struct {
+	Landing     *LandingSnapshot   `json:"landing,omitempty"`
+	Intel       *IntelSnapshot     `json:"intel,omitempty"`
 	Evidence    map[string]Capture `json:"-"`
 	ServiceLogs *ServiceLogs       `json:"serviceLogs,omitempty"`
+	SSHSources  []SSHSource        `json:"sshSources,omitempty"`
 	Security    map[string]int     `json:"security,omitempty"`
 	Config
 	OSID        string             `json:"osId,omitempty"`
@@ -247,4 +271,11 @@ func (s *sampler) sample(now time.Time) *Snapshot {
 		result.Kernel = kernel
 	}
 	return result
+}
+
+type SSHSource struct {
+	IP      string `json:"ip"`
+	Account string `json:"account"`
+	Count   int    `json:"count"`
+	Success bool   `json:"success"`
 }

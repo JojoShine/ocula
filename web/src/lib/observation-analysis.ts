@@ -1,3 +1,4 @@
+import { egressScope } from "./egress-scope";
 import { classifyHealthChecks } from "./health-checks";
 import { learningGate } from "./baseline-admission";
 import { activeMarks,peerInfo } from "./traffic-marks";
@@ -212,7 +213,8 @@ export async function analyzeObservations(now=Date.now()){
       await db.apiVisit.updateMany({where:{agentId:a.agentId,actor:a.actor,learnable:true,occurredAt:{gte:a.start,lte:a.at}},data:{learnable:false}});
     }
     const since=new Date(now-60*minute);
-    const samples=await db.egressSample.findMany({where:{at:{gte:since,lte:new Date(now)}},orderBy:{at:"asc"}});
+    const scope=await egressScope(db);
+    const samples=await db.egressSample.findMany({where:{...scope.samples,at:{gte:since,lte:new Date(now)}},orderBy:{at:"asc"}});
     if(!samples.length)return;
     const rules=await activeMarks(db);
     const bases=await outboundBases(db,now);

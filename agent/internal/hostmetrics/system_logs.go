@@ -57,8 +57,9 @@ func (c *logCursor) read(root string, names ...string) ([]byte, int) {
 }
 
 type logBucket struct {
-	at     time.Time
-	counts map[string]int
+	sources []SSHSource
+	at      time.Time
+	counts  map[string]int
 }
 type logSampler struct {
 	buffer       LogBuffer
@@ -130,6 +131,7 @@ func (s *logSampler) sample(root string, now time.Time, out map[string]int) {
 	if a != 0 {
 		record(auth, authEvents, "/"+s.auth.name)
 	} else if source == 3 {
+		auth = data
 		record(data, authEvents, name)
 	}
 	if source != 0 {
@@ -139,7 +141,7 @@ func (s *logSampler) sample(root string, now time.Time, out map[string]int) {
 	for len(s.buckets) > 0 && now.Sub(s.buckets[0].at) >= 5*time.Minute {
 		s.buckets = s.buckets[1:]
 	}
-	s.buckets = append(s.buckets, logBucket{now, counts})
+	s.buckets = append(s.buckets, logBucket{at: now, counts: counts, sources: parseSSH(auth)})
 	// Missing sources must not resolve an active alert.
 	for key := range counts {
 		for _, b := range s.buckets {

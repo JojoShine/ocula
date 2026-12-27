@@ -1,12 +1,14 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
+import { scheduleVersionReview } from "@/lib/review-precompute";
 import { jsonError, parseJsonBody, requireAdminSession, requireReadSession, writeAuditLog } from "@/lib/api-auth";
 import { hostSnapshot, type HostSystem } from "@/lib/host-metrics";
 import { evaluateHostAdvisories, parseSoftwareAudit, summarizeHostAdvisories, type AdvisorySeverity, type HostSoftwareAudit } from "@/lib/host-advisories";
 import { advisoryCatalogSchema, BUNDLED_CATALOG, mergeCatalogs } from "@/lib/cve-catalog";
 import { loadActiveCatalog } from "@/lib/cve-catalog-store";
 import { syncLiveCveCatalog } from "@/lib/cve-sync";
+import vendorSnapshot from "@/lib/host-vendor-advisories.json";
 import { auditHostSoftware } from "@/lib/host-software-audit";
 import { buildPaginationMeta, parsePaginationParams } from "@/lib/pagination";
 import { activeHost } from "../host-query";
@@ -52,6 +54,14 @@ export async function GET(req: Request) {
   if (!auth.ok) return auth.response;
 
   const searchParams = new URL(req.url).searchParams;
+  if (searchParams.get("export") === "catalog") {
+    const admin = requireAdminSession(req);
+    if (!admin.ok) return admin.response;
+    const { catalog } = await loadActiveCatalog();
+    return NextResponse.json(catalog, { headers: {
+      "Cache-Control": "no-store", "Content-Disposition": 'attachment; filename="ocula-catalog.json"',
+    } });
+  }
   if (searchParams.has("group") || searchParams.has("hostId")) return groupDetails(searchParams);
   const kw = (searchParams.get("q") ?? "").trim().toLowerCase();
   const [catalogState, sshRows, agentRows] = await Promise.all([
@@ -74,8 +84,10 @@ export async function GET(req: Request) {
   const now = new Date();
   function review(host: HostSystem, audit: HostSoftwareAudit | null) {
     const { advisories, ...summary } = evaluateHostAdvisories(host, audit, now, catalog);
-    const matches = !!kw && advisories.some(a =>
-      [a.component, a.title, a.currentVersion, a.reason, ...(a.cveIds ?? [])].some(value => value.toLowerCase().includes(kw)));
+    const matches = !!kw && (advisories.some(a =>
+      [a.component, a.title, a.currentVersion, a.reason, ...(a.cveIds ?? [])].some(value => value.toLowerCase().includes(kw)))
+      || summary.pendingBackports?.some(p => p.cveIds.some(id => id.toLowerCase().includes(kw)))
+      || summary.vendorExclusions?.some(x => x.cveId.toLowerCase().includes(kw)));
     return { summary, matches, hasCve: advisories.some(a => a.cveIds?.length) };
   }
   const rows = [
@@ -163,6 +175,12 @@ export async function GET(req: Request) {
 
   return NextResponse.json({
     catalog: {
+      vendorSources: [
+        { name: "Tomcat 9", url: vendorSnapshot.sources.tomcat, checkedAt: catalog.vendor?.tomcat?.checkedAt },
+        { name: "curl", url: vendorSnapshot.sources.curl, checkedAt: catalog.vendor?.curl?.checkedAt },
+        { name: "麒麟 V10 SP3", url: vendorSnapshot.sources.kylin, checkedAt: catalog.vendor?.kylin?.checkedAt },
+        { name: "CentOS 7", url: vendorSnapshot.sources.errata },
+      ].map(s => ({ ...s, snapshot: vendorSnapshot.snapshot })),
       version: catalog.version,
       updatedAt: catalog.updatedAt,
       sources: catalog.sources,
@@ -209,12 +227,15 @@ export async function POST(req: Request) {
   const cmd = parsed.data;
 
   if (cmd.action === "importCatalog") {
-    const merged = mergeCatalogs(BUNDLED_CATALOG, cmd.catalog);
+    const { catalog } = await loadActiveCatalog();
+    const imported = { ...cmd.catalog, vendor: { ...catalog.vendor, ...cmd.catalog.vendor } };
+    const merged = mergeCatalogs(BUNDLED_CATALOG, imported);
     await prisma.hostAdvisoryCatalog.upsert({
       where: { id: 1 },
-      create: { id: 1, version: cmd.catalog.version, source: cmd.catalog.sources.join(" / "), payload: cmd.catalog },
-      update: { version: cmd.catalog.version, source: cmd.catalog.sources.join(" / "), payload: cmd.catalog },
+      create: { id: 1, version: cmd.catalog.version, source: cmd.catalog.sources.join(" / "), payload: imported },
+      update: { version: cmd.catalog.version, source: cmd.catalog.sources.join(" / "), payload: imported },
     });
+    scheduleVersionReview();
     await writeAuditLog({
       actor: auth.username, action: "device.catalog.import", targetType: "hostAdvisoryCatalog", targetId: "1",
       detailJson: { version: cmd.catalog.version, importedCves: cmd.catalog.cves.length, totalCves: merged.cves.length },
@@ -224,6 +245,7 @@ export async function POST(req: Request) {
 
   if (cmd.action === "resetCatalog") {
     await prisma.hostAdvisoryCatalog.deleteMany({ where: { id: 1 } });
+    scheduleVersionReview();
     await writeAuditLog({
       actor: auth.username, action: "device.catalog.reset", targetType: "hostAdvisoryCatalog", targetId: "1",
     });
@@ -246,6 +268,7 @@ export async function POST(req: Request) {
         syncIntervalHours: cmd.syncIntervalHours,
       },
     });
+    scheduleVersionReview();
     await writeAuditLog({
       actor: auth.username, action: "device.catalog.schedule", targetType: "hostAdvisoryCatalog", targetId: "1",
       detailJson: { autoSync: cmd.autoSync, syncIntervalHours: cmd.syncIntervalHours },
@@ -260,6 +283,7 @@ export async function POST(req: Request) {
       detailJson: {
         ok: res.ok,
         nvdComponents: res.nvdComponents,
+        vendorUpdated: res.vendorUpdated,
         nvdRules: res.nvdRules,
         osvRules: res.osvRules,
         kevCount: res.kevCount,
@@ -282,6 +306,7 @@ export async function POST(req: Request) {
         fingerprint: device.fingerprint, iface: device.iface, disk: device.disk,
       }, device.sealed);
       await prisma.sshDevice.update({ where: { id: device.id }, data: { softwareAudit: audit } });
+      scheduleVersionReview();
       await writeAuditLog({
         actor: auth.username, action: "device.audit", targetType: "sshDevice", targetId: device.id,
         detailJson: { status: "ok", components: audit.components.length, virtualization: audit.virtualization },
@@ -323,6 +348,7 @@ export async function POST(req: Request) {
     }
   }
   await Promise.all(Array.from({ length: Math.min(4, Math.max(1, devices.length)) }, worker));
+  if (audited) scheduleVersionReview();
   await writeAuditLog({
     actor: auth.username, action: "device.auditAll", targetType: "sshDevice", targetId: "all",
     detailJson: { total: devices.length, audited, failed },

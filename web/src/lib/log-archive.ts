@@ -31,7 +31,7 @@ export async function saveCapture(agentId:string,body:unknown){
         AND n.status='active' AND n.mode='unified' AND n."statsJson"->'logEvidence'='true'::jsonb
       FOR UPDATE OF h`;
     if(!node||!allowed(node.policy,metric))return jsonError("告警已结束或来源未授权",403);
-    const prior=await tx.hostLogEvidence.findFirst({where:{alertId},orderBy:[{sampledAt:"desc"},{hits:"desc"}],
+    const prior=await tx.hostLogEvidence.findFirst({where:{alertId,slot:{not:"sources"}},orderBy:[{sampledAt:"desc"},{hits:"desc"}],
       select:{sampledAt:true,hits:true}});
     const delta=counts.reduce((n,c)=>n+(!prior||c.at>+prior.sampledAt?c.hits:0),0);
     if(!delta)return Response.json({ok:true});
@@ -73,10 +73,33 @@ export async function readCapture(actor:string,query:z.infer<typeof archiveQuery
   if(!secret())return jsonError("未配置证据密钥",503);
   await prisma.auditLog.create({data:{actor,action:"agent.logArchive.read",targetType:"agent",targetId:agentId,detailJson:{alertId:target,archive}}});
   try{
-    const items=rows.map(row=>{
+    const sources=rows.find(row=>row.slot==="sources");
+    const distribution=sources?JSON.parse(decryptRawPayload(sources.sealed as unknown as EncryptedBlob,key(target,"sources")).requestBody!):undefined;
+    const items=rows.filter(r=>r.slot!=="sources").map(row=>{
       const raw=decryptRawPayload(row.sealed as unknown as EncryptedBlob,key(target,row.slot));
       return {...JSON.parse(raw.requestBody!),slot:row.slot,sampledAt:row.sampledAt,expiresAt:row.expiresAt};
     });
-    return reply([{alertId:target,hits:rows[rows.length-1].hits,items}]);
+    return reply([{alertId:target,hits:Math.max(...rows.filter(r=>r.slot!=="sources").map(r=>r.hits),0),items,distribution}]);
   }catch{return jsonError("证据解密失败，请核对密钥",409);}
+}
+
+const distributionSchema=z.array(z.object({ip:z.string().ip(),account:z.string().regex(/^[a-zA-Z0-9_.@-]{1,64}$/),
+  count:z.number().int().positive(),success:z.boolean()}).strict()).min(1).max(20);
+
+// Replace a rolling window, never add overlapping heartbeat counters.
+export async function saveDistribution(tx:Pick<typeof prisma,"hostLogEvidence">,alertId:string,at:Date,input:unknown,total?:number){
+  const rows=distributionSchema.safeParse(input).data;
+  if(!secret()||!total||!rows||rows.reduce((n,r)=>n+r.count,0)>total)return;
+  const slot="sources";
+  const data={alertId,slot,sampledAt:at,expiresAt:new Date(+at+ttl),hits:total,
+    sealed:{...encryptRawPayload({requestBody:JSON.stringify({at,total,rows})},key(alertId,slot))}};
+  await tx.hostLogEvidence.upsert({where:{alertId_slot:{alertId,slot}},create:data,update:data});
+}
+
+export function sshDistribution(alertId:string,sealed:unknown){
+  if(!secret())return;
+  try{
+    const raw=decryptRawPayload(sealed as EncryptedBlob,key(alertId,"sources"));
+    return distributionSchema.safeParse(JSON.parse(raw.requestBody!).rows).data;
+  }catch{return}
 }

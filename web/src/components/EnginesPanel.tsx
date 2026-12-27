@@ -1,4 +1,5 @@
 "use client";
+import {IntelPanel} from "./IntelPanel";
 import {SuricataMetrics} from "./SuricataMetrics";
 import {useEffect,useState,useRef} from "react";
 import {Server,ShieldCheck,RefreshCw} from "lucide-react";
@@ -55,6 +56,7 @@ async function stream(input:EngineRequest,onEvent:(e:EngineEvent)=>void){
 }
 
 export function EnginesPanel({onAlerts,onAgents}:{onAlerts:()=>void;onAgents?:()=>void}){
+  const [intel,showIntel]=useState(false);
   const [data,setData]=useState<EngineInventory>();
   const [target,setTarget]=useState(manual);
   const [login,auth]=useState<"password"|"privateKey">("password");
@@ -204,6 +206,10 @@ export function EnginesPanel({onAlerts,onAgents}:{onAlerts:()=>void;onAgents?:()
   const when=(t?:number)=>t?formatDateTime(new Date(t*1000).toISOString()):"—";
   const stale=!status||now-status.at>300;
   return <div className="space-y-4">
+    <nav aria-label="引擎视图" className="flex flex-wrap gap-2">
+      {["检测引擎","规则与情报更新"].map((text,i)=><button key={text} className={btn+" aria-pressed:bg-cyan-50 aria-pressed:text-cyan-800 dark:aria-pressed:bg-cyan-950 dark:aria-pressed:text-cyan-300"} disabled={busy} aria-pressed={intel===!!i} onClick={()=>showIntel(!!i)}>{text}</button>)}
+    </nav>
+    {intel?<IntelPanel nodes={data?.nodes??[]}/>:<>
     <section className={panel}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="flex items-center gap-2 font-semibold"><Server size={16}/>检测引擎管理</h3>
@@ -393,6 +399,7 @@ export function EnginesPanel({onAlerts,onAgents}:{onAlerts:()=>void;onAgents?:()
       </div>
       {error&&<p role="alert" className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
     </section>}
+    </>}
     {dialog&&<ConfirmDialog title={dialog==="configure"?"应用实时采集范围？":operations[dialog]+"所选引擎？"} target={target.host+" · "+keys.map(k=>engineNames[k]).join("、")}
       description={dialog==="configure"?"将用当前 "+routes.length+" 条配置替换原有范围，短暂重启实时采集和转发服务。未保留的端口将停止采集。独占端口将匹配授权域名的全部路径。":dialog==="adopt"?"仅登记当前安装和状态，保留原服务、规则与凭据。":dialog==="remove"?"移除所选 Ocula 检测组件及其本机凭据，保留历史告警和共享镜像。":"仅在已获授权的主机执行。变更可能暂时中断所选检测，实时采集会读取指定端口上的流量副本。"}
       confirmLabel={operations[dialog]} onConfirm={()=>execute(dialog)} onDismiss={()=>confirm(undefined)}/>}

@@ -3,6 +3,7 @@
 import dynamic from "next/dynamic";
 import {useEffect,useMemo,useRef,useState} from "react";
 import {ArrowRight,ChevronDown,RotateCcw,X} from "lucide-react";
+import {AssetViews} from "@/components/AssetViews";
 import {AppShell} from "@/components/AppShell";
 import {BusinessHealthTab} from "@/components/BusinessHealthTab";
 import type {ErrorWindow} from "@/components/ServerErrors";
@@ -96,7 +97,16 @@ function DemoContent({tab,...props}:Props & {tab:NavTabId}) {
       initialDataType={findings.find(f=>f.dataType===id)?.dataType} onSelectAsset={openAsset} onSelectFact={openFact}/>;
     case "behavior": return <><div className="mb-2"><button className={link} onClick={()=>go("baselines",id)}>查看行为基线 <ArrowRight size={14}/></button></div>
       <Behavior sample={behavior} onSelectFact={openFact} initialEndpoint={id}/></>;
-    case "network": return <Network sample={network}/>;
+    case "network":
+    case "observations": return <>
+      <div className={actions}>
+        <AssetViews section="主机设备" secondary onChange={()=>go("devices")}/>
+        <button className={link} onClick={()=>go(tab==="network"?"observations":"network")}>
+          {tab==="network"?"异常外联":"流量概览"} <ArrowRight size={14}/>
+        </button>
+      </div>
+      {tab==="network"?<Network sample={network}/>:<Outbound {...props}/>}
+    </>;
     case "facts": return <Review {...props}/>;
     case "attack-attempts": return <Review {...props} attempts/>;
     case "incidents": return <Events {...props}/>;
@@ -113,7 +123,6 @@ function DemoContent({tab,...props}:Props & {tab:NavTabId}) {
     case "devices": return <Machines {...props}/>;
     case "monitors": return <Checks {...props}/>;
     case "scans": return <Checks {...props} scan/>;
-    case "observations": return <Outbound {...props}/>;
     case "collectors": return <Rules {...props}/>;
     case "engines": return <Rules {...props} engine/>;
     case "members": return <Members {...props}/>;

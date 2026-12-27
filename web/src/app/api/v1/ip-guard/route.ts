@@ -2,12 +2,14 @@ import {randomBytes} from "node:crypto";
 import {z} from "zod";
 import {requireAdminSession, requireReadSession,jsonError} from "@/lib/api-auth";
 import prisma from "@/lib/prisma";
-import {active,address,candidates,digest,eligible,guardBody,online,policy,protectedIP} from "@/lib/ip-guard";
+import {active,address,candidates,digest,eligible,guardBody,localEntry,online,policy,protectedIP} from "@/lib/ip-guard";
 import {buildPaginationMeta} from "@/lib/pagination";
 
 const send=(body:unknown)=>Response.json(body,{headers:{"Cache-Control":"no-store"}});
 const host=z.string().trim().toLowerCase().min(1).max(253);
 const ip=z.string().trim().max(45).transform(address).pipe(z.string());
+const markTarget=(host:string,ip:string)=>({targetType:"guard_mark",targetId:JSON.stringify([host,ip])});
+const recentFirst=[{createdAt:"desc"},{id:"desc"}] as const;
 const agentId=z.string().min(1).max(128);
 const unified={mode:"unified",status:"active"};
 const bindings={select:{agentId:true,lastSync:true,applied:true,nginxApplied:true,firewall:true,firewallIssue:true,
@@ -17,6 +19,8 @@ function ready(b:Binding,now:Date){
   return b.agent.mode===unified.mode&&b.agent.status===unified.status&&online(b.lastSync,now);
 }
 const command=z.discriminatedUnion("action",[
+  z.object({action:z.literal("mark"),host,ip,blocked:z.boolean(),previousId:z.string().min(1).max(128).nullable(),
+    note:z.string().trim().max(240)}).strict(),
   z.object({action:z.literal("bind"),host,agentId}).strict(),
   z.object({action:z.literal("unbind"),host,agentId}).strict(),
   z.object({action:z.literal("pair"),host}).strict(),
@@ -27,7 +31,7 @@ const command=z.discriminatedUnion("action",[
     minutes:z.union([z.literal(15),z.literal(60),z.literal(1440)])}).strict(),
   z.object({action:z.literal("manualBlock"),host,ip,mode:z.enum(["nginx","both"]),
     minutes:z.union([z.literal(15),z.literal(60),z.literal(1440),z.literal(10080)]),
-    reason:z.string().trim().min(1).max(240)}).strict(),
+    ifAbsent:z.literal(true).optional(),reason:z.string().trim().min(1).max(240)}).strict(),
 ]);
 
 export async function GET(req:Request){
@@ -35,7 +39,16 @@ export async function GET(req:Request){
   if(!auth.ok)return auth.response;
   const now=new Date();
   const params=new URL(req.url).searchParams;
-  const paged=params.has("sourcePage")||params.has("entryPage");
+  if(params.has("historyIp")){
+    if(!auth.isAdmin)return jsonError("仅管理员可查看封禁标记",403);
+    const name=host.safeParse(params.get("host")).data,source=ip.safeParse(params.get("historyIp")).data;
+    if(!name||!source)return jsonError("请检查站点和来源 IP");
+    const history=await prisma.auditLog.findMany({where:markTarget(name,source),orderBy:[...recentFirst],take:20,
+      select:{id:true,actor:true,createdAt:true,detailJson:true}});
+    return send({history});
+  }
+  const sitesOnly=params.get("sitesOnly")==="1";
+  const paged=!sitesOnly&&(params.has("sourcePage")||params.has("entryPage"));
   const selectedSite=(params.get("site")??"").trim().toLowerCase();
   const parseNum=(raw:string|null,def:number,max:number)=>{
     const n=Number(raw);
@@ -44,8 +57,8 @@ export async function GET(req:Request){
   const [sites,allSources,agents]=await Promise.all([
     prisma.guardSite.findMany({select:{host:true,lastSync:true,applied:true,firewall:true,bindings,
       entries:{where:active(now),orderBy:{createdAt:"desc"}}},orderBy:{host:"asc"}}),
-    candidates(prisma,now),
-    prisma.agentNode.findMany({where:unified,select:{id:true,name:true,version:true},orderBy:{name:"asc"}}),
+    sitesOnly?[]:candidates(prisma,now),
+    sitesOnly?[]:prisma.agentNode.findMany({where:unified,select:{id:true,name:true,version:true},orderBy:{name:"asc"}}),
   ]);
   const sourcePage=parseNum(params.get("sourcePage"),1,100000);
   const sourcePageSize=parseNum(params.get("sourcePageSize"),10,50);
@@ -72,6 +85,14 @@ export async function GET(req:Request){
     return {...base,nodes,online:nodes.every(n=>n.online),synced:nodes.every(n=>n.synced),
       nginxSynced:nodes.every(n=>n.nginxSynced),firewall:nodes.every(n=>n.firewall)};
   });
+  if(sitesOnly){
+    const marks=auth.isAdmin?await prisma.$queryRaw`
+      SELECT DISTINCT ON ("targetId") "detailJson"->>'host' AS host, "detailJson"->>'ip' AS ip,
+        ("detailJson"->>'blocked')::boolean AS blocked
+      FROM "AuditLog" WHERE "targetType"='guard_mark'
+      ORDER BY "targetId","createdAt" DESC,id DESC`:[];
+    return send({sites:mappedSites,marks});
+  }
   return send({sources,agents,sites:mappedSites,...(sourcePagination&&{sourcePagination})});
 }
 
@@ -86,6 +107,17 @@ export async function POST(req:Request){
     await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(183589,hashtext(${host}))`;
     const now=new Date();
     const site=await tx.guardSite.findUnique({where:{host},include:{bindings}});
+    if(cmd.action==="mark"){
+      if(site)return jsonError("该站点已接入，请核对入口回执",409);
+      const {ip,blocked,note}=cmd;
+      if(protectedIP(ip)||localEntry(ip)||address(host)===ip)return jsonError("受保护的地址不能标记封禁");
+      const target=markTarget(host,ip);
+      const last=await tx.auditLog.findFirst({where:target,orderBy:[...recentFirst],select:{id:true,detailJson:true}});
+      const previous=last?(last.detailJson as {blocked:boolean}).blocked:null;
+      if((last?.id??null)!==cmd.previousId||previous===blocked)return jsonError("标记已变化或状态相同，请重新打开核对",409);
+      await tx.auditLog.create({data:{...target,actor,action:"guard.mark",createdAt:now,detailJson:{host,ip,blocked,previous,note}}});
+      return send({ok:true});
+    }
     const audit={actor,action:"guard."+cmd.action,targetType:"guard_site",targetId:host};
     if(cmd.action==="bind"){
       if(!await tx.agentNode.findFirst({where:{id:cmd.agentId,...unified},select:{id:true}}))
@@ -133,7 +165,9 @@ export async function POST(req:Request){
       await tx.guardEntry.delete({where});
     }else{
       if(cmd.action==="block"||cmd.action==="manualBlock"){
-        if(entry?.mode==="allow"||protectedIP(ip)||ip===host)return jsonError("受保护的地址不能封禁",409);
+        if(cmd.action==="manualBlock"&&cmd.ifAbsent&&entry&&(!entry.until||entry.until>now))
+          return jsonError("该 IP 已有生效策略，请重新打开核对",409);
+        if(entry?.mode==="allow"||protectedIP(ip)||localEntry(ip)||ip===host)return jsonError("受保护的地址不能封禁",409);
         if(site.bindings.length?!site.bindings.every(b=>ready(b,now)):!online(site.lastSync,now))
           return jsonError("请确认全部入口均已连接",409);
         if(site.bindings.length){

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { HostSystem } from "./host-metrics";
-import { BUNDLED_CATALOG, matchComponentCves, type AdvisoryCatalog } from "./cve-catalog";
+import { BUNDLED_CATALOG, matchComponentCves, versionMatchesRange, type AdvisoryCatalog } from "./cve-catalog";
+import vendor from "./host-vendor-advisories.json";
 
 export type AdvisorySeverity = "critical" | "high" | "medium" | "low";
 export type AdvisoryCategory = "os" | "kernel" | "firmware" | "base" | "middleware" | "container";
@@ -12,6 +13,8 @@ export const softwareComponentSchema = z.object({
   detail: z.string().max(200).optional(),
   running: z.boolean().optional(),
   builtAt: z.string().max(32).optional(),
+  versionSource: z.enum(["binary", "image"]).optional(),
+  patchedCves: z.array(z.string().regex(/^CVE-\d{4}-\d{4,10}$/)).max(128).optional(),
 });
 
 export const osSecurityUpdateSchema = z.object({
@@ -23,6 +26,7 @@ export const osSecurityUpdateSchema = z.object({
 });
 
 export const hostSoftwareAuditSchema = z.object({
+  architecture:z.string().regex(/^[\w.-]{1,32}$/).optional().catch(undefined),
   auditedAt: z.string(),
   virtualization: z.string().max(64).default("unknown"),
   biosVendor: z.string().max(128).optional(),
@@ -49,6 +53,7 @@ export interface HostAdvisory {
   component: string;
   currentVersion: string;
   recommendedVersion: string;
+  upstreamFix?: string;
   title: string;
   reason: string;
   source: "snapshot" | "host" | "package" | "container" | "firmware";
@@ -69,7 +74,11 @@ export interface HostAdvisoryGroup {
   suggestions: number;
 }
 
+type VendorExclusion = { component: string; version: string; cveId: string; basis: string };
+
 export interface HostAdvisorySummary {
+  vendorExclusions?: VendorExclusion[];
+  pendingBackports?: { component: string; version: string; cveIds: string[] }[];
   total: number;
   groupCount: number;
   highest: AdvisorySeverity | null;
@@ -94,7 +103,7 @@ export function parseSoftwareAudit(raw: unknown): HostSoftwareAudit | null {
 }
 
 function parseSemver(raw: string): [number, number, number] | null {
-  const m = raw.match(/(\d+)(?:\.(\d+))?(?:\.(\d+))?/);
+  const m = raw.replace(/^\d+:/, "").match(/(\d+)(?:\.(\d+))?(?:\.(\d+))?/);
   if (!m) return null;
   return [Number(m[1]), Number(m[2] ?? 0), Number(m[3] ?? 0)];
 }
@@ -122,6 +131,17 @@ function componentKey(comp: SoftwareComponent) {
   return `${comp.source}:${comp.name.toLowerCase()}:${comp.version}:${comp.detail ?? ""}`;
 }
 
+function ubuntuPackage(comp: SoftwareComponent) {
+  return comp.source === "package" && /-\d+ubuntu/i.test(comp.version);
+}
+
+function incompleteDatabase(comp: SoftwareComponent) {
+  if (comp.source !== "container" || !/^\d+(?:\.\d+)*$/.test(comp.version)) return false;
+  const parts = comp.version.split(".");
+  if (comp.name.toLowerCase() === "redis") return parts.length < 3;
+  return /^(postgres|postgresql)$/i.test(comp.name) && parts.length < (Number(parts[0]) >= 10 ? 2 : 3);
+}
+
 function evaluateMiddleware(comp: SoftwareComponent, nowYear: number): HostAdvisory | null {
   const name = comp.name.toLowerCase();
   const ver = comp.version;
@@ -131,7 +151,7 @@ function evaluateMiddleware(comp: SoftwareComponent, nowYear: number): HostAdvis
   const source = comp.source;
   const idPrefix = componentKey(comp);
 
-  if (name === "nginx" && sem) {
+  if (name === "nginx" && sem && !ubuntuPackage(comp)) {
     if (versionLt(sem, [1, 24, 0])) {
       return {
         id: idPrefix, category: comp.source === "container" ? "container" : "middleware",
@@ -197,6 +217,18 @@ function evaluateMiddleware(comp: SoftwareComponent, nowYear: number): HostAdvis
     }
   }
 
+  // Older PostgreSQL branches still receive their independent EOL warning.
+  if (incompleteDatabase(comp) && (name === "redis" || (sem && sem[0] >= 14))) {
+    const component = name === "redis" ? "Redis" : "PostgreSQL";
+    return {
+      id: idPrefix, category: "container", severity: "low", component,
+      currentVersion: current, recommendedVersion: `核实容器内的 ${component} 完整版本`,
+      title: `${component} 小版本待核实`,
+      reason: "仅获得镜像标签，无法确定补丁级别。请核对容器内的完整版本后再判断受影响范围。",
+      source, running: comp.running,
+    };
+  }
+
   if (name === "redis" && sem) {
     if (versionLt(sem, [6, 2, 0])) {
       return {
@@ -241,6 +273,7 @@ function evaluateMiddleware(comp: SoftwareComponent, nowYear: number): HostAdvis
         source, running: comp.running,
       };
     }
+
   }
 
   if (name === "mysql" && sem) {
@@ -351,10 +384,53 @@ function evaluateMiddleware(comp: SoftwareComponent, nowYear: number): HostAdvis
   return null;
 }
 
-function evaluateMiddlewareCves(comp: SoftwareComponent, catalog: AdvisoryCatalog): HostAdvisory[] {
+const rpmFixes: Record<string, { rpm: string[]; errata: Record<string, string> }> = vendor.rpm;
+const upstreamRanges: Record<string, Record<string, string[][]>> = { tomcat: vendor.tomcat, curl: vendor.curl };
+
+function vendorExclusion(host: HostSystem, name: string, version: string, id: string, feeds: AdvisoryCatalog["vendor"]): string | undefined {
+  const centos = host.osId === "centos" && /^7(?:\.|$)/.test(host.osVersion ?? "") && /\.el7(?:[._]|$)/.test(version);
+  const kylin = /^(kylin|kylinos)$/.test(host.osId ?? "") && /^V?10(?:\.|$)/i.test(host.osVersion ?? "") && version.endsWith(".ky10");
+  if ((centos || kylin) && host.kernel?.endsWith(".x86_64")) {
+    const key = name + "@" + version;
+    const record = rpmFixes[key];
+    if (kylin && feeds?.kylin?.fixes[key]?.includes(id)) return "银河麒麟 V10 SP3 更新仓库修复记录";
+    if (record?.errata[id]) return record.errata[id];
+    if (record?.rpm.includes(id)) return (centos ? "CentOS 7" : "银河麒麟 V10") + " 软件包修复记录";
+  }
+  if (name !== "curl" && name !== "tomcat") return;
+  const release = version.match(/^(\d+\.\d+\.\d+)(?:-\d+(?:\.p\d+)?\.(?:ky10|el7(?:_\d+)?(?:\.\d+)?(?:\.centos)?))?$/)?.[1];
+  if (!release || (release !== version && !centos && !kylin)) return;
+  if (name === "tomcat" && !release.startsWith("9.0.")) return;
+  const ranges = (feeds?.[name]?.ranges ?? upstreamRanges[name])[id];
+  if (ranges?.length && !ranges.some(([min, maxExclusive]) => versionMatchesRange(name, release, { min, maxExclusive }))) {
+    const affected = ranges.map(([min, fixed]) => `≥ ${min} 且 < ${fixed}`).join(" 或 ");
+    return (name === "tomcat" ? "Apache Tomcat 9" : "curl") + " 官方影响范围外（受影响版本 " + affected + "）";
+  }
+}
+
+function evaluateMiddlewareCves(comp: SoftwareComponent, catalog: AdvisoryCatalog, host: HostSystem, exclusions: VendorExclusion[], pending: NonNullable<HostAdvisorySummary["pendingBackports"]>, match: typeof matchComponentCves): HostAdvisory[] {
   const name = comp.name.toLowerCase();
   const ver = comp.version;
-  const matched = matchComponentCves(name, ver, catalog, comp.builtAt);
+  if (incompleteDatabase(comp)) return [];
+  const ubuntu = ubuntuPackage(comp);
+  const unverified: string[] = [];
+  const matched = match(name, ver, catalog).filter(({ cveId, published, distroBackportAware }) => {
+    if (comp.source !== "package") return true;
+    if (comp.patchedCves?.includes(cveId)) return false;
+    const basis = vendorExclusion(host, name, ver, cveId, catalog.vendor);
+    if (basis) {
+      exclusions.push({ component: name, version: ver, cveId, basis });
+      return false;
+    }
+    // A later build date alone cannot establish whether a fix was backported.
+    if (distroBackportAware && /ky10|deb\d+u|\.el\d+_\d+/i.test(ver) &&
+        !(comp.builtAt && published && comp.builtAt.slice(0, 10) < published.slice(0, 10))) {
+      unverified.push(cveId);
+      return false;
+    }
+    return true;
+  });
+  if (unverified.length) pending.push({ component: name, version: ver, cveIds: unverified });
   if (!matched.length) return [];
   const srcLabel = comp.source === "container" ? `容器 ${comp.detail ?? ""}`.trim() : comp.source === "package" ? (comp.builtAt ? `系统包·构建于 ${comp.builtAt}` : "系统包") : comp.running ? "宿主机·运行中" : "宿主机";
   const current = `${ver}（${srcLabel}）`;
@@ -368,13 +444,22 @@ function evaluateMiddlewareCves(comp: SoftwareComponent, catalog: AdvisoryCatalo
   const compLabel = displayNames[name] ?? comp.name;
   const baseComps = new Set(["openssh", "openssl", "docker", "sudo", "curl", "glibc", "polkit", "systemd"]);
   const cat: AdvisoryCategory = comp.source === "container" ? "container" : baseComps.has(name) ? "base" : "middleware";
-  const isDistroPkg = /ky10|ubuntu|deb\d+u|\.el\d+_\d+/i.test(ver);
+  const isDistroPkg = /ky10|ubuntu|deb\d+u|\.el\d+\b|\.el\d+_/i.test(ver);
 
+  const recommendedVersion = comp.source === "container"
+    ? "核对镜像内组件的受影响范围，用包含修复的受支持镜像重建并验证服务。"
+    : comp.source === "package" && host.osId === "centos" && /^7(?:\.|$)/.test(host.osVersion ?? "")
+    ? "CentOS Linux 7 已停止维护。先按完整包版本核对厂商补丁和回补记录，安排迁移到受支持的系统版本，迁移后复核。"
+    : comp.source === "package" || isDistroPkg || ubuntu
+    ? "按发行版安全公告核对完整包版本和回补记录，仍受影响时安装覆盖相关漏洞的厂商安全更新。"
+    : "核对上游公告，选择覆盖本组适用漏洞的受支持版本，验证兼容性后升级。";
   const componentId = componentKey(comp);
   return matched.map(rule => {
-    const buildNote = isDistroPkg && comp.builtAt && rule.published && comp.builtAt < rule.published
-      ? `（该发行版包构建于 ${comp.builtAt}，早于漏洞披露日 ${rule.published}，未包含回溯补丁）`
-      : "";
+    const buildNote = ubuntu
+      ? "（仅上游版本范围匹配，本机安全更新记录未确认回补，请对照 Ubuntu 安全公告核实。）"
+      : isDistroPkg && comp.builtAt && rule.published && comp.builtAt < rule.published
+      ? `（该发行版包构建于 ${comp.builtAt}，早于漏洞披露日 ${rule.published}，需核实回补状态）`
+      : isDistroPkg ? "（上游版本范围匹配，需核实发行版回补状态。）" : "";
     return {
       id: `cve:${componentId}:${rule.cveId}`,
       componentId,
@@ -382,7 +467,8 @@ function evaluateMiddlewareCves(comp: SoftwareComponent, catalog: AdvisoryCatalo
       severity: rule.severity,
       component: compLabel,
       currentVersion: current,
-      recommendedVersion: isDistroPkg ? `通过系统仓库升级 ${compLabel} 安全补丁包（或 ${rule.fixedVersion}）` : rule.fixedVersion,
+      recommendedVersion,
+      upstreamFix: /\d+\.\d+/.test(rule.fixedVersion) ? rule.fixedVersion : undefined,
       title: rule.title.includes(rule.cveId) ? rule.title : `${rule.cveId} · ${rule.title}`,
       reason: `${rule.summary}${buildNote}`,
       source: comp.source,
@@ -400,8 +486,11 @@ export function evaluateHostAdvisories(
   now = new Date(),
   catalog: AdvisoryCatalog = BUNDLED_CATALOG,
   groupId?: string,
+  match = matchComponentCves,
 ): HostAdvisorySummary & { advisories: HostAdvisory[] } {
   const advisories: HostAdvisory[] = [];
+  const vendorExclusions: VendorExclusion[] = [];
+  const pendingBackports: NonNullable<HostAdvisorySummary["pendingBackports"]> = [];
   const osId = (host.osId ?? "").toLowerCase();
   const osName = host.osName ?? "";
   const osVersion = host.osVersion ?? "";
@@ -592,7 +681,7 @@ export function evaluateHostAdvisories(
     for (const comp of audit.components) {
       if (groupId && groupId !== "os:kylin:stale-core-pkgs" && componentKey(comp) !== groupId) continue;
       // 1. Exact structured CVE range matching from active catalog (buildtime-aware for distro backports)
-      for (const cveAdv of evaluateMiddlewareCves(comp, catalog)) {
+      for (const cveAdv of evaluateMiddlewareCves(comp, catalog, host, vendorExclusions, pendingBackports, match)) {
         cveHitComponents.add(comp.name.toLowerCase());
         if (!seenKeys.has(cveAdv.id)) {
           seenKeys.add(cveAdv.id);
@@ -661,6 +750,8 @@ export function evaluateHostAdvisories(
   }
   return {
     total: results.length,
+    ...(pendingBackports.length ? { pendingBackports } : {}),
+    ...(vendorExclusions.length ? { vendorExclusions } : {}),
     groupCount: groups.size,
     groups: [...groups.values()],
     highest,

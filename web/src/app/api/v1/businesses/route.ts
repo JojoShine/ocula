@@ -15,6 +15,7 @@ import { callEdges } from "@/lib/incident-diagnosis";
 import { businessEndpoints, visitBuckets } from "@/lib/business-traffic";
 import { suggestPrefixes } from "@/lib/business-prefixes";
 import { freshHost } from "@/lib/host-metrics";
+import { nginxMetrics } from "@/lib/host-security";
 import { checkService, isHostAllowed, resolveAllowedHostOptions } from "@/lib/service-check";
 import { parseEntry } from "@/lib/business-setup";
 import { checkState, enabledMonitorKinds, kinds, monitorInput } from "@/lib/availability";
@@ -22,7 +23,8 @@ import { buildPaginationMeta, parsePaginationParams } from "@/lib/pagination";
 import prisma from "@/lib/prisma";
 
 const ids = {select:{id:true}};
-const activeAlerts = {select:{alerts:{where:{resolvedAt:null}}}};
+// Nginx counters cover the entire host and cannot identify the affected business.
+const activeAlerts = {select:{alerts:{where:{resolvedAt:null,metric:{notIn:nginxMetrics}}}}};
 async function inventory(now:number,health:boolean) {
   const [agents,devices,monitors,checks,counts] = await Promise.all([
     prisma.agentNode.findMany({where:{status:"active"},select:{id:true,name:true,mode:true,status:true,lastHeartbeatAt:true,statsJson:true,_count:activeAlerts}}),

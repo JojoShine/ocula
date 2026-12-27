@@ -32,7 +32,7 @@ const badge="inline-flex rounded-md bg-cyan-50 px-2 py-1 text-xs font-medium tex
 const muted="text-xs leading-5 text-slate-500 dark:text-slate-400";
 const panel="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900";
 const button="rounded-lg border border-slate-300 px-3 py-2 text-xs hover:border-cyan-600 disabled:opacity-40 dark:border-slate-700";
-type Row={mark?:MarkSpec;tags?:string[];ip?:string|null;sourceBasis?:string;port:number;incidentId?:string;
+type Row={groupDecision?:string;mark?:MarkSpec;tags?:string[];ip?:string|null;sourceBasis?:string;port:number;incidentId?:string;
   recent:number;base?:{days:number;windows:number;median:number};deviation?:boolean;
   prefix:string;category:string;apiCount:number;n:number;proc:number;dns:number;short:number;windows:number;enabled:boolean;
   flowDNS:boolean;flowProcess:boolean;outgoing:number;omitted:number;skipped:number;
@@ -247,7 +247,7 @@ export default function ObservationsTab({view,agent,setAgent:node,initialQuery="
         <div className={"flex flex-wrap items-center gap-3 "+muted}>
           <b>{data?.agents.find(a=>a.id===r.agentId)?.name}</b>
           <span>{stamp(r.latest??r.lastAt??r.at??r.until)}{view==="allows"?" 到期":""}</span>
-          {risk&&<><span className={badge}>{states[r.status]}</span><span>置信度 · {confidence[r.evidence.confidence]}</span></>}
+          {risk&&<><span className={badge}>{r.groupDecision?"统一研判 · "+r.groupDecision:states[r.status]}</span><span>置信度 · {confidence[r.evidence.confidence]}</span></>}
           {r.codes?.map(c=><span key={c} className={badge}>{riskNames[c]}</span>)}
         </div>
         <Labels row={r}/>
@@ -301,7 +301,7 @@ export default function ObservationsTab({view,agent,setAgent:node,initialQuery="
           <p className={muted}>{r.note||r.classReason||"历史记录缺少客户端分类依据"}</p>
         </>}
         {risk&&<>
-          {r.incidentId?<a className={button} href={"#incident="+r.incidentId}>查看事件</a>:["open","confirmed"].includes(r.status)&&<MarkButton label="转为事件" target={r} incident={{id:r.id,lastAt:r.lastAt}} refresh={refresh}/>}
+          {r.incidentId?<a className={button} href={"#incident="+r.incidentId}>查看事件</a>:!r.groupDecision&&["open","confirmed"].includes(r.status)&&<MarkButton label="转为事件" target={r} incident={{id:r.id,lastAt:r.lastAt}} refresh={refresh}/>}
           <strong className="block break-all font-mono">{r.subject}</strong>
           <p>{r.evidence.reason}</p>
           <p className={muted}>首次观测 {stamp(r.firstAt)} · {r.note||"请核实业务授权和正常调用关系"}</p>
@@ -361,7 +361,7 @@ export default function ObservationsTab({view,agent,setAgent:node,initialQuery="
           <p>发出 {bytes(r.tx)}　收到 {bytes(r.rx)}　DNS {r.domain??"未知"}　进程 {r.process??"未知"}</p>
         </>}
         {view==="allows"&&<p>{r.subject} · {r.reason}</p>}
-        {((view==="traffic"&&!!r.classReason)||view==="allows"||(risk&&["open","observed"].includes(r.status))) &&
+        {((view==="traffic"&&!!r.classReason)||view==="allows"||(risk&&!r.groupDecision&&["open","observed"].includes(r.status))) &&
           <Review r={r} view={view} refresh={refresh}/>}
       </article>)}
       </PageViewport>

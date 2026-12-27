@@ -117,7 +117,14 @@
   .guide-prose table { @apply w-full text-left leading-6 [overflow-wrap:anywhere]; }
   .guide-prose th { @apply bg-slate-50 font-semibold dark:bg-slate-800/60; }
   .guide-prose :is(td, th) { @apply border-b border-slate-200 px-3 py-2.5 align-top dark:border-slate-800; }
-  .guide-prose :is(td, th):first-child { @apply min-w-20; }
+  .guide-prose :is(td, th):first-child { @apply min-w-28; }
+  @media (max-width: 639px) {
+    .guide-prose thead { @apply sr-only; }
+    .guide-prose :is(table, tbody, tr, td) { @apply block; }
+    .guide-prose td { @apply px-0; }
+    .guide-prose td:first-child { @apply border-0 pb-0 font-semibold; }
+    .guide-prose td + td { @apply pt-1; }
+  }
   .guide-prose pre { @apply overflow-auto rounded-lg bg-slate-100 p-4 text-xs leading-6 dark:bg-slate-800/60; }
   .guide-prose :not(pre) > code { @apply rounded bg-slate-100 px-1 py-0.5 text-xs dark:bg-slate-800; }
 }

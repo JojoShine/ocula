@@ -2,6 +2,8 @@ import { Prisma, type AlertMailDelivery } from "@prisma/client";
 import { createTransport } from "nodemailer";
 import { monitored } from "./alert-scope";
 import { ACTIONABLE_FACT_WHERE } from "./fact-eligibility";
+import {enabled} from "./review-signals";
+import {intrusion} from "./review";
 import {nginxMetrics,securityDetail} from "./host-security";
 import { labels } from "./host-history";
 import { mailConfig } from "./incident-mail";
@@ -24,12 +26,13 @@ async function summaries(rows:AlertMailDelivery[]) {
   const lines=new Map<number,string>();
   for (const row of rows) {
     if (row.kind==="risk") {
+      if(enabled())continue;
       const f=facts.find(f=>f.id===row.sourceId && f.reopenCount===row.cycle);
       if (f) lines.set(row.id,["API 风险",levels[f.severity],clean(f.asset.host),clean(f.rule.name),f.id].join(" · "));
       continue;
     }
     const a=alerts.find(a=>a.id===row.sourceId);
-    if (!a || !!a.resolvedAt!==(row.kind==="recovery")) continue;
+    if (!a || enabled()&&intrusion.includes(a.metric) || !!a.resolvedAt!==(row.kind==="recovery")) continue;
     const name=a.ssh?a.ssh.name+" ("+a.ssh.host+")":a.agent!.name;
     const metric=labels[a.metric as keyof typeof labels];
     const signal=securityDetail(a.metric,a.value);

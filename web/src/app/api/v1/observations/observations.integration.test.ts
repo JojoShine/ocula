@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { expect,it } from "vitest";
+import { expect,it,vi } from "vitest";
 import prisma from "@/lib/prisma";
 import { createSessionToken,getAdminCredentials,SESSION_COOKIE_NAME } from "@/lib/auth";
 import { analyzeObservations } from "@/lib/observation-analysis";
@@ -42,4 +42,39 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("records time links, enforces aut
   expect((await get("traffic&category=automation")).total).toBe(1);
   expect((await patch({action:"correct",agentId,endpointId,clientType,category:null})).ok).toBe(true);
   expect((await get("traffic&category=automation")).total).toBe(0);
+},20000);
+
+it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("excludes legacy self calls before counting, matching and promoting outbound risks",async()=>{
+  const db=new URL(process.env.DATABASE_URL!);
+  expect([db.hostname,db.pathname]).toEqual(["127.0.0.1","/unified"]);
+  const {reviewQueue}=await import("@/lib/review-queue");
+  const uid=randomUUID(),now=Date.now(),at=new Date(now-1000);
+  const {id:agentId}=await prisma.agentNode.create({data:{mode:"unified",name:uid,tokenHash:uid,tokenPrefix:"test",statsJson:{host:{interfaceIp:"10.0.0.1"}}}});
+  const cookie=SESSION_COOKIE_NAME+"="+createSessionToken(getAdminCredentials().username);
+  const get=async(view:string)=>(await GET(new Request("http://localhost/api/v1/observations?agent="+agentId+"&view="+view,{headers:{cookie}}))).json();
+  try{
+    vi.stubEnv("OCULA_NODE_IP_MAP",agentId+"=10.0.0.1=203.0.113.1");
+    const subject="TCP / 203.0.113.1 / 5432";
+    await prisma.observationRisk.createMany({data:[0,1].map(i=>({agentId,kind:"egress",subject,key:uid+i,codes:["period"],evidence:{},
+      firstAt:new Date(now-3600000*(i+2)),lastAt:new Date(now-3600000*(i+2))}))});
+    await prisma.egressSample.createMany({data:["203.0.113.1","203.0.113.10"].map(remote=>({agentId,batchId:uid,
+      subject:"TCP / "+remote+" / 5432",remote,port:5432,protocol:"TCP",localPort:5100,groups:1,at,first:at,since:at,tx:110,rx:2}))});
+    await analyzeObservations(now);
+    expect(await prisma.observationRisk.count({where:{agentId,subject}})).toBe(2);
+    for(const view of ["links","peers","egress"]){
+      const result=await get(view);
+      expect(result.total).toBe(1);
+      expect(result.rows[0].subject).toBe("TCP / 203.0.113.10 / 5432");
+    }
+    expect((await reviewQueue(false)).rows.some(r=>r.target===subject&&r.sources.includes(agentId))).toBe(false);
+    await prisma.observationRisk.update({where:{key:uid+"0"},data:{status:"confirmed"}});
+    expect((await get("egress&status=confirmed")).rows).toMatchObject([{subject,status:"confirmed"}]);
+    vi.stubEnv("OCULA_NODE_IP_MAP","");
+    expect((await get("egress")).total).toBe(3);
+  }finally{
+    vi.unstubAllEnvs();
+    await prisma.egressSample.deleteMany({where:{agentId}});
+    await prisma.observationRisk.deleteMany({where:{agentId}});
+    await prisma.agentNode.delete({where:{id:agentId}});
+  }
 },20000);

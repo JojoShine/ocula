@@ -1,3 +1,7 @@
+import { egressScope } from "@/lib/egress-scope";
+import {observationKey} from "@/lib/review-signals";
+import {reviewActions} from "@/lib/review";
+import type {Decision} from "@/lib/review-queue";
 import { queueVisits,queueReview } from "@/lib/baseline-recheck";
 import { insights } from "@/lib/traffic-insights";
 import { z } from "zod";
@@ -66,7 +70,7 @@ export async function GET(req:Request){
     return send(rows.slice(skip,skip+take),rows.length);
   }
   if(view==="peers"){
-    const where:Prisma.EgressSampleWhereInput={agentId,at:{gt:new Date(now-7*86400000)},OR:["subject","process","domain"].map(k=>({[k]:{contains:q,mode:"insensitive"}}))};
+    const where:Prisma.EgressSampleWhereInput={...(await egressScope(prisma)).samples,agentId,at:{gt:new Date(now-7*86400000)},OR:["subject","process","domain"].map(k=>({[k]:{contains:q,mode:"insensitive"}}))};
     const [pageRows,total]=await Promise.all([prisma.egressSample.findMany({where,orderBy:[{at:"desc"},{subject:"asc"}],skip,take}),prisma.egressSample.count({where})]);
     const rules=await activeMarks(prisma,agent);
     return send(pageRows.map(r=>({...r,...peerInfo(rules,r),tx:Number(r.tx),rx:Number(r.rx)})),total);
@@ -75,12 +79,18 @@ export async function GET(req:Request){
     const where={agentId,until:{gt:new Date(now)},subject:{contains:q}};
     return send(await prisma.egressAllow.findMany({where,orderBy:{until:"desc"},skip,take}),await prisma.egressAllow.count({where}));
   }
-  const where:Prisma.ObservationRiskWhereInput={agentId,kind:view,status,lastAt:{gt:new Date(now-(view==="reading"?30:7)*86400000)},
+  const where:Prisma.ObservationRiskWhereInput={...(view==="egress"?(await egressScope(prisma)).risks:{}),agentId,kind:view,status,lastAt:{gt:new Date(now-(view==="reading"?30:7)*86400000)},
     OR:[{subject:{contains:q,mode:"insensitive"}},{id:{equals:q}},{codes:{has:q}}]};
   const [rows,total]=await Promise.all([prisma.observationRisk.findMany({where,orderBy:[{lastAt:"desc"},{id:"asc"}],skip,take}),
     prisma.observationRisk.count({where})]);
   const incidents=await prisma.incidentSignal.findMany({where:{kind:"observation",sourceId:{in:rows.map(r=>r.id)}},select:{sourceId:true,incidentId:true}});
-  return send(rows.map(r=>({...r,incidentId:incidents.find(x=>x.sourceId===r.id)?.incidentId})),total);
+  const decisions=await prisma.auditLog.findMany({where:{targetType:"security_review",targetId:{in:rows.map(observationKey)}},
+    orderBy:{createdAt:"desc"},distinct:["targetId"],select:{detailJson:true,targetId:true}});
+  return send(rows.map(r=>{
+    const d=decisions.find(x=>x.targetId===observationKey(r))?.detailJson as unknown as Decision|undefined;
+    const current=d&&(!d.expires||d.expires>now)&&(!["close","incident"].includes(d.action)||+r.lastAt<=d.last)&&d.action!=="reopen"?d:undefined;
+    return {...r,groupDecision:current&&reviewActions[current.action],incidentId:current?.incident??incidents.find(x=>x.sourceId===r.id)?.incidentId};
+  }),total);
 }
 
 const note=z.string().trim().min(1).max(240);

@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { WorkbenchHeading } from "./WorkbenchHeading";
 import { AppShell, availableItems, type AppShellProps } from "./AppShell";
 
 function shell(props: Partial<AppShellProps> = {}) {
@@ -39,11 +40,20 @@ describe("console navigation", () => {
     expect(html).not.toContain("攻击分析");
   });
 
-  it("shows only the active page title without a second navigation row",()=>{
+  it("groups attack records under risk review and describes each destination",()=>{
     const security=shell({activeTab:"attack-events"});
     expect(security.match(/<nav\b/g)).toHaveLength(1);
-    expect(security).not.toContain("风险研判");
-    expect(security).toContain("攻击分析");
+    expect(security).toContain(">风险研判</h1>");
+    expect(security).toContain('aria-label="风险研判视图"');
+    expect(security).toContain("攻击记录");
+    expect(security).not.toContain("攻击分析");
+    for(const item of availableItems({},true)){
+      const page=shell({activeTab:item.id,children:item.id==="health"?createElement(WorkbenchHeading,{title:item.label,children:null}):null});
+      expect(page.match(/<h1\b/g)).toHaveLength(1);
+      expect(page).toContain(item.purpose);
+      expect(item.purpose.length).toBeGreaterThan(8);
+    }
+    expect(shell({role:"reset"})).not.toContain("综合看板");
     expect(security).not.toContain("检测规则");
     expect(security).not.toContain("告警明细");
     expect(shell({activeTab:"incidents"})).toContain("业务事件");
@@ -65,6 +75,10 @@ describe("console navigation", () => {
 it("limits the demo menu and marks it read-only without granting extra member access", () => {
   const demoTabs = ["health", "facts", "network"] as const;
   const html = shell({demoTabs});
+  const fullDemo={demoTabs:["devices","network","observations","facts","attack-events","attack-attempts"] as const};
+  expect(availableItems(fullDemo).map(item=>item.id)).toEqual(["devices","facts"]);
+  expect(availableItems(fullDemo,true)).toHaveLength(6);
+  expect(shell({...fullDemo,activeTab:"attack-events"})).toContain('aria-label="风险研判视图"');
   expect(html).toContain("只读访客");
   expect(html).toContain("退出演示");
   expect(html).not.toMatch(/账号与权限|设置|退出登录/);
@@ -75,12 +89,12 @@ it("exposes a dedicated third-party alert destination, preserving drill-down sea
   const items=availableItems({});
   const group=(name:string)=>items.filter(i=>i.group===name).map(i=>i.label);
   expect(group("事件中心")).toEqual(["业务事件","告警明细"]);
-  expect(group("安全分析")).toEqual(["风险研判","第三方告警","IP 封禁","攻击分析","行为分析","外联分析"]);
+  expect(group("安全分析")).toEqual(["风险研判","行为分析","第三方告警","IP 封禁","检测规则"]);
   expect(availableItems({role:"ops"},true).some(i=>i.id==="external-alerts")).toBe(false);
   expect(availableItems({role:"ops"},true).some(i=>i.id==="ip-guard")).toBe(false);
   expect(group("资产中心")).toEqual(["业务系统","API 资产","主机设备","服务监控","主动自查"]);
-  expect(group("系统设置")).toEqual(["Agent 管理","检测规则","检测引擎","账号与权限"]);
-  for(const id of ["graph","baselines","topology","field-review","network","attack-attempts"] as const){
+  expect(group("系统设置")).toEqual(["Agent 管理","检测引擎","账号与权限"]);
+  for(const id of ["graph","baselines","topology","field-review","network","observations","attack-events","attack-attempts"] as const){
     expect(items.some(i=>i.id===id)).toBe(false);
     expect(availableItems({},true).some(i=>i.id===id)).toBe(true);
     expect(availableItems({role:"ops"},true).some(i=>i.id===id)).toBe(false);
@@ -94,8 +108,8 @@ it("presents service availability without an SNMP entry",()=>{
   expect(JSON.stringify(menu)).not.toContain("SNMP");
 });
 
-it("keeps the asset parent highlighted on all three nested views",()=>{
-  for(const [id,title] of [["topology","业务系统"],["field-review","API 资产"],["network","主机设备"]] as const){
+it("keeps the asset parent highlighted on nested views",()=>{
+  for(const [id,title] of [["topology","业务系统"],["field-review","API 资产"],["network","主机设备"],["observations","主机设备"]] as const){
     expect(navigation({activeTab:id})).toMatch(/<button[^>]*aria-current="page"[^>]*>资产中心/);
     expect(shell({activeTab:id})).toContain(">"+title+"</h1>");
   }

@@ -1,3 +1,7 @@
+import {enabled} from "@/lib/review-signals";
+import {reviewQueue} from "@/lib/review-queue";
+import {intrusion} from "@/lib/review";
+import {isGateway} from "@/lib/alert-providers";
 import {attackOrigin} from "@/lib/attack-origin";
 import { pendingGroups } from "@/lib/external-triage";
 import { apiTotals } from "@/lib/api-routing";
@@ -15,9 +19,9 @@ type Task = {
 async function outsideIncidents() {
   const {hosts,facts,external}=await unlinkedAlerts();
   const [resources,risks]=await Promise.all([
-    prisma.hostAlert.count({where:hosts}),prisma.riskFact.count({where:facts}),
+    prisma.hostAlert.count({where:{...hosts,...(enabled()&&{metric:{notIn:intrusion}})}}),prisma.riskFact.count({where:facts}),
   ]);
-  return {count:resources+risks,external};
+  return {count:resources+(enabled()?0:risks),external};
 }
 
 export async function GET(req:Request) {
@@ -64,12 +68,14 @@ export async function GET(req:Request) {
   for(const {slot,...counts} of hours) Object.assign(attackHours[slot],counts);
   const blocked=hours.reduce((n,h)=>n+h.blocked,0);
   const impacts=hours.reduce((n,h)=>n+h.impacts,0);
-  const confirmed=facts.reduce((n,f)=>f.status==="confirmed"?n+f._count:n,0);
+  const confirmed=categories.confirmed;
   const risks=external.length+facts.reduce((n,f)=>n+f._count,0);
   const urgent=external.filter(g=>g.rank>=2).length+facts.reduce((n,f)=>["critical","high"].includes(f.severity)?n+f._count:n,0);
-  const outsideExternal=external.filter(g=>!unlinked.external.has(g.key)).length;
-  const pendingTotal=(tasks[0]?.total??0)+unlinked.count+outsideExternal;
-  return Response.json({pendingTotal,outsideExternal,categories,confirmed,risks,urgent,pendingExternal:external.length,tasks,total:tasks[0]?.total??0,unlinked:unlinked.count,newApis,
+  const outsideExternal=external.filter(g=>(!enabled()||isGateway(g))&&!unlinked.external.has(g.key)).length;
+  const queue=enabled()?(await reviewQueue(false)).rows:undefined;
+  const reviewCount=queue?.filter(r=>r.state==="pending").length;
+  const pendingTotal=(tasks[0]?.total??0)+unlinked.count+outsideExternal+(reviewCount??0);
+  return Response.json({pendingTotal,reviewCount,outsideExternal,categories,confirmed,risks,urgent,pendingExternal:external.length,tasks,total:tasks[0]?.total??0,unlinked:unlinked.count,newApis,
     attacks:hours.reduce((n,h)=>n+h.attempts,blocked+impacts),attackHours,blocked,impacts,
   },{headers:{"Cache-Control":"no-store"}});
 }

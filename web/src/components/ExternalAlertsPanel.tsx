@@ -1,5 +1,6 @@
 "use client";
 
+import {SourceBlock} from "./SourceBlock";
 import {SuricataMetrics} from "./SuricataMetrics";
 import {useEffect,useState} from "react";
 import {Check,Logs,Network,ScanLine,ShieldCheck,UsersRound} from "lucide-react";
@@ -24,7 +25,7 @@ const instructions:Record<Provider,string>={
 };
 const states={pending:"待研判",observing:"探测观察",linked:"已关联",dismissed:"已忽略",archived:"已归档"};
 type Endpoint={id:string;method:string;normalizedPath:string;observedPort:number;asset:{host:string};business:{name:string}|null};
-type Row={probeSignal?:number|null;mutedUntil?:string|null;sourceIp?:string|null;sourceBasis?:"peer"|"proxy"|null;matchContext:string|null;provider:Provider;id:string;ruleKey:string;level:string;host:string|null;port:number|null;method:string|null;path:string|null;
+type Row={webSource?:import("@/lib/review").WebSource;probeSignal?:number|null;mutedUntil?:string|null;sourceIp?:string|null;sourceBasis?:"peer"|"proxy"|null;matchContext:string|null;provider:Provider;id:string;ruleKey:string;level:string;host:string|null;port:number|null;method:string|null;path:string|null;
   observedAt:string|null;receivedAt:string;httpStatus:number|null;factId:string|null;fact:{status:string;rule?:{code:string};endpoint:Endpoint}|null};
 type Sources={pending:Record<string,number>;cards:Provider[]};
 type Page=Sources & {rows:Row[];counts:Record<string,number>;pagination:PaginationMeta;feed:{enabled:boolean;revision:number;lastPushAt:string|null}};
@@ -257,6 +258,7 @@ function AlertRow({r,busy,status,selected,select,update,onFact}:{r:Row;busy:bool
                 {hostOnly&&<p className="flex flex-wrap items-baseline gap-x-2 text-xs">
                   <span>来源 IP</span>
                   {r.sourceIp?<><strong className="break-all font-mono text-cyan-700 dark:text-cyan-300">{r.sourceIp}</strong>
+                    {r.webSource&&<SourceBlock source={r.webSource} reason={info.title+" · "+r.host}/>}
                     <span className={muted}>{r.sourceBasis==="proxy"?"可信代理还原":"连接对端，可能是网关"}</span></>:
                     <span className={muted}>无法核实 · 缺少可验证的访问记录或来源依据</span>}
                 </p>}

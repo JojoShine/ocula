@@ -2,8 +2,14 @@ export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
     const { startSourceSync } = await import("./lib/rule-sources");
     startSourceSync();
+    const {startIntel}=await import("./lib/intel-jobs");
+    startIntel();
     const { startAttackExpiry } = await import("./lib/attack-retention");
     startAttackExpiry();
+    const { startVersionReview } = await import("./lib/review-precompute");
+    const { versionGroups } = await import("./lib/review-queue");
+    const { prisma } = await import("./lib/prisma");
+    startVersionReview(() => versionGroups(prisma));
     const { startHostMonitor } = await import("./lib/host-scheduler");
     startHostMonitor();
     const { startServiceMonitor } = await import("./lib/service-scheduler");

@@ -4,10 +4,13 @@ package hostmetrics
 
 import (
 	"bufio"
+	"compress/gzip"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -84,8 +87,51 @@ func epochToISODate(raw string) string {
 	return time.Unix(sec, 0).UTC().Format("2006-01-02")
 }
 
+func packageFixes(pkg, source, version string) []string {
+	if !strings.Contains(version, "ubuntu") {
+		return nil
+	}
+	f, err := os.Open(filepath.Join("/usr/share/doc", pkg, "changelog.Debian.gz"))
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	r, err := gzip.NewReader(f)
+	if err != nil {
+		return nil
+	}
+	defer r.Close()
+	return ubuntuSecurityUpdates(r, source, version)
+}
+
+// Restrict the probe to fixed unprivileged version commands on known images.
+func containerDatabaseVersion(ctx context.Context, id, name string) string {
+	if !containerID.MatchString(id) {
+		return ""
+	}
+	binary := "postgres"
+	if name == "redis" {
+		binary = "redis-server"
+	} else if name != "postgres" {
+		return ""
+	}
+	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(probe, "docker", "exec", "--user", name, id, binary, "--version")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil || cmd.Start() != nil {
+		return ""
+	}
+	out, err := io.ReadAll(io.LimitReader(stdout, 512))
+	if cmd.Wait() != nil || err != nil || len(out) == 512 {
+		return ""
+	}
+	return databaseVersion(name, firstLine(string(out)))
+}
+
 func collectSoftwareAudit(ctx context.Context) *SoftwareAudit {
 	audit := &SoftwareAudit{
+		Architecture:       runtime.GOARCH,
 		AuditedAt:          time.Now().UTC().Format(time.RFC3339),
 		Virtualization:     "unknown",
 		OSUpdates:          []OSSecurityUpdate{},
@@ -101,7 +147,10 @@ func collectSoftwareAudit(ctx context.Context) *SoftwareAudit {
 	audit.BiosDate = readTrimmedFile("/sys/class/dmi/id/bios_date", 64)
 	audit.ProductName = readTrimmedFile("/sys/class/dmi/id/product_name", 128)
 	audit.Microcode = detectMicrocode()
-	if _, err := exec.LookPath("rpm"); err == nil {
+	_, debErr := os.Stat("/etc/debian_version")
+	_, dpkgErr := exec.LookPath("dpkg-query")
+	useDPKG := debErr == nil && dpkgErr == nil
+	if _, err := exec.LookPath("rpm"); err == nil && !useDPKG {
 		if krel := firstLine(runCmd(ctx, 2*time.Second, "uname", "-r")); krel != "" {
 			if kb := firstLine(runCmd(ctx, 2*time.Second, "rpm", "-q", "--qf", "%{BUILDTIME}\n", "kernel-"+krel)); kb != "" {
 				audit.KernelBuiltAt = epochToISODate(kb)
@@ -118,6 +167,9 @@ func collectSoftwareAudit(ctx context.Context) *SoftwareAudit {
 
 	addHostComp := func(name, version, detail string, running bool) {
 		key := name + ":" + version
+		if name == "nginx" {
+			key += ":" + detail
+		}
 		if seenHost[key] || len(components) >= 120 {
 			return
 		}
@@ -207,7 +259,13 @@ func collectSoftwareAudit(ctx context.Context) *SoftwareAudit {
 		seenExe[exe] = true
 		line := firstLine(runCmd(ctx, 2*time.Second, exe, p.args...))
 		if name, ver, matched := parseBinVersion(p.kind, line); matched {
-			addHostComp(name, ver, "", isListeningFor(listening, name))
+			if name == "docker" {
+				server := runCmd(ctx, 2*time.Second, exe, "version", "--format", "{{.Server.Version}}")
+				if reSemver3.FindString(server) == server && server != "" {
+					ver = server
+				}
+			}
+			addHostComp(name, ver, exe, isListeningFor(listening, name))
 		}
 	}
 
@@ -215,84 +273,47 @@ func collectSoftwareAudit(ctx context.Context) *SoftwareAudit {
 	type pkgEntry struct {
 		version string
 		builtAt string
+		fixes   []string
 	}
 	pkgMap := map[string]pkgEntry{}
-	if _, err := exec.LookPath("rpm"); err == nil {
-		out := runCmd(ctx, 3*time.Second, "rpm", "-q", "--qf", "%{NAME} %{VERSION}-%{RELEASE} %{BUILDTIME}\n",
+	if _, err := exec.LookPath("rpm"); err == nil && !useDPKG {
+		out := runCmd(ctx, 3*time.Second, "rpm", "-q", "--qf", "@@pkg %{NAME} %{VERSION}-%{RELEASE} %{BUILDTIME}\n[%{CHANGELOGTEXT}\n]",
 			"openssh-server", "openssl", "glibc", "sudo", "curl", "polkit", "systemd",
 			"nginx", "nodejs", "redis", "postgresql-server", "mariadb-server", "mysql-server", "docker-ce", "tomcat", "haproxy")
-		for _, line := range strings.Split(out, "\n") {
-			if strings.Contains(line, "is not installed") {
+		for _, entry := range strings.Split(out, "@@pkg ")[1:] {
+			header, log, _ := strings.Cut(entry, "\n")
+			fields := strings.Fields(header)
+			if len(fields) != 3 {
 				continue
 			}
-			fields := strings.Fields(line)
-			if len(fields) >= 2 {
-				if name, ok := mapPackageName(fields[0]); ok {
-					built := ""
-					if len(fields) >= 3 {
-						built = epochToISODate(fields[2])
-					}
-					pkgMap[name] = pkgEntry{version: fields[1], builtAt: built}
-				}
+			if name, ok := mapPackageName(fields[0]); ok {
+				pkgMap[name] = pkgEntry{version: fields[1], builtAt: epochToISODate(fields[2]), fixes: rpmFixes(log)}
 			}
 		}
 	} else if _, err := exec.LookPath("dpkg-query"); err == nil {
-		out := runCmd(ctx, 3*time.Second, "dpkg-query", "-W", "-f=${Package} ${Version}\n",
+		out := runCmd(ctx, 3*time.Second, "dpkg-query", "-W", "-f=${Package} ${Version} ${db:Status-Status}\n",
 			"openssh-server", "openssl", "libc6", "sudo", "curl", "policykit-1", "systemd",
-			"nginx", "nodejs", "redis-server", "postgresql", "mysql-server", "mariadb-server", "docker-ce", "docker.io", "tomcat9", "tomcat10", "haproxy")
+			"nginx", "nginx-core", "nginx-full", "nginx-light", "nginx-extras", "nodejs", "redis-server", "postgresql", "mysql-server", "mariadb-server", "docker-ce", "docker.io", "tomcat9", "tomcat10", "haproxy")
 		for _, line := range strings.Split(out, "\n") {
 			fields := strings.Fields(line)
-			if len(fields) >= 2 {
+			if len(fields) == 3 && fields[2] == "installed" {
 				if name, ok := mapPackageName(fields[0]); ok {
-					pkgMap[name] = pkgEntry{version: fields[1]}
+					pkgMap[name] = pkgEntry{version: fields[1], fixes: packageFixes(fields[0], name, fields[1])}
 				}
 			}
 		}
 	}
 
-	// Prefer distro package versions + build dates for openssh/openssl (backport-aware).
+	// Preserve locally installed binaries alongside their distribution packages.
 	for name, entry := range pkgMap {
-		if name == "openssh" || name == "openssl" {
-			replaced := false
-			for i := range components {
-				if components[i].Name == name && components[i].Source == "host" {
-					components[i].Version = trimMax(entry.version, 128)
-					components[i].Source = "package"
-					components[i].BuiltAt = entry.builtAt
-					replaced = true
-					break
-				}
-			}
-			if !replaced && len(components) < 120 {
-				components = append(components, SoftwareComponent{
-					Name:    name,
-					Version: trimMax(entry.version, 128),
-					Source:  "package",
-					BuiltAt: entry.builtAt,
-				})
-			}
-			continue
-		}
-		hasHost := false
-		for _, c := range components {
-			if c.Name == name && c.Source == "host" {
-				hasHost = true
-				break
-			}
-		}
-		if !hasHost && len(components) < 120 {
-			components = append(components, SoftwareComponent{
-				Name:    name,
-				Version: trimMax(entry.version, 128),
-				Source:  "package",
-				BuiltAt: entry.builtAt,
-				Running: isListeningFor(listening, name),
-			})
-		}
+		components = addSystemPackage(components, SoftwareComponent{
+			Name: name, Version: trimMax(entry.version, 128), Source: "package",
+			BuiltAt: entry.builtAt, PatchedCVEs: entry.fixes, Running: isListeningFor(listening, name),
+		})
 	}
 
 	// 3b. Read-only native OS security advisories (dnf/yum updateinfo or apt-get -s security).
-	if _, err := exec.LookPath("dnf"); err == nil {
+	if _, err := exec.LookPath("dnf"); err == nil && !useDPKG {
 		out := runCmd(ctx, 6*time.Second, "dnf", "-q", "-C", "updateinfo", "list", "cves", "--available")
 		upds := parseRpmSecurityLines(out)
 		if len(upds) == 0 {
@@ -305,7 +326,7 @@ func collectSoftwareAudit(ctx context.Context) *SoftwareAudit {
 		} else {
 			audit.OSUpdateSource = "unavailable"
 		}
-	} else if _, err := exec.LookPath("yum"); err == nil {
+	} else if _, err := exec.LookPath("yum"); err == nil && !useDPKG {
 		out := runCmd(ctx, 6*time.Second, "yum", "-q", "-C", "updateinfo", "list", "cves")
 		upds := parseRpmSecurityLines(out)
 		if len(upds) == 0 {
@@ -326,7 +347,7 @@ func collectSoftwareAudit(ctx context.Context) *SoftwareAudit {
 
 	// 4. Running Docker containers.
 	if _, err := exec.LookPath("docker"); err == nil {
-		out := runCmd(ctx, 4*time.Second, "docker", "ps", "--format", "{{.Names}}\t{{.Image}}\t{{.Ports}}")
+		out := runCmd(ctx, 4*time.Second, "docker", "ps", "--no-trunc", "--format", "{{.Names}}\t{{.Image}}\t{{.ID}}")
 		for _, line := range strings.Split(out, "\n") {
 			if len(components) >= 120 {
 				break
@@ -337,14 +358,22 @@ func collectSoftwareAudit(ctx context.Context) *SoftwareAudit {
 			}
 			cname := strings.TrimSpace(parts[0])
 			image := strings.TrimSpace(parts[1])
-			if name, ver, ok := extractVersionFromImage(image); ok {
+			name, ver, ok := extractVersionFromImage(image)
+			source := "image"
+			if db := databaseImage.FindStringSubmatch(image); len(parts) == 3 && db != nil {
+				if actual := containerDatabaseVersion(ctx, parts[2], db[1]); actual != "" {
+					name, ver, ok, source = db[1], actual, true, "binary"
+				}
+			}
+			if ok {
 				detail := cname + " (" + image + ")"
 				components = append(components, SoftwareComponent{
-					Name:    name,
-					Version: trimMax(ver, 128),
-					Source:  "container",
-					Detail:  trimMax(detail, 200),
-					Running: true,
+					Name:          name,
+					Version:       trimMax(ver, 128),
+					Source:        "container",
+					VersionSource: source,
+					Detail:        trimMax(detail, 200),
+					Running:       true,
 				})
 			}
 		}

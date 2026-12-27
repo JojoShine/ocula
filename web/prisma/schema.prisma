@@ -1116,3 +1116,35 @@ model HostAdvisoryCatalog {
   updatedAt         DateTime  @updatedAt
   payload           Json
 }
+
+model IntelSource {
+  id          String @id
+  enabled     Boolean @default(true)
+  checkedAt   DateTime?
+  successAt   DateTime?
+  version     String?
+  prior       String?
+  count       Int @default(0)
+  failures    Int @default(0)
+  error       String?
+  sealed      String?
+  lease       DateTime?
+}
+
+model IntelIndicator {
+  feed String
+  version String
+  kind String
+  value String
+  label String
+  seen DateTime
+
+  @@id([feed,version,kind,value])
+  @@index([kind,value])
+}
+
+model IntelScan {
+  agentId String @id
+  at DateTime
+  sample Json
+}

@@ -1,3 +1,4 @@
+import {webSource} from "@/lib/review-sources";
 import {attackOrigin} from "@/lib/attack-origin";
 import { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
@@ -10,6 +11,7 @@ import {ipProfile} from "@/lib/ip-location";
 import {detail} from "./detail";
 
 interface Group {
+  direct:boolean;
   sourceIp:string|null;
   sourceBasis:string;
   assetId: string;
@@ -129,6 +131,8 @@ export async function GET(req: Request) {
     SELECT o."assetId", a."host", o."ruleCode", o."observedPort", o."sourceKey",
            date_bin('5 min', o."occurredAt", TIMESTAMP '2000-01-01') AS bucket,
            o."sourceIp",string_agg(DISTINCT o."sourceBasis",',') AS "sourceBasis",
+           bool_and(coalesce(o."sourceBasis"='peer' AND o.trace->>'peerIp'=o."sourceIp" AND o.trace->>'invalid'='false'
+             AND o.trace->'forwarded'='[]'::jsonb AND o.trace->>'realIp' IS NULL,false)) AS direct,
            bool_and(o.reason='image_url_denied') AS "imageDenied",
            ${counts} ${scope}
     GROUP BY 1, 2, 3, 4, 5, 6, 7
@@ -136,7 +140,7 @@ export async function GET(req: Request) {
     LIMIT ${take} OFFSET ${skip}`;
   const total = groups[0]?.total ?? 0;
   const items=await Promise.all(groups.map(async ({total:_,...group})=>({
-    ...group,...(group.sourceIp?await ipProfile(group.sourceIp):{}),
+    ...group,webSource:webSource(group.host,group.sourceIp,group.sourceBasis,group.direct),...(group.sourceIp?await ipProfile(group.sourceIp):{}),
   })));
   return NextResponse.json({items, page, total, hasNextPage: skip + take < total});
 }

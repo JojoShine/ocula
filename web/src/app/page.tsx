@@ -33,15 +33,16 @@ const AssetsTab = dynamic(() => import("@/components/AssetsTab").then(m => m.Ass
 const CollectorsTab = dynamic(() => import("@/components/CollectorsTab").then(m => m.CollectorsTab), { loading: TabLoading });
 const IpGuardTab = dynamic(() => import("@/components/IpGuardTab"), { loading: TabLoading });
 const ThirdPartyAlertsTab = dynamic(() => import("@/components/ExternalAlertsPanel").then(m => m.ThirdPartyAlertsTab), { loading: TabLoading });
-const FactsTab = dynamic(() => import("@/components/FactsTab").then(m => m.FactsTab), { loading: TabLoading });
+const ReviewDesk = dynamic(() => import("@/components/ReviewDesk").then(m => m.ReviewDesk), { loading: TabLoading });
 const DevicesTab = dynamic(() => import("@/components/DevicesTab").then(m => m.DevicesTab), { loading: TabLoading });
 const MonitorsTab = dynamic(() => import("@/components/MonitorsTab").then(m => m.MonitorsTab), { loading: TabLoading });
-const NetworkTab = dynamic(() => import("@/components/NetworkTab").then(m => m.NetworkTab), { loading: TabLoading });
 const AnalysisWorkspace = dynamic(() => import("@/components/AnalysisWorkspace").then(m=>m.AnalysisWorkspace), { loading: TabLoading });
 const AttackEventsTab = dynamic(() => import("@/components/AttackEventsTab").then(m => m.AttackEventsTab), { loading: TabLoading });
 const GraphExplorerTab = dynamic(() => import("@/components/GraphExplorerTab"), { loading: TabLoading });
 
 interface FactNavigation {
+  reviewQuery?:string;
+  reviewHost?:boolean;
   factId?: string;
   ruleCode?: string;
   focusFromGraph?: boolean;
@@ -200,6 +201,7 @@ export default function HomePage() {
     const restore = (event: PopStateEvent) => {
       const view = event.state?.oculaDeviceView;
       if (!view || !authenticated || (role && role !== "viewer")) return;
+      resetAnalysis(i=>i+1);
       setActiveTab(view.tab==="overview"?"health":view.tab);
       setDeviceView(view.device);
     };
@@ -223,7 +225,7 @@ export default function HomePage() {
   }, [activeTab, deviceView]);
 
   const handleSidebarTabChange = useCallback((tab: NavTabId) => {
-    if(tab==="behavior"||tab==="observations"||tab==="baselines")resetAnalysis(i=>i+1);
+    if(tab==="network"||tab==="behavior"||tab==="observations"||tab==="baselines")resetAnalysis(i=>i+1);
     setSessionAgent(undefined);
     setFromHome(false);
     setUnlinked(false);
@@ -325,7 +327,7 @@ export default function HomePage() {
   </AppShell>;
 
   if (isViewer && changingPassword) {
-    return <AppShell username={username} role={role} badges={badges} activeTab={activeTab} onLogout={handleLogout}
+    return <AppShell hidePageIntro username={username} role={role} badges={badges} activeTab={activeTab} onLogout={handleLogout}
       onTabChange={tab=>{setChangingPassword(false);handleSidebarTabChange(tab);}}>
       <MemberWorkspace key="viewer-password" role="reset" tab="health" />
       <div className="mt-2 text-center">
@@ -414,7 +416,7 @@ export default function HomePage() {
       {activeTab === "ip-guard" && <IpGuardTab/>}
       {activeTab === "external-alerts" && <ThirdPartyAlertsTab onFact={handleSelectFact}/>}
       {activeTab === "facts" && (
-        <FactsTab
+        <ReviewDesk go={handleSidebarTabChange} query={factNavigation.reviewQuery} hostView={factNavigation.reviewHost}
           key={`facts-${factNavigation.factId ?? "first"}-${factNavigation.ruleCode ?? ""}-${factNavigation.focusFromGraph ? "graph" : "default"}-${refreshKey}`}
           onNavigateTab={handleNavigateTab}
           onIncident={openIncident}
@@ -432,17 +434,15 @@ export default function HomePage() {
         onOpenFacts={()=>handleSidebarTabChange("facts")}
         onService={id=>{setFromBusiness(false);setMonitorId(id);setActiveTab("monitors");}}
         onDevice={id=>navigateDevice("devices",{id,fromAlerts:true})} />}
-      {(activeTab==="baselines"||activeTab==="observations"||activeTab==="behavior")&&
-        <AnalysisWorkspace key={analysisKey} tab={activeTab} navigate={setActiveTab} onConfigure={configureSessions}
-          onFact={handleSelectFact} onGuard={()=>handleSidebarTabChange("ip-guard")}/>}
-      {(activeTab==="network" || (activeTab==="devices" && !deviceView.id && !deviceView.form)) &&
-        <div className="mb-4"><AssetViews section="主机设备" secondary={activeTab==="network"}
+      {(activeTab==="network" || activeTab==="observations" || (activeTab==="devices" && !deviceView.id && !deviceView.form)) &&
+        <div className="mb-4"><AssetViews section="主机设备" secondary={activeTab!=="devices"}
           onChange={network=>navigateDevice(network?"network":"devices")}/></div>}
       {activeTab === "devices" && <DevicesTab key={refreshKey} view={deviceView} navigate={navigateDevice} />}
-      {activeTab === "network" && <NetworkTab key={refreshKey} username={username}
-        onConfigure={configureSessions} />}
+      {(activeTab==="network"||activeTab==="baselines"||activeTab==="observations"||activeTab==="behavior")&&
+        <AnalysisWorkspace key={analysisKey+"-"+refreshKey} username={username} tab={activeTab} navigate={setActiveTab} onConfigure={configureSessions}
+          onFact={handleSelectFact} onGuard={()=>handleSidebarTabChange("ip-guard")}/>}
       {(activeTab === "attack-events" || activeTab === "attack-attempts") &&
-        <AttackEventsTab initialImpact={priorityView} initialView={activeTab === "attack-attempts" ? "attempts" : "records"}
+        <AttackEventsTab onReview={(reviewQuery,reviewHost)=>{handleSidebarTabChange("facts");setFactNavigation({reviewQuery,reviewHost});}} initialImpact={priorityView} initialView={activeTab === "attack-attempts" ? "attempts" : "records"}
           key={refreshKey + "-" + activeTab} onFact={handleSelectFact} onIncident={openIncident} onNavigateTab={handleSidebarTabChange}/>}
       {activeTab === "scans" && (
         <ActiveScanTab

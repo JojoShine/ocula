@@ -4,6 +4,63 @@ import type { AdvisorySeverity, HostSoftwareAudit, OsSecurityUpdate, SoftwareCom
 
 export const SOFTWARE_AUDIT_TIMEOUT_MS = 45_000;
 
+// Export only explicit fixes for an exact installed RPM and bounded database banners.
+export const READ_VERSION_EVIDENCE = String.raw`
+if [ ! -f /etc/debian_version ] && command -v rpm >/dev/null 2>&1; then
+  timeout 5 rpm -q --qf '@@pkg %{NAME} %{VERSION}-%{RELEASE}\n[%{CHANGELOGTEXT}\n]' openssh-server openssl glibc sudo curl polkit systemd nginx tomcat redis postgresql-server mariadb-server mysql-server haproxy 2>/dev/null |
+  awk '
+    function emit() { if (ids != "") print "fix",pkg,ver,ids; ids=""; n=0 }
+    /^@@pkg / { emit(); pkg=$2; ver=$3; next }
+    {
+      line=toupper($0)
+      if (!sub(/^- *(DESC: *)?(RE)?FIX(ES|ED)?[ :]+/,"",line)) next
+      while (n<128 && match(line,/^CVE-[0-9][0-9][0-9][0-9]-[0-9]+/)) {
+        id=substr(line,1,RLENGTH)
+        if (!seen[pkg,ver,id]++) { ids=ids (n ? "," : "") id; n++ }
+        line=substr(line,RLENGTH+1)
+        if (!sub(/^[, ]+/,"",line)) break
+      }
+    }
+    END { emit() }'
+fi
+if command -v docker >/dev/null 2>&1; then
+  timeout 3 docker ps --no-trunc --format '{{.ID}} {{.Names}} {{.Image}}' 2>/dev/null |
+    head -n 60 | while read -r id name image; do
+      case "$id" in ""|*[!a-f0-9]*) continue;; esac
+      case "$image" in
+        postgres:*|*/library/postgres:*|ocula-haian-postgres:*) db=postgres; binary=postgres ;;
+        redis:*|*/library/redis:*) db=redis; binary=redis-server ;;
+        *) continue ;;
+      esac
+      count=$((count+1)); [ "$count" -le 6 ] || break
+      timeout 2 docker exec --user "$db" "$id" "$binary" --version 2>/dev/null | head -c 512 |
+        awk -v name="$name" -v image="$image" -v db="$db" '
+          NR==1 && db=="postgres" && $1=="postgres" && $2=="(PostgreSQL)" {print "dbver",name,image,db,$3}
+          NR==1 && db=="redis" && $1=="Redis" && $2=="server" && sub(/^v=/,"",$3) {print "dbver",name,image,db,$3}'
+    done
+fi
+true`;
+
+export function applyVersionEvidence(components: SoftwareComponent[], raw: string) {
+  for (const line of raw.split("\n")) {
+    const [kind, key, version, value, actual] = line.split(" ");
+    if (kind === "fix" && value) {
+      const name = key === "openssh-server" ? "openssh" : key === "postgresql-server" ? "postgres"
+        : key === "mysql-server" || key === "mariadb-server" ? "mysql" : key;
+      const pkg = components.find(c => c.source === "package" && c.name === name && c.version === version);
+      const ids = value.split(",").filter(id => /^CVE-\d{4}-\d{4,10}$/.test(id)).slice(0, 128);
+      if (pkg && ids.length) pkg.patchedCves = ids;
+    } else if (kind === "dbver" && /^\d+\.\d+(?:\.\d+)?$/.test(actual)) {
+      const db = components.find(c => c.source === "container" && c.name === value &&
+        (c.detail === `${key} (${version})` || c.detail === `${key} (${version} · 暴露端口)`));
+      if (db) {
+        db.version = actual;
+        db.versionSource = "binary";
+      }
+    }
+  }
+}
+
 // Strictly read-only, non-intrusive probe for firmware/DMI, kernel/RPM build dates,
 // native OS security advisories (Kylin/RHEL dnf/yum updateinfo, Ubuntu/Debian apt security),
 // running host middleware (including non-PATH /proc/<pid>/exe), and running Docker containers.
@@ -11,11 +68,13 @@ export const READ_SOFTWARE_AUDIT = [
   "export LC_ALL=C",
   `HAS_TO=""; TFLAG=""; if command -v timeout >/dev/null 2>&1; then HAS_TO=1; timeout -k 1 1 true >/dev/null 2>&1 && TFLAG="-k 2" || true; fi`,
   `t() { _s="$1"; shift; if [ -n "$HAS_TO" ]; then timeout $TFLAG "$_s" "$@"; else "$@"; fi; }`,
+  `deb=0; if [ -f /etc/debian_version ] && command -v dpkg-query >/dev/null 2>&1; then deb=1; fi`,
   `virt=$(t 2 systemd-detect-virt 2>/dev/null || echo unknown); echo "virt $virt"`,
   `for k in bios_vendor bios_version bios_date product_name; do [ -r "/sys/class/dmi/id/$k" ] && printf 'dmi %s %s\n' "$k" "$(tr -d '\r\n' < "/sys/class/dmi/id/$k" | cut -c1-120)"; done`,
   `awk -F: '/^microcode/{gsub(/^[ \t]+|[ \t]+$/,"",$2); print "microcode",$2; exit}' /proc/cpuinfo 2>/dev/null || true`,
   `for f in /sys/devices/system/cpu/vulnerabilities/*; do [ -r "$f" ] || continue; v=$(head -c 180 "$f" | tr -d '\r\n'); case "$v" in *Vulnerable*) printf 'cpuvuln %s: %s\n' "$(basename "$f")" "$v";; esac; done | head -n 15`,
-  `if command -v rpm >/dev/null 2>&1; then kb=$(t 4 rpm -q --qf '%{BUILDTIME}\n' "kernel-$(uname -r)" 2>/dev/null | head -n 1 || true); [ -n "$kb" ] && case "$kb" in *[!0-9]*) ;; *) echo "kbuilt $kb" ;; esac; fi`,
+  `if [ "$deb" = 0 ] && command -v rpm >/dev/null 2>&1; then kb=$(t 4 rpm -q --qf '%{BUILDTIME}\n' "kernel-$(uname -r)" 2>/dev/null | head -n 1 || true); [ -n "$kb" ] && case "$kb" in *[!0-9]*) ;; *) echo "kbuilt $kb" ;; esac; fi`,
+  `echo "arch $(uname -m 2>/dev/null || true)"`,
   `echo "unamev $(uname -v 2>/dev/null || true)"`,
   `t 2 ss -tlnp 2>/dev/null | grep -oE '"[^"]+"' | tr -d '"' | sort -u | head -n 40 | awk '{print "listen",$0}' || true`,
   `{ t 2 ss -tlnp 2>/dev/null | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u | while read p; do readlink -f "/proc/$p/exe" 2>/dev/null || true; done; for c in /usr/sbin/nginx /usr/local/nginx/sbin/nginx /usr/local/openresty/nginx/sbin/nginx /usr/local/bin/node /usr/local/bin/redis-server /usr/sbin/haproxy; do [ -x "$c" ] && echo "$c"; done; } | sort -u | head -n 40 | while read exe; do
@@ -42,10 +101,10 @@ export const READ_SOFTWARE_AUDIT = [
   `command -v minio >/dev/null 2>&1 && t 2 minio --version 2>/dev/null | head -n 1 | awk '{print "bin minio",$0}' || true`,
   `command -v haproxy >/dev/null 2>&1 && t 2 haproxy -v 2>/dev/null | head -n 1 | awk '{print "bin haproxy",$0}' || true`,
   `command -v docker >/dev/null 2>&1 && t 2 docker --version 2>/dev/null | head -n 1 | awk '{print "bin docker",$0}' || true`,
-  `if command -v rpm >/dev/null 2>&1; then t 5 rpm -q --qf 'pkg %{NAME} %{VERSION}-%{RELEASE} %{BUILDTIME}\n' openssh-server openssl glibc sudo curl polkit systemd nginx nodejs redis postgresql-server mariadb-server mysql-server docker-ce tomcat haproxy 2>/dev/null | grep -v 'is not installed' || true; elif command -v dpkg-query >/dev/null 2>&1; then t 5 dpkg-query -W -f='pkg \${Package} \${Version}\n' openssh-server openssl libc6 sudo curl policykit-1 systemd nginx nodejs redis-server postgresql mysql-server mariadb-server docker-ce docker.io tomcat9 tomcat10 haproxy 2>/dev/null || true; fi`,
+  `if [ "$deb" = 0 ] && command -v rpm >/dev/null 2>&1; then t 5 rpm -q --qf 'pkg %{NAME} %{VERSION}-%{RELEASE} %{BUILDTIME}\n' openssh-server openssl glibc sudo curl polkit systemd nginx nodejs redis postgresql-server mariadb-server mysql-server docker-ce tomcat haproxy 2>/dev/null | grep -v 'is not installed' || true; elif command -v dpkg-query >/dev/null 2>&1; then t 5 dpkg-query -W -f='pkg \${Package} \${Version} \${db:Status-Status}\n' openssh-server openssl libc6 sudo curl policykit-1 systemd nginx nodejs redis-server postgresql mysql-server mariadb-server docker-ce docker.io tomcat9 tomcat10 haproxy 2>/dev/null | awk '$4 == "installed" {print $1,$2,$3}' || true; fi`,
   // Strictly read-only OS repository security advisory check (Kylin/RHEL dnf/yum updateinfo, Ubuntu/Debian apt -s).
   // Try local cache (-C) first and attempt at most one bounded online query so offline/intranet hosts never stall.
-  `if command -v dnf >/dev/null 2>&1; then
+  `if [ "$deb" = 0 ] && command -v dnf >/dev/null 2>&1; then
     out=$(t 4 dnf -q -C updateinfo list cves --available 2>/dev/null | grep -E '^(CVE-|KYLINSA-|RHSA-|RLSA-|ELSA-)' | head -n 60 || true)
     if [ -z "$out" ]; then out=$(t 4 dnf -q -C updateinfo list security --available 2>/dev/null | grep -E '^(CVE-|KYLINSA-|RHSA-|RLSA-|ELSA-)' | head -n 60 || true); fi
     if [ -z "$out" ]; then
@@ -56,7 +115,7 @@ export const READ_SOFTWARE_AUDIT = [
       fi
     fi
     if [ -n "$out" ]; then echo "secsrc dnf-updateinfo"; printf '%s\n' "$out" | awk '{print "secupd",$1,$2,$3}'; else echo "secsrc unavailable"; fi
-  elif command -v yum >/dev/null 2>&1; then
+  elif [ "$deb" = 0 ] && command -v yum >/dev/null 2>&1; then
     out=$(t 4 yum -q -C updateinfo list cves 2>/dev/null | grep -E '^(CVE-|KYLINSA-|RHSA-|RLSA-|ELSA-)' | head -n 60 || true)
     if [ -z "$out" ]; then out=$(t 4 yum -q -C updateinfo list sec 2>/dev/null | grep -E '^(CVE-|KYLINSA-|RHSA-|RLSA-|ELSA-)' | head -n 60 || true); fi
     if [ -z "$out" ]; then
@@ -72,7 +131,7 @@ export const READ_SOFTWARE_AUDIT = [
     if [ -n "$out" ]; then echo "secsrc apt-security"; printf '%s\n' "$out" | awk '{print "aptsec",$0}'; else echo "secsrc apt-security"; fi
   fi`,
   `if command -v docker >/dev/null 2>&1; then t 3 docker ps --format 'ctr {{.Names}}\t{{.Image}}\t{{.Ports}}' 2>/dev/null | head -n 60 || true; fi`,
-  `true`,
+  READ_VERSION_EVIDENCE,
 ].join("\n");
 
 function epochToIsoDate(raw?: string): string | undefined {
@@ -127,13 +186,9 @@ function extractVersionFromImage(image: string): { name: string; version: string
     const m = tag.match(/^v?(\d+(?:\.\d+(?:\.\d+)?)?)/);
     if (m) return { name: "node", version: m[1] };
   }
-  if (repo === "redis") {
-    const m = tag.match(/(\d+\.\d+(?:\.\d+)?)/);
-    if (m) return { name: "redis", version: m[1] };
-  }
-  if (repo === "postgres" || repo === "postgresql" || repo.endsWith("-postgres")) {
-    const m = tag.match(/^(\d+(?:\.\d+)?)/);
-    if (m) return { name: "postgres", version: m[1] };
+  if (repo === "redis" || repo === "postgres" || repo === "postgresql" || repo.endsWith("-postgres")) {
+    const m = tag.match(/^(\d+(?:\.\d+){0,2})(?:-|$)/);
+    if (m) return { name: repo === "redis" ? "redis" : "postgres", version: m[1] };
   }
   if (repo === "mysql" || repo === "mariadb") {
     const m = tag.match(/(\d+\.\d+(?:\.\d+)?)/);
@@ -347,13 +402,10 @@ export function parseSoftwareAuditOutput(raw: string, auditedAt = new Date().toI
           const running = parsed.name === "openssh" || parsed.name === "openssl" || parsed.name === "docker"
             ? true
             : [...listeners].some(l => l.includes(parsed.name) || (parsed.name === "postgres" && l.includes("postmaster")));
-          const pkg = pkgInfo.get(parsed.name);
-          const preferPkg = (parsed.name === "openssh" || parsed.name === "openssl") && pkg;
           components.push({
             name: parsed.name,
-            version: preferPkg ? pkg.version : parsed.version,
-            source: preferPkg ? "package" : "host",
-            ...(preferPkg && pkg.builtAt ? { builtAt: pkg.builtAt } : {}),
+            version: parsed.version,
+            source: "host",
             running,
           });
         }
@@ -377,22 +429,16 @@ export function parseSoftwareAuditOutput(raw: string, auditedAt = new Date().toI
     }
   }
 
-  // Upgrade openssh/openssl with package EVR + build date if pkg line appeared after bin line,
-  // and append core OS security packages (glibc, sudo, curl, polkit, systemd, tomcat, haproxy).
-  for (const c of components) {
-    if ((c.name === "openssh" || c.name === "openssl") && c.source === "host") {
-      const pkg = pkgInfo.get(c.name);
-      if (pkg) {
-        c.version = pkg.version;
-        c.source = "package";
-        if (pkg.builtAt) c.builtAt = pkg.builtAt;
-      }
-    }
-  }
-  const existingNames = new Set(components.map(c => c.name));
+  // Keep custom installs and containers separate from the system package.
   for (const [name, info] of pkgInfo.entries()) {
-    if (existingNames.has(name) || components.length >= 120) continue;
-    existingNames.add(name);
+    const upstream = info.version.replace(/^\d+:/, "").split("-")[0];
+    const binary = components.find(c => c.name === name && c.source === "host" && c.version === upstream
+      && (!c.detail || /^\/usr\/(s?bin)\/[^/]+$/.test(c.detail)));
+    if (binary) {
+      Object.assign(binary, info, { source: "package" });
+      continue;
+    }
+    if (components.length >= 120) continue;
     components.push({
       name,
       version: info.version.slice(0, 128),
@@ -401,7 +447,9 @@ export function parseSoftwareAuditOutput(raw: string, auditedAt = new Date().toI
     });
   }
 
+  applyVersionEvidence(components, raw);
   return {
+    architecture:raw.match(/^arch ([\w.-]{1,32})$/m)?.[1],
     auditedAt,
     virtualization,
     ...(biosVendor ? { biosVendor } : {}),

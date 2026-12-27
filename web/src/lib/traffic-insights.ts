@@ -1,3 +1,4 @@
+import { egressScope } from "./egress-scope";
 import { learningGate } from "./baseline-admission";
 import type { Prisma } from "@prisma/client";
 import { activeMarks,peerInfo,markExpression } from "./traffic-marks";
@@ -73,12 +74,13 @@ export async function insights(db:DB,agent:string,page:number,q:string,mode:stri
       GROUP BY n.id ORDER BY n.id`;
     return {rows};
   }
+  const scope=await egressScope(db);
   const rows=await db.$queryRaw<Link[]>`SELECT e."agentId",subject,remote,port,protocol,max(at) at,
       CASE WHEN count(DISTINCT domain)=1 AND count(domain)=count(*) THEN min(domain) END AS domain,
       CASE WHEN count(DISTINCT process)=1 AND count(process)=count(*) THEN min(process) END AS process,
       sum(tx)::float8 tx,sum(rx)::float8 rx,coalesce(sum(tx) FILTER(WHERE at>${new Date(now-5*minute)}),0)::float8 recent,
       sum(groups)::int groups,count(*) OVER()::int AS total FROM "EgressSample" e JOIN "AgentNode" n ON n.id=e."agentId"
-      WHERE at>${new Date(now-1440*minute)} AND n.status='active' AND (${agent}='' OR e."agentId"=${agent})
+      WHERE ${scope.sql} AND at>${new Date(now-1440*minute)} AND n.status='active' AND (${agent}='' OR e."agentId"=${agent})
         AND strpos(lower(subject||coalesce(domain,'')||coalesce(process,'')),lower(${q}))>0
       GROUP BY 1,2,3,4,5 ORDER BY tx DESC,1,2 LIMIT 12 OFFSET ${(page-1)*12}`;
   const bases=await outboundBases(db,now,agent);

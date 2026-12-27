@@ -103,3 +103,21 @@ it("limits network labels to selected nodes, time and CIDR",()=>{
   for(const patch of [{agentId:"b"},{remote:"192.0.3.10"},{at:new Date(+at-1000)}])
     expect(peerInfo([rule],{...peer,...patch}).internal).toBe(false);
 });
+
+it("keeps self connections in raw flows but out of outbound samples for this node only",()=>{
+  const epoch=randomUUID(),now=Date.now();
+  const rows=["127.0.0.2","::1","10.0.0.2","203.0.113.1","10.0.0.3","203.0.113.10"].map((remote,i)=>({
+    local:"10.0.0.2",remote,localPort:4000+i,remotePort:5432,tx:1,rx:1,
+    protocol:i===3?"UDP":"TCP",direction:i===3?"udp_out":"out",first:now-1000,since:now-1000,last:now,
+  }));
+  const window=flowWindow({id:"a".repeat(32),epoch,start:now-2000,end:now,rows,tx:6,rx:6,omitted:0,skipped:0},epoch,now)!;
+  try{
+    vi.stubEnv("OCULA_NODE_IP_MAP","a=10.0.0.2=203.0.113.1");
+    const peers=(id:string)=>egressSamples(id,window).map(s=>s.remote);
+    expect(peers("a")).toEqual(["10.0.0.3","203.0.113.10"]);
+    expect(peers("b")).toContain("203.0.113.1");
+    vi.stubEnv("OCULA_NODE_IP_MAP","a=10.0.0.2=203.0.113.1,b=10.0.0.3=203.0.113.1");
+    expect(peers("a")).toContain("203.0.113.1");
+    expect(window.rows).toHaveLength(6);
+  }finally{vi.unstubAllEnvs()}
+});

@@ -62,7 +62,7 @@ export function Machines({id,state,change,agent=false}:Props & {agent?:boolean})
       <div className={actions}>
         <button className={button} onClick={()=>change(n.id,"模拟诊断通过",{flags:{...state.flags,[key]:true}})}>模拟健康诊断</button>
         <Jump tab={agent?"devices":"agents"} id={n.id}>{agent?"主机指标":"采集节点"}</Jump>
-        <Jump tab="observations">外联分析</Jump>
+        <Jump tab="observations">主机外联</Jump>
       </div>
       {state.flags[key]&&<p role="status" className="flex items-center gap-2 text-teal-700 dark:text-teal-300"><CheckCircle2 size={16}/>心跳正常 · 最近一轮上报成功 · 积压 0 条</p>}
     </>};

@@ -1,3 +1,4 @@
+import {intrusion} from "@/lib/review";
 import { sanitizeText } from "@/lib/detector";
 import { externalName } from "@/lib/external-guidance";
 import { recovery } from "@/lib/incident-recovery";
@@ -21,7 +22,7 @@ const id = z.string().min(1).max(100);
 const filters = z.object({
   id:id.optional(),businessId:id.optional(),
   status:z.enum(["active","ended","all","open","mine","closed","feedback","review","pending","working","watching","unassigned"]).default("active"),
-  kind:z.enum(["all","host","service","traffic","risk","external","gateway","observation"]).default("all"),
+  kind:z.enum(["all","security","operations","review","host","service","traffic","risk","external","gateway","observation"]).default("all"),
   q:z.string().trim().max(100).default(""),
 });
 const options = {headers:{"Cache-Control":"no-store"}};
@@ -115,6 +116,8 @@ export async function GET(req:Request) {
     const [current]=await reviewed([item],scope,true);
     return Response.json({...summary(current),wecom,signals:current.signals,related,allowed,members,diagnosis:await incidentDiagnosis(current,scope)},options);
   }
+  const security:Prisma.IncidentSignalWhereInput={OR:[{kind:{in:["risk","observation","review","external"]}},
+    {kind:"host",OR:intrusion.map(metric=>({fingerprint:{endsWith:":"+metric}}))}]};
   const where:Prisma.IncidentWhereInput = {
     ...access,businessId:{equals:businessId,in:scope},
     endedAt:status==="active"?null:status==="ended"?{not:null}:undefined,
@@ -122,7 +125,7 @@ export async function GET(req:Request) {
       ["closed","working","watching","pending","review"].includes(status)?status:undefined,
     ...(status==="mine"?{assignee:user.username}:status==="unassigned"?{AND:{assignee:null}}:{}),
     falsePositive:status==="feedback"?true:undefined,
-    signals:kind==="all"?undefined:{some:{kind}},
+    signals:kind==="all"?undefined:kind==="security"?{some:security}:kind==="operations"?{none:security}:{some:{kind}},
     ...(q && {businessName:{contains:q,mode:"insensitive"}}),
   };
   const {page,pageSize} = parsePaginationParams(params,{defaultPageSize:10,maxPageSize:50});

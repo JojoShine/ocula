@@ -18,6 +18,7 @@ export async function recovery(tx:Tx,item:Watched,at:Date,traffic:Traffic) {
     fingerprint:{in:item.signals.map(s=>s.fingerprint)},OR:[{endedAt:null},{endedAt:{gt:range.gt}}],
   },select:{id:true}});
   if (recurrence) return {ok:false,message:"近 10 分钟出现同类异常，需重新验证"};
+  if(item.signals.some(s=>s.kind==="review"))return {ok:false,message:"人工升级的风险需核对证据并手动结案"};
   const evidence:string[]=[];
   if (item.signals.some(s=>s.kind==="traffic")) {
     const windows=traffic.get(item.businessId);

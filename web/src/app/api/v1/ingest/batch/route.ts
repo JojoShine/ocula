@@ -11,6 +11,7 @@ import { gunzipSync } from "node:zlib";
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { IngestBatchRequestSchema } from "@/lib/protocol";
+import {requestLinks,matchLinks} from "@/lib/intel-match";
 import { ingestEvents } from "@/lib/ingest";
 import { ingestLogBatch } from "@/lib/ingest-log-batch";
 import { jsonError, requireAgentAuth } from "@/lib/api-auth";
@@ -123,9 +124,11 @@ export async function POST(req: Request) {
     ? (await prisma.businessSystem.findMany({select:{rules:true}})).flatMap(s=>s.rules as BusinessRule[]) : [];
   const proxyRoutes=unified && events.some(e=>e.capturePort)
     ? await activeRoutes(prisma,auth.agent.id,auth.agent.collectionPolicy,managed?.packets?managed.revision:undefined) : [];
+  const intelVisits=new Map<number,string>();
   const passiveVisits=new Map<number,string>();
   const summary = await ingestEvents(parsed.data.events, {
     ...(unified && vaultReady && rules.length>0 && (!managed||managed.passive) && {passiveVisits}),
+    ...(unified && {intelVisits}),
     ...(proxyRoutes.length && {proxyRoutes}),
     ...(unified && vaultReady && (!managed||managed.packets) && {businessRequests:business,samplePackets:auth.agent.samplePackets}),
     ...(rules.length>0 && {packetScope:(host:string,path:string,port:number)=>packetScope(rules,host,path,port)}),
@@ -139,6 +142,14 @@ export async function POST(req: Request) {
       ? { sniffTraffic: true }
       : {}),
   });
+
+  const links=new Map<string,Map<string,string>>();
+  for(const [index,id] of intelVisits){
+    const found=requestLinks(events[index].ephemeralRaw!);
+    if(found.size)links.set(id,found);
+    if(links.size>=64)break;
+  }
+  if(links.size)void matchLinks(auth.agent.id,links).catch(()=>console.warn("Request intelligence matching failed"));
 
   let passiveAccepted=0;
   if (unified && vaultReady) {

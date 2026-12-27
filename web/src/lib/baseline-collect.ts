@@ -4,6 +4,7 @@ import type { Prisma } from "@prisma/client";
 import { assignEndpoint,businessRule } from "./business";
 import { activeMarks,markExpression,peerInfo } from "./traffic-marks";
 import { egressSubject,flowRow } from "./flow-window";
+import { sessionHost } from "./session-host";
 import { type Dimension,type Values,step } from "./baseline-rules";
 
 type DB=Prisma.TransactionClient;
@@ -153,8 +154,10 @@ export async function collect(db:DB,start:number,replay?:{agentId:string;scope:s
     const list=flowTimes.get(w.agentId)??[];
     list.push(+w.at);flowTimes.set(w.agentId,list);
     if(w.skipped||w.omitted)incomplete.add(w.agentId);
-    for(const [i,r] of flowRow.array().parse(w.rows).entries()){
-      if(r.direction!=="out"&&r.direction!=="udp_out")continue;
+    const rows=flowRow.array().parse(w.rows);
+    const host=sessionHost(w.agentId,new Set(rows.map(r=>r.local)));
+    for(const [i,r] of rows.entries()){
+      if((r.direction!=="out"&&r.direction!=="udp_out")||host.isSelf(r.remote))continue;
       const subject=egressSubject(r);
       const info=peerInfo(rules,{...r,agentId:w.agentId,session:w.batchId+":"+i,at:w.at,port:r.remotePort});
       const zone=info.internal?"内网":"公网";

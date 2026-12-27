@@ -1,7 +1,7 @@
 "use client";
 
 import type {ErrorWindow} from "./ServerErrors";
-import { useState } from "react";
+import React, { useState } from "react";
 import dynamic from "next/dynamic";
 import { Activity, ArrowUpRight, Boxes, CheckCircle2, ChevronRight, CircleAlert, Fingerprint, ShieldAlert, Siren } from "lucide-react";
 import type { HealthPage, HealthState } from "@/lib/business-health";
@@ -24,7 +24,7 @@ type Props = {
   brief?:Brief;
   demo:boolean;
   filter:(state:Filter)=>void;
-  go:(tab:NavTabId)=>void;
+  go:(tab:NavTabId,priority?:boolean)=>void;
   open:(id:string,name:string,expected:number,failures:boolean)=>void;
   task:(id:string)=>void;
   onErrors?:(scope:ErrorWindow)=>void;
@@ -218,11 +218,8 @@ export function WorkbenchBoard({data,brief,go,filter,open,task,demo,onFact,onErr
       note:"近 5 分钟 · 查看明细"},
     {icon:Boxes,label:"已关联 API",value:compact(traffic.apis),color:"var(--blue)",action:()=>go("assets"),
       note:"24 小时新增 API　"+format(brief?.newApis)},
-    {icon:ShieldAlert,label:brief?.categories?"待研判漏洞":"待处置风险",
-      value:brief?.categories ? compact(brief.categories.vulnerabilities) : brief?.risks==null?"—":compact(brief.risks),
-      color:"var(--bad)",action:()=>go("facts"),
-      note:brief?.categories ? "已确认 "+format(brief.categories.confirmed)+" · 疑似 "+format(brief.categories.potential)
-        : "严重及高危 "+format(brief?.urgent)+(brief?.pendingExternal?" · 待核对 "+format(brief.pendingExternal)+" 组":"")},
+    {icon:ShieldAlert,label:"待修复漏洞",value:format(brief?.confirmed),color:"var(--bad)",
+      action:()=>go("facts",true),note:"仅统计已确认漏洞 · 查看明细"},
     {icon:Siren,label:"未结事件",value:format(brief?.total),color:"var(--warn)",action:()=>go("incidents"),
       note:"未关联告警　"+format(brief?.unlinked)},
   ];
@@ -272,14 +269,15 @@ export function WorkbenchBoard({data,brief,go,filter,open,task,demo,onFact,onErr
     <AttackChart brief={brief} go={go}/>
     <section className={styles.tasks}>
       <header>
-        <h2 title="每个未结事件计一次，另计未关联的告警和第三方告警组">优先处理{brief?.pendingTotal!==undefined&&<span>{format(brief.pendingTotal)} 项</span>}</h2>
+        <h2 title="每个未结事件计一次，另计待研判线索和未关联的运行告警">优先处理{brief?.pendingTotal!==undefined&&<span>{format(brief.pendingTotal)} 项</span>}</h2>
         <button onClick={()=>go("incidents")}>全部事件<ArrowUpRight/></button>
       </header>
-      {(!!brief?.unlinked||!!brief?.outsideExternal)&&<div className={styles.taskLinks}>
-        {!!brief.unlinked&&<button onClick={()=>go("alerts")}>独立告警 <b>{format(brief.unlinked)}</b></button>}
+      {(!!brief?.reviewCount||!!brief?.unlinked||!!brief?.outsideExternal)&&<div className={styles.taskLinks}>
+        {!!brief.reviewCount&&<button onClick={()=>go("facts")}>待研判线索 <b>{format(brief.reviewCount)}</b></button>}
+        {!!brief.unlinked&&<button onClick={()=>go("alerts")}>{brief.reviewCount===undefined?"独立告警":"运行告警"} <b>{format(brief.unlinked)}</b></button>}
         {!!brief.outsideExternal&&<button onClick={()=>go("external-alerts")}>第三方告警 <b>{format(brief.outsideExternal)}</b></button>}
       </div>}
-      {!brief?.tasks.length ? <div className={styles.empty}>{brief?<><CheckCircle2 size={22}/>{brief.pendingTotal?"请核对未关联告警":"暂无未结事件"}</>:"暂无事件数据"}</div> :
+      {!brief?.tasks.length ? <div className={styles.empty}>{brief?<><CheckCircle2 size={22}/>{brief.pendingTotal?"请核对上方待办":"暂无未结事件"}</>:"暂无事件数据"}</div> :
         <div className={styles.events}>{brief.tasks.slice(0,3).map(t=><button key={t.id} onClick={()=>task(t.id)} title={t.title}>
           <i style={{background:t.endedAt?"var(--gap-color)":t.severity==="critical"?"var(--bad)":t.severity==="high"?"var(--warn)":"var(--blue)"}}/>
           <span className="min-w-0"><b className="block truncate">{t.title}</b>
