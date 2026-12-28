@@ -1,3 +1,5 @@
+//go:build !setup
+
 package main
 
 import (
@@ -11,10 +13,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows/svc"
-	"golang.org/x/sys/windows/svc/mgr"
 )
-
-const serviceName = "OculaWindows"
 
 type service struct{ agent *agent }
 
@@ -78,15 +77,7 @@ func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "--install":
-			manager, err := mgr.Connect()
-			if err != nil {
-				log.Fatal(err)
-			}
-			defer manager.Disconnect()
-			service, err := manager.CreateService(serviceName, exe, mgr.Config{
-				DisplayName: "Ocula Windows Collector",
-				StartType:   mgr.StartAutomatic, ServiceStartName: `NT SERVICE\` + serviceName,
-			})
+			service, err := registerService(exe)
 			if err != nil {
 				log.Fatal(err)
 			}

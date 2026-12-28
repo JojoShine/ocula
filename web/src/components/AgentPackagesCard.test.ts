@@ -11,6 +11,8 @@ it.each(["https://console.test/ocula", "https://console.test"])("shows Windows s
     serverUrl, windows: true, token: "must-never-appear", unified: false,
   }));
   expect(html).toMatch(/aria-selected="true"[^>]*>Windows/);
+  expect(html).toContain("ocula-windows-amd64-setup.exe");
+  expect(html).toContain("一键安装");
   expect(html).toContain("config.example.json");
   expect(html).toContain(serverUrl);
   expect(html).toContain(".\\install.ps1");

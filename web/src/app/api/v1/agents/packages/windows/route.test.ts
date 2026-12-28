@@ -7,7 +7,7 @@ import { createSessionToken, getAdminCredentials, SESSION_COOKIE_NAME } from "@/
 import { GET as list } from "../route";
 import { GET } from "./route";
 
-it("requires a session and only serves the verified Windows ZIP listed by this console", async () => {
+it("prefers the verified Windows EXE and preserves authenticated ZIP downloads", async () => {
   const root = await mkdtemp(join(tmpdir(), "ocula-win-"));
   try {
     vi.spyOn(process, "cwd").mockReturnValue(join(root, "web"));
@@ -32,6 +32,26 @@ it("requires a session and only serves the verified Windows ZIP listed by this c
     expect(response.headers.get("Content-Disposition")).toContain(name);
     expect(response.headers.get("X-Ocula-Sha256")).toBe(digest);
     expect(await response.text()).toBe("zip");
+    const setup = "ocula-windows-amd64-setup.exe";
+    const setupFile = join(dir, setup);
+    const setupUrl = url + "?format=exe";
+    const setupRequest = new Request(setupUrl, { headers: { cookie } });
+    expect((await GET(new Request(setupUrl))).status).toBe(401);
+    expect((await GET(setupRequest)).status).toBe(404);
+    await writeFile(setupFile, "exe");
+    const setupDigest = createHash("sha256").update("exe").digest("hex");
+    await writeFile(setupFile + ".sha256", setupDigest + "  " + setup + "\n");
+    expect((await (await list(request)).json()).packages).toContainEqual(expect.objectContaining({
+      os: "windows", filename: setup, downloadPath: new URL(url).pathname + "?format=exe", sha256: setupDigest,
+    }));
+    const installer = await GET(setupRequest);
+    expect(installer.headers.get("Content-Disposition")).toContain(setup);
+    expect(installer.headers.get("Content-Type")).toBe("application/octet-stream");
+    expect(installer.headers.get("X-Ocula-Sha256")).toBe(setupDigest);
+    expect(await installer.text()).toBe("exe");
+    expect(await (await GET(request)).text()).toBe("zip");
+    await writeFile(setupFile, "changed");
+    expect((await GET(setupRequest)).status).toBe(404);
     await writeFile(file, "changed");
     expect((await GET(request)).ok).toBe(false);
     expect((await (await list(request)).json()).packages.some((p: {os:string}) => p.os === "windows")).toBe(false);

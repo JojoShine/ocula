@@ -304,10 +304,10 @@ export function CollectorsTab({ onDataImported,onFact,onAttacks,onAgents, onConf
 
                     {createdMode==="windows"?<div className="space-y-1.5 pt-1">
                       <strong>Windows Server x64 · 独立只读探针</strong>
-                      <a className="block font-medium text-cyan-700 underline dark:text-cyan-300" href={appPath("/api/v1/agents/packages/windows")} download="ocula-windows-amd64.zip">下载 Windows 安装包（未签名试用版）</a>
+                      <a className="block font-medium text-cyan-700 underline dark:text-cyan-300" href={appPath("/api/v1/agents/packages/windows?format=exe")} download="ocula-windows-amd64-setup.exe">下载 Windows 一键安装 EXE（未签名试用版）</a>
                       <button type="button" className="font-medium text-cyan-700 underline dark:text-cyan-300" onClick={() => setSubTab("packages")}>查看 Windows 安装步骤与配置示例</button>
-                      <p>解压 ocula-windows-amd64.zip，在 config.example.json 中填写控制台 HTTPS 地址，按需授权 IIS 目录和 Windows 事件日志。</p>
-                      <p>用管理员 PowerShell 在解压目录运行 <code>.\install.ps1</code>，按提示粘贴上方 Token。上线后，在「节点与健康」启用事件采集，在「日志源」验证 IIS 站点。</p>
+                      <p>核对安装包后双击 EXE，确认管理员授权，填写控制台 HTTPS 地址{serverUrl.startsWith("https://") && <code className="break-all"> {serverUrl}</code>}，粘贴上方 Token，点击「一键安装」。</p>
+                      <p>在「节点与健康」确认心跳。默认只采集主机指标，按需授权事件日志并在「日志源」验证 IIS 站点。</p>
                     </div>:<>
                     <div className="space-y-1.5 pt-1">
                       <div className="flex flex-wrap items-center justify-between gap-2">

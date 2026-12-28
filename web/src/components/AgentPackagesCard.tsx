@@ -292,7 +292,7 @@ export function AgentPackagesCard({ serverUrl, token, unified=true, windows=fals
               {pkg.os === "windows" && (
                 <p className="text-xs leading-5 text-slate-600 dark:text-slate-300">
                   未签名试用版，尚未实机验证。默认采集主机指标，可选 IIS W3C 访问日志和 Windows 事件摘要。
-                  请在「部署与维护」单独创建 Windows Token，按压缩包内的 README.md 安装。
+                  请在「部署与维护」单独创建 Windows Token，按下方指引安装。
                 </p>
               )}
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 pt-2 dark:border-slate-800">
@@ -309,7 +309,7 @@ export function AgentPackagesCard({ serverUrl, token, unified=true, windows=fals
                     onClick={pkg.os === "windows" ? () => { setGuideMode("windows"); setGuideOpen(true); } : undefined}
                     className="inline-flex items-center gap-1.5 rounded-md bg-cyan-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-cyan-500 active:bg-cyan-700 dark:bg-cyan-600 dark:text-white dark:hover:bg-cyan-500">
                     <Download className="h-3.5 w-3.5" />
-                    <span>{pkg.os === "windows" ? "下载 Windows 安装包" : "下载二进制"}</span>
+                    <span>{pkg.os === "windows" ? (pkg.filename.endsWith(".exe") ? "下载 Windows 一键安装 EXE" : "下载 Windows ZIP") : "下载二进制"}</span>
                   </a>
                 ) : (
                   <span className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-md bg-slate-200 px-2.5 py-1 text-xs font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-500">
@@ -429,42 +429,50 @@ export function AgentPackagesCard({ serverUrl, token, unified=true, windows=fals
               </div>
               <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
                 <Terminal className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
-                <span>{isWindows ? "管理员 PowerShell · 只读采集" : guideMode==="unified" ? "单服务 · 单凭据 · 统一心跳" : guideMode === "sniff" ? "无需改动业务或 Nginx 配置" : guideMode === "proxy" ? "可和 Linux 旁路服务同机运行" : "前台启动，无需 root 权限"}</span>
+                <span>{isWindows ? "管理员授权 · 只读采集" : guideMode==="unified" ? "单服务 · 单凭据 · 统一心跳" : guideMode === "sniff" ? "无需改动业务或 Nginx 配置" : guideMode === "proxy" ? "可和 Linux 旁路服务同机运行" : "前台启动，无需 root 权限"}</span>
               </span>
             </div>
 
             {isWindows ? <div className="min-w-0 space-y-4 text-xs leading-5">
               <section className="space-y-2">
                 <h4 className="font-semibold">1. 校验安装包，准备专属 Token</h4>
-                <p>将 ZIP 传到 Windows 服务器。在文件所在目录打开 PowerShell，核对结果与上方 Windows 卡片的 SHA-256 一致后，解压到仅管理员可写的目录。</p>
-                <CommandBlock label="计算安装包的 SHA-256" copyKey="win-hash" copiedKey={copiedKey} onCopy={handleCopy}
-                  command={String.raw`Get-FileHash .\ocula-windows-amd64.zip -Algorithm SHA256`} />
-                <p>在「部署与维护 → 手动创建 Token」选择「Windows 只读探针（x64）」。每台主机单独创建，立即保存仅显示一次的 Token。</p>
+                <p>将 EXE 传到 Windows 服务器，核对文件的 SHA-256 与上方卡片一致。每台主机在「部署与维护 → 手动创建 Token」单独创建一个 Windows 只读探针 Token。</p>
+                <CommandBlock label="校验 EXE（PowerShell）" copyKey="win-hash" copiedKey={copiedKey} onCopy={handleCopy}
+                  command={String.raw`Get-FileHash .\ocula-windows-amd64-setup.exe -Algorithm SHA256`} />
               </section>
               <section className="space-y-2">
-                <h4 className="font-semibold">2. 配置采集范围</h4>
-                <p>默认只采集主机指标。按需勾选下方日志，将生成的配置复制到解压目录的 <code>config.example.json</code>。使用私有 CA 时，将证书另存为同目录的 <code>ca.pem</code>。</p>
-                <div className="flex flex-wrap gap-x-5 gap-y-1">
-                  <label className="flex items-center gap-2"><input type="checkbox" checked={iis} onChange={e => setIis(e.target.checked)} />IIS 访问日志</label>
-                  <label className="flex items-center gap-2"><input type="checkbox" checked={events} onChange={e => setEvents(e.target.checked)} />Windows 事件日志</label>
-                </div>
-                <CommandBlock label="config.example.json" copyLabel="复制配置" copyKey={`win-config-${iis}-${events}`} copiedKey={copiedKey} onCopy={handleCopy}
-                  command={JSON.stringify({
-                    server: effectiveServerUrl.startsWith("https://") ? effectiveServerUrl : "https://console.example.com" + appPath(),
-                    events, iis: iis ? { site1: String.raw`C:\inetpub\logs\LogFiles\W3SVC1` } : {},
-                  }, null, 2)} />
-                {!effectiveServerUrl.startsWith("https://") && <p className="text-amber-600 dark:text-amber-300">请将示例地址替换为服务器可访问的控制台 HTTPS 地址，保留部署子路径。</p>}
-                {iis && <p>把 W3SVC1 示例目录改为实际的 IIS W3C 日志目录，保留 JSON 中的双反斜杠。</p>}
+                <h4 className="font-semibold">2. 双击 EXE，确认管理员授权</h4>
+                <p>填写控制台 HTTPS 地址并粘贴本机 Token，点击「一键安装」。保留部署子路径，无需添加 /api/v1。</p>
+                {effectiveServerUrl.startsWith("https://") ? (
+                  <CommandBlock label="控制台地址" copyLabel="复制地址" copyKey="win-server" copiedKey={copiedKey} onCopy={handleCopy} command={effectiveServerUrl} />
+                ) : <p className="text-amber-600 dark:text-amber-300">当前页面使用 HTTP，请填写服务器可访问的 HTTPS 地址。</p>}
+                <p>默认只采集主机指标。需要日志时，在安装窗口填写 IIS 访问日志目录或勾选 Windows 事件摘要。使用私有 CA 时，填写本机 PEM 证书路径。</p>
+                <details>
+                  <summary className="cursor-pointer text-cyan-700 dark:text-cyan-300">多站点或手动安装（ZIP）</summary>
+                  <div className="mt-2 space-y-2">
+                    <p><a className="underline" href={appPath("/api/v1/agents/packages/windows")} download="ocula-windows-amd64.zip">下载 ZIP</a>，解压后按包内 README.md 校验。勾选所需日志，将配置复制到解压目录的 <code>config.example.json</code>，私有 CA 另存为同目录的 <code>ca.pem</code>。</p>
+                    <div className="flex flex-wrap gap-x-5 gap-y-1">
+                      <label className="flex items-center gap-2"><input type="checkbox" checked={iis} onChange={e => setIis(e.target.checked)} />IIS 访问日志</label>
+                      <label className="flex items-center gap-2"><input type="checkbox" checked={events} onChange={e => setEvents(e.target.checked)} />Windows 事件日志</label>
+                    </div>
+                    <CommandBlock label="config.example.json" copyLabel="复制配置" copyKey={`win-config-${iis}-${events}`} copiedKey={copiedKey} onCopy={handleCopy}
+                      command={JSON.stringify({
+                        server: effectiveServerUrl.startsWith("https://") ? effectiveServerUrl : "https://console.example.com" + appPath(),
+                        events, iis: iis ? { site1: String.raw`C:\inetpub\logs\LogFiles\W3SVC1` } : {},
+                      }, null, 2)} />
+                    {!effectiveServerUrl.startsWith("https://") && <p className="text-amber-600 dark:text-amber-300">请将示例地址替换为服务器可访问的控制台 HTTPS 地址，保留部署子路径。</p>}
+                    {iis && <p>把 W3SVC1 示例目录改为实际的 IIS W3C 日志目录，保留 JSON 中的双反斜杠。</p>}
+                    <CommandBlock label="管理员 PowerShell 安装" copyKey="win-install" copiedKey={copiedKey} onCopy={handleCopy}
+                      command={".\\install.ps1\nGet-Service OculaWindows"} />
+                  </div>
+                </details>
               </section>
               <section className="space-y-2">
-                <h4 className="font-semibold">3. 安装服务并确认上线</h4>
-                <p>在解压目录以管理员身份打开 PowerShell。运行脚本后按提示粘贴 Token，服务将自动启动。安装后的 config.json 含明文 Token，请勿分享。</p>
-                <CommandBlock label="安装并检查服务" copyKey="win-install" copiedKey={copiedKey} onCopy={handleCopy}
-                  command={".\\install.ps1\nGet-Service OculaWindows"} />
-                <p>看到 Running 后，约 30 秒内到「节点与健康」查看心跳，再到「主机设备」查看指标。CPU 和网速需等第二次采样。</p>
-                {(iis || events) && <p>为服务账号 <code>NT SERVICE\OculaWindows</code> 授予所选日志的读取权限，在「节点与健康 → 采集设置」启用对应模块并保存。</p>}
-                {iis && <p>IIS 访问日志需开启「发现 IIS 站点」和「IIS 访问日志」。在「日志源 → 发现日志」选择 <code>/iis/site1</code>，验证通过后点「开始采集」。默认只采新增记录。</p>}
-                {events && <p>保留「主机指标」并开启「Windows 事件日志」。主机详情会显示近 5 分钟的登录失败、系统和应用错误摘要。</p>}
+                <h4 className="font-semibold">3. 确认上线</h4>
+                <p>服务启动后，到「节点与健康」确认心跳，再到「主机设备」查看指标。CPU 和网速需等第二次采样。安装后的 config.json 含明文 Token，请勿分享。</p>
+                <p>按需为服务账号 <code>NT SERVICE\OculaWindows</code> 授予所选日志的读取权限，在「节点与健康 → 采集设置」启用对应模块并保存。</p>
+                <p>IIS 访问日志需开启「发现 IIS 站点」和「IIS 访问日志」。在「日志源 → 发现日志」选择 <code>/iis/site1</code>，验证通过后点「开始采集」。默认只采新增记录。</p>
+                <p>如需事件摘要，保留「主机指标」并开启「Windows 事件日志」。主机详情会显示近 5 分钟的登录失败、系统和应用错误摘要。</p>
               </section>
             </div> : guideMode==="unified" ? <div className="space-y-3 text-xs leading-6">
               <p>1. 在「部署与维护」创建统一 Agent 凭据，校验并上传与 Linux 架构匹配的 0.4.0 或更新版本。</p>

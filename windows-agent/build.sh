@@ -19,3 +19,6 @@ cp "$(go env GOROOT)/LICENSE" "$stage/LICENSE-Go.txt"
 )
 mv "$stage/$name.zip" dist/
 (cd dist && "${checksum[@]}" "$name.zip" > "$name.zip.sha256")
+go build -tags setup -trimpath -buildvcs=false -ldflags='-s -w -H=windowsgui' -o "$stage/$name-setup.exe" .
+mv "$stage/$name-setup.exe" dist/
+(cd dist && "${checksum[@]}" "$name-setup.exe" > "$name-setup.exe.sha256")
