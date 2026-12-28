@@ -8,7 +8,8 @@ const slate = Object.fromEntries(Object.entries(colors.slate).map(([step, hex]) 
 }));
 
 const config: Config = {
-  darkMode: "class",
+  // Tailwind's class preset emits :is(.dark *), ignored by older Chromium.
+  darkMode: ["variant", ".dark &"],
   content: [
     "./src/pages/**/*.{js,ts,jsx,tsx,mdx}",
     "./src/components/**/*.{js,ts,jsx,tsx,mdx}",
