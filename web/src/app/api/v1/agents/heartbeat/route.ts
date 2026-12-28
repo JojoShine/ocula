@@ -1,3 +1,4 @@
+import { heartbeatTrust } from "@/lib/agent-enrollment";
 import {scan,landing,matchFiles} from "@/lib/intel-match";
 import {saveDistribution} from "@/lib/log-archive";
 import { metric, pendingEvidence } from "@/lib/log-evidence";
@@ -64,6 +65,11 @@ export async function POST(req: Request) {
   const at = new Date();
   const policy = auth.agent.mode==="unified" ? desiredPolicy(auth.agent.collectionPolicy) : undefined;
   const stats=parsed.data.statsJson ?? parsed.data.stats;
+  const trustDigest = req.headers.get("x-ocula-trust") ?? "";
+  if (stats) {
+    delete stats.agentTrustDigest;
+    if (/^[a-f0-9]{64}$/.test(trustDigest)) stats.agentTrustDigest = trustDigest;
+  }
   let distribution:unknown;
   let landed:z.infer<typeof landing>|undefined;
   if(stats?.host && typeof stats.host==="object" && "landing" in stats.host){
@@ -179,9 +185,10 @@ export async function POST(req: Request) {
     Object.assign(reporting,{proxyScopes:routes.filter(r=>r.approved)});
   }
   const logEvidence=policy && stats?.logEvidence===true && !result ? pendingEvidence(auth.agent.id,policy) : undefined;
+  const agentTrust = trustDigest ? await heartbeatTrust(req, trustDigest) : undefined;
   const desired = acceptsLogs(auth.agent.mode)
-    ? { captureAlerts, logEvidence, ...(flowEpoch ? {flowEpoch,flowDNS:auth.agent.flowDNS,flowProcess:auth.agent.flowProcess,flowAck:window?.batchId,flowReject:rejected?.id}:{}), ...(policy ? {policy:{...policy,...portPolicy(auth.agent.collectionPolicy)}} : {}), ...(reporting?{reporting}:{}), logCollection:config[0]??null, ...(smart || policy ?{logCollections:config}:{}) }
-    : {};
+    ? { agentTrust, captureAlerts, logEvidence, ...(flowEpoch ? {flowEpoch,flowDNS:auth.agent.flowDNS,flowProcess:auth.agent.flowProcess,flowAck:window?.batchId,flowReject:rejected?.id}:{}), ...(policy ? {policy:{...policy,...portPolicy(auth.agent.collectionPolicy)}} : {}), ...(reporting?{reporting}:{}), logCollection:config[0]??null, ...(smart || policy ?{logCollections:config}:{}) }
+    : { agentTrust };
   if (result) {
     const match = {
       where: {

@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"ocula/agent/enroll"
 	"ocula/agent/internal/capture"
 	"ocula/agent/internal/detector"
 	"ocula/agent/internal/guard"
@@ -26,9 +27,12 @@ import (
 	"ocula/agent/internal/reporter"
 )
 
-const agentVersion = "0.5.37"
+const agentVersion = "0.5.38"
 
 type AgentConfig struct {
+	Trust              *enroll.Trust `json:"trust,omitempty"`
+	TrustFile          string        `json:"trustFile,omitempty"`
+	client             *http.Client
 	RiskHTTPPackets    bool                `json:"riskHttpPackets,omitempty"`
 	PassiveHTTPHost    string              `json:"passiveHttpHost,omitempty"`
 	PassiveHTTPPaths   []string            `json:"passiveHttpPaths,omitempty"`
@@ -150,6 +154,8 @@ func main() {
 	flag.StringVar(&flagHAR, "har", "", "Path to HAR 1.2 or JSON sample file for replay mode")
 	flag.StringVar(&flagIface, "iface", "", "Network interface(s) for sniff mode (default lo; comma-separated or all/any)")
 	flag.StringVar(&flagPorts, "ports", "", "Target TCP ports for sniff mode (default auto; or comma-separated e.g. 3000,8080,31012)")
+	join := flag.String("enroll-file", "", "One-time installation file (or - for stdin), requires a new --config")
+	profile := flag.String("trust-file", "", "Public .ocula trust profile for an existing Agent")
 	flag.StringVar(&flagConfig, "config", "", "Path to JSON config file")
 	flag.StringVar(&flagSalt, "salt", "", "Salt for path ID token hashing")
 	flag.BoolVar(&flagEphemeralPlaintext, "ephemeral-plaintext", true, "Include truncated ephemeral plaintext snippets on events with sensitive findings")
@@ -168,7 +174,7 @@ func main() {
 	if configPath == "" {
 		configPath = strings.TrimSpace(os.Getenv("OCULA_CONFIG"))
 	}
-	if configPath != "" {
+	if configPath != "" && *join == "" {
 		if err := loadConfigFile(configPath, &cfg); err != nil {
 			logger.Fatalf("failed to load config %s: %v", configPath, err)
 		}
@@ -215,6 +221,22 @@ func main() {
 		cfg.DryRun = flagDryRun
 	}
 
+	if *profile != "" {
+		cfg.TrustFile = *profile
+	}
+	if *join != "" {
+		if flagConfig == "" || cfg.Token != "" || setFlags["server"] || cfg.TrustFile != "" || cfg.DryRun {
+			logger.Fatal("安装码需要指定新的 --config，请勿同时指定 Token、地址、信任文件或 dry-run")
+		}
+		if err := installAgent(*join, flagConfig, flagMode, cfg); err != nil {
+			logger.Fatal(err)
+		}
+		logger.Print("控制台已确认心跳。后续请使用 --config 启动探针。")
+		return
+	}
+	if err := configureTrust(configPath, &cfg); err != nil {
+		logger.Fatal(err)
+	}
 	cfg.Mode = strings.ToLower(strings.TrimSpace(cfg.Mode))
 	if cfg.RawEvidenceHost != "" && cfg.Mode != protocol.ModeSniff && cfg.Mode != protocol.ModeUnified {
 		logger.Fatal("rawEvidenceHost is supported only in sniff or unified mode")
@@ -249,6 +271,7 @@ func main() {
 		softwareAudit = hostmetrics.NewSoftwareAuditor(0)
 	}
 	rep := reporter.New(reporter.Config{
+		HTTPClient:        cfg.client,
 		HostSample:        hostmetrics.New(cfg.HostMetrics),
 		SoftwareAudit:     softwareAudit,
 		ServerURL:         cfg.Server,

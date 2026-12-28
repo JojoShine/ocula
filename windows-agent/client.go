@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -18,9 +19,12 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"ocula/agent/enroll"
 )
 
 type config struct {
+	Trust  *enroll.Trust     `json:"trust,omitempty"`
 	Server string            `json:"server"`
 	Token  string            `json:"token"`
 	Events bool              `json:"events"`
@@ -49,6 +53,7 @@ type policy struct {
 	Network   bool `json:"network"`
 }
 type reply struct {
+	AgentTrust     *enroll.Trust
 	OK             bool
 	Policy         *policy
 	LogCollections []source
@@ -106,11 +111,40 @@ func newAgent(c config, dir string) (*agent, error) {
 		}
 	} else if !os.IsNotExist(err) {
 		return nil, err
+	} else if raw, err := os.ReadFile(filepath.Join(dir, "console.ocula")); err == nil {
+		if c.Trust != nil {
+			return nil, errors.New("重复配置控制台证书")
+		}
+		c.Trust, err = enroll.Profile(string(raw), c.Server)
+		if err != nil {
+			return nil, err
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
 	}
 	client := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{TLSClientConfig: tlsCfg},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if c.Trust != nil {
+		if tlsCfg.RootCAs != nil {
+			return nil, errors.New("重复配置控制台证书")
+		}
+		client, err = enroll.Client(c.Server, c.Trust, filepath.Join(dir, "state", "console-trust.json"), 20*time.Second)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &agent{files: map[string]*fileStats{}, cfg: c, client: client, stateDir: filepath.Join(dir, "state"), start: time.Now(), logState: "waiting_source"}, nil
 }
+
+type responseError struct {
+	path   string
+	status int
+}
+
+func (e responseError) Error() string { return fmt.Sprintf("Ocula %s HTTP %d", e.path, e.status) }
+
+var errInvalidReceipt = errors.New("invalid Ocula receipt")
+var errNoPolicy = errors.New("no unified policy")
 
 func (a *agent) post(ctx context.Context, path string, payload any) (reply, error) {
 	var r reply
@@ -135,19 +169,24 @@ func (a *agent) post(ctx context.Context, path string, payload any) (reply, erro
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return r, fmt.Errorf("Ocula %s HTTP %d", path, resp.StatusCode)
+		return r, responseError{path, resp.StatusCode}
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&r) != nil || !r.OK {
-		return r, errors.New("invalid Ocula receipt")
+		return r, errInvalidReceipt
+	}
+	if path == "agents/heartbeat" && r.Policy != nil {
+		if err := enroll.Rotate(a.client, resp, r.AgentTrust); err != nil {
+			log.Printf("保留原控制台证书，更新失败：%v", err)
+		}
 	}
 	return r, nil
 }
 
 type object = map[string]any
 
-const version = "win-0.1.0"
+const version = "win-0.2.0"
 
-func (a *agent) tick(ctx context.Context, sample func(counters, net.IP) (*snapshot, counters), events func() summary) error {
+func (a *agent) heartbeat(ctx context.Context, sample func(counters, net.IP) (*snapshot, counters), events func() summary) (object, reply, error) {
 	p := a.policy
 	stats := object{"platform": "windows", "eventsEnabled": a.cfg.Events, "smartLogs": len(a.cfg.IIS) > 0, "logSources": len(a.cfg.IIS) > 0,
 		"queued": 0, "sentEvents": a.confirmed, "failedBatches": a.failed, "droppedCount": 0, "uptimeSec": int(time.Since(a.start).Seconds()),
@@ -177,13 +216,22 @@ func (a *agent) tick(ctx context.Context, sample func(counters, net.IP) (*snapsh
 	payload := object{"mode": "unified", "version": version, "stats": stats}
 	a.sources = nil // Stop reading logs if the console is unreachable or revokes this token.
 	r, err := a.post(ctx, "agents/heartbeat", payload)
+	if err == nil && r.Policy == nil {
+		err = errNoPolicy
+	}
+	return payload, r, err
+}
+
+func (a *agent) tick(ctx context.Context, sample func(counters, net.IP) (*snapshot, counters), events func() summary) error {
+	payload, r, err := a.heartbeat(ctx, sample, events)
 	if err != nil {
 		return err
 	}
-	if r.Policy == nil {
-		return errors.New("no unified policy")
-	}
-	p = *r.Policy
+	return a.applyPolicy(ctx, payload, r)
+}
+
+func (a *agent) applyPolicy(ctx context.Context, payload object, r reply) error {
+	p := *r.Policy
 	p.Network = false
 	p.Security = p.Host && p.Security && a.cfg.Events
 	p.Discovery = p.Discovery && len(a.cfg.IIS) > 0
@@ -191,7 +239,7 @@ func (a *agent) tick(ctx context.Context, sample func(counters, net.IP) (*snapsh
 	a.policy = p
 	if task := r.LogSourceProbe; task != nil && (task.Action == "verify" || task.Action == "discover" && p.Discovery) {
 		payload["logSourceResult"] = a.inspect(*task)
-		if _, err = a.post(ctx, "agents/heartbeat", payload); err != nil {
+		if _, err := a.post(ctx, "agents/heartbeat", payload); err != nil {
 			return err
 		}
 	}

@@ -292,7 +292,7 @@ export function AgentPackagesCard({ serverUrl, token, unified=true, windows=fals
               {pkg.os === "windows" && (
                 <p className="text-xs leading-5 text-slate-600 dark:text-slate-300">
                   未签名试用版，尚未实机验证。默认采集主机指标，可选 IIS W3C 访问日志和 Windows 事件摘要。
-                  请在「部署与维护」单独创建 Windows Token，按下方指引安装。
+                  请在「部署与维护」为本机生成 Windows 安装码，按下方指引安装。
                 </p>
               )}
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 pt-2 dark:border-slate-800">
@@ -344,7 +344,7 @@ export function AgentPackagesCard({ serverUrl, token, unified=true, windows=fals
                       : "bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300"
                   }`}
                 >
-                  {isWindows ? "安装时输入 Token" : hasRealToken ? "已自动填入专属 Token" : "当前使用占位 Token"}
+                  {isWindows ? "安装码或旧版 Token" : hasRealToken ? "已自动填入专属 Token" : "当前使用占位 Token"}
                 </span>
               </div>
               <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
@@ -435,18 +435,18 @@ export function AgentPackagesCard({ serverUrl, token, unified=true, windows=fals
 
             {isWindows ? <div className="min-w-0 space-y-4 text-xs leading-5">
               <section className="space-y-2">
-                <h4 className="font-semibold">1. 校验安装包，准备专属 Token</h4>
-                <p>将 EXE 传到 Windows 服务器，核对文件的 SHA-256 与上方卡片一致。每台主机在「部署与维护 → 手动创建 Token」单独创建一个 Windows 只读探针 Token。</p>
+                <h4 className="font-semibold">1. 校验安装包，准备一次性安装码</h4>
+                <p>将 EXE 传到 Windows 服务器，核对文件的 SHA-256 与上方卡片一致。在「部署与维护」为每台主机生成独立的 Windows 安装码，有效期 15 分钟。</p>
                 <CommandBlock label="校验 EXE（PowerShell）" copyKey="win-hash" copiedKey={copiedKey} onCopy={handleCopy}
                   command={String.raw`Get-FileHash .\ocula-windows-amd64-setup.exe -Algorithm SHA256`} />
               </section>
               <section className="space-y-2">
                 <h4 className="font-semibold">2. 双击 EXE，确认管理员授权</h4>
-                <p>填写控制台 HTTPS 地址并粘贴本机 Token，点击「一键安装」。保留部署子路径，无需添加 /api/v1。</p>
+                <p>粘贴安装码或输入安装码文件的本机绝对路径，地址和证书留空，点击「一键安装」。旧版 Token 仍需填写控制台 HTTPS 地址。保留部署子路径，无需添加 /api/v1。</p>
                 {effectiveServerUrl.startsWith("https://") ? (
                   <CommandBlock label="控制台地址" copyLabel="复制地址" copyKey="win-server" copiedKey={copiedKey} onCopy={handleCopy} command={effectiveServerUrl} />
                 ) : <p className="text-amber-600 dark:text-amber-300">当前页面使用 HTTP，请填写服务器可访问的 HTTPS 地址。</p>}
-                <p>默认只采集主机指标。需要日志时，在安装窗口填写 IIS 访问日志目录或勾选 Windows 事件摘要。使用私有 CA 时，填写本机 PEM 证书路径。</p>
+                <p>默认只采集主机指标。需要日志时，在安装窗口填写 IIS 访问日志目录或勾选 Windows 事件摘要。原有节点可在更新时补充控制台提供的 .ocula 信任文件，已有 ca.pem 无需替换。</p>
                 <details>
                   <summary className="cursor-pointer text-cyan-700 dark:text-cyan-300">多站点或手动安装（ZIP）</summary>
                   <div className="mt-2 space-y-2">
@@ -469,7 +469,7 @@ export function AgentPackagesCard({ serverUrl, token, unified=true, windows=fals
               </section>
               <section className="space-y-2">
                 <h4 className="font-semibold">3. 确认上线</h4>
-                <p>服务启动后，到「节点与健康」确认心跳，再到「主机设备」查看指标。CPU 和网速需等第二次采样。安装后的 config.json 含明文 Token，请勿分享。</p>
+                <p>EXE 会自动验证首次心跳。已安装的机器选择「更新并验证心跳」，保留原配置。上线后到「主机设备」查看指标。CPU 和网速需等第二次采样。安装后的 config.json 含明文 Token，请勿分享。</p>
                 <p>按需为服务账号 <code>NT SERVICE\OculaWindows</code> 授予所选日志的读取权限，在「节点与健康 → 采集设置」启用对应模块并保存。</p>
                 <p>IIS 访问日志需开启「发现 IIS 站点」和「IIS 访问日志」。在「日志源 → 发现日志」选择 <code>/iis/site1</code>，验证通过后点「开始采集」。默认只采新增记录。</p>
                 <p>如需事件摘要，保留「主机指标」并开启「Windows 事件日志」。主机详情会显示近 5 分钟的登录失败、系统和应用错误摘要。</p>

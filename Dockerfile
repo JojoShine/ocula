@@ -19,6 +19,8 @@ RUN mkdir -p /out/dist && \
 FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS windows-builder
 WORKDIR /src/windows-agent
 RUN apk add --no-cache bash zip
+COPY agent/go.mod /src/agent/go.mod
+COPY agent/enroll/ /src/agent/enroll/
 COPY windows-agent/ ./
 RUN bash build.sh
 

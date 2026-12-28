@@ -71,3 +71,44 @@ func TestSetupPayload(t *testing.T) {
 		t.Fatal("accepted bad payload")
 	}
 }
+
+func TestReplaceProgram(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		dir := t.TempDir()
+		exe, next := filepath.Join(dir, "ocula-windows.exe"), filepath.Join(dir, "new.exe")
+		for name, body := range map[string]string{exe: "old", next: "new", filepath.Join(dir, "config.json"): "unchanged"} {
+			if err := os.WriteFile(name, []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		read := func(name string) string {
+			b, err := os.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(b)
+		}
+		restarted := false
+		err := replaceProgram(exe, next, func() error { return nil }, func() error {
+			if read(exe) != "new" {
+				t.Fatal("wrong binary")
+			}
+			if fail {
+				return errNoPolicy
+			}
+			return nil
+		}, func() error { restarted = true; return nil })
+		if fail && (err == nil || !restarted || read(exe) != "old") {
+			t.Fatal("rollback failed", err)
+		}
+		if !fail && (err != nil || restarted || read(exe) != "new") {
+			t.Fatal("upgrade failed", err)
+		}
+		if read(filepath.Join(dir, "config.json")) != "unchanged" {
+			t.Fatal("config changed")
+		}
+		if _, err := os.Stat(exe + ".previous"); !os.IsNotExist(err) {
+			t.Fatal("unexpected backup", err)
+		}
+	}
+}

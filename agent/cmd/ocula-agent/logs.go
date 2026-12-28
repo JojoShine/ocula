@@ -43,6 +43,7 @@ func runLogs(cfg AgentConfig, logger *log.Logger) error {
 		logsSoftwareAudit = hostmetrics.NewSoftwareAuditor(0)
 	}
 	config := reporter.Config{
+		HTTPClient:    cfg.client,
 		HostSample:    hostmetrics.New(cfg.HostMetrics),
 		SoftwareAudit: logsSoftwareAudit,
 		ServerURL:     cfg.Server, Token: cfg.Token, Mode: cfg.Mode, AgentVersion: agentVersion,
@@ -71,7 +72,7 @@ func runLogs(cfg AgentConfig, logger *log.Logger) error {
 		config.SoftwareAudit = modules.softwareAudit
 		config.Modules = modules.status
 		if !cfg.DryRun {
-			go guard.Start(ctx, cfg.Server, cfg.Token, os.Getenv("OCULA_GUARD_PROFILES"), logger)
+			go guard.Start(ctx, cfg.Server, cfg.Token, os.Getenv("OCULA_GUARD_PROFILES"), logger, cfg.client)
 			config.Reporting = &modules.reporting
 			if runtime.GOOS == "linux" && strings.HasPrefix(cfg.Server, "https://") {
 				config.Flows = &modules.flows

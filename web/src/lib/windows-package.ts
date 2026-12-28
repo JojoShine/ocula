@@ -19,7 +19,7 @@ async function readVerifiedPackage(format: "exe" | "zip") {
     return {
       bytes,
       info: {
-        os: "windows", arch: "amd64", label: "Windows Server x64 · 只读探针 v0.1.0",
+        os: "windows", arch: "amd64", label: "Windows Server x64 · 只读探针 v0.2.0",
         filename, available: true, sizeBytes: bytes.length, sha256, updatedAt: null,
         downloadPath: appPath("/api/v1/agents/packages/windows") + (format === "exe" ? "?format=exe" : ""),
       },

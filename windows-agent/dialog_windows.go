@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"unsafe"
@@ -40,7 +41,7 @@ var (
 )
 
 // Standard Win32 DLGTEMPLATE in dialog units. Each item starts on a DWORD boundary.
-func dialogTemplate() []uint16 {
+func dialogTemplate(updating bool) []uint16 {
 	const (
 		button   = 0x80
 		edit     = 0x81
@@ -63,16 +64,27 @@ func dialogTemplate() []uint16 {
 		d = append(d, 0)
 		d[4]++
 	}
-	add(label, 0xffff, 12, 10, 300, 12, 0, "控制台 HTTPS 地址（保留部署子路径，不含 /api/v1）")
+	if updating {
+		d[8] = 144
+		add(label, 0xffff, 12, 12, 300, 14, 0, "检测到已安装的 OculaWindows 服务")
+		add(label, 0xffff, 12, 32, 300, 34, 0, "将更新并重启探针，使用原控制台地址和 Token 验证心跳。\r\n保留已有证书、采集设置和 IIS 日志进度。")
+		add(label, 0xffff, 12, 65, 300, 12, 0, "首次补充信任文件（可选，本机 .ocula 文件绝对路径）")
+		add(edit, idCA, 12, 80, 300, 16, input, "")
+		add(button, idInstall, 138, 112, 106, 20, tabStop|1, "更新并验证心跳")
+		add(button, idCancel, 250, 112, 62, 20, tabStop, "取消")
+		return d
+	}
+	add(label, 0xffff, 12, 10, 300, 12, 0, "控制台 HTTPS 地址（使用安装码时留空）")
 	add(edit, idServer, 12, 24, 300, 16, input, "")
-	add(label, 0xffff, 12, 47, 300, 12, 0, "本机专属 Agent Token")
+	add(label, 0xffff, 12, 47, 300, 12, 0, "一次性安装码、安装码文件路径或旧版 Agent Token")
 	add(edit, idToken, 12, 61, 300, 16, input|password, "")
 	add(label, 0xffff, 12, 84, 300, 12, 0, "IIS 访问日志目录（可选，站点别名 site1）")
 	add(edit, idIIS, 12, 98, 300, 16, input, "")
-	add(label, 0xffff, 12, 121, 300, 12, 0, "私有 CA 证书路径（可选，本机 PEM 文件）")
+	caLabel := "旧版 Token 可选填本机 PEM 或 .ocula 信任文件路径"
+	add(label, 0xffff, 12, 121, 300, 12, 0, caLabel)
 	add(edit, idCA, 12, 135, 300, 16, input, "")
 	add(button, idEvents, 12, 159, 300, 13, tabStop|3, "采集 Windows 事件摘要（需授予服务账号读取权限）")
-	add(label, 0xffff, 12, 178, 300, 12, 0, "默认采集主机指标，安装后 OculaWindows 服务将自动启动。")
+	add(label, 0xffff, 12, 178, 300, 12, 0, "服务启动后将自动验证心跳，请等待控制台确认。")
 	add(button, idInstall, 168, 197, 76, 19, tabStop|1, "一键安装")
 	add(button, idCancel, 250, 197, 62, 19, tabStop, "取消")
 	return d
@@ -87,18 +99,33 @@ func showSetup() error {
 	if err := windows.GetModuleHandleEx(windows.GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, nil, &instance); err != nil {
 		return err
 	}
+	base, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
+	if err != nil {
+		return err
+	}
+	root := filepath.Join(base, serviceName)
+	_, err = os.Stat(filepath.Join(root, "config.json"))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	updating := err == nil
 	done := make(chan error, 1)
 	busy := false
 	callback := windows.NewCallback(func(hwnd, msg, wp, lp uintptr) uintptr {
 		setBusy := func(active bool) {
 			busy = active
 			caption, enabled := "一键安装", uintptr(1)
+			if updating {
+				caption = "更新并验证心跳"
+			}
 			if active {
-				caption, enabled = "正在安装…", 0
+				caption, enabled = "验证心跳中…", 0
 			}
 			for _, id := range []uintptr{idServer, idToken, idIIS, idCA, idEvents, idInstall, idCancel} {
 				item, _, _ := getItem.Call(hwnd, id)
-				enableWindow.Call(item, enabled)
+				if item != 0 {
+					enableWindow.Call(item, enabled)
+				}
 			}
 			setText.Call(hwnd, idInstall, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(caption))))
 		}
@@ -122,6 +149,12 @@ func showSetup() error {
 					getText.Call(hwnd, id, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
 					return windows.UTF16ToString(buf[:])
 				}
+				if updating {
+					ca := read(idCA)
+					setBusy(true)
+					go func() { done <- updateInstalled(root, ca); postMessage.Call(hwnd, wmFinished, 0, 0) }()
+					return 1
+				}
 				server, token, iis, ca := read(idServer), read(idToken), read(idIIS), read(idCA)
 				events, _, _ := isChecked.Call(hwnd, idEvents)
 				setBusy(true)
@@ -137,9 +170,9 @@ func showSetup() error {
 			case err := <-done:
 				if err != nil {
 					setBusy(false)
-					message(hwnd, "安装未完成\n\n"+err.Error(), windows.MB_ICONERROR)
+					message(hwnd, "操作未完成\n\n"+err.Error(), windows.MB_ICONERROR)
 				} else {
-					message(hwnd, "OculaWindows 服务已启动。\n\n请到控制台「节点与健康」确认心跳，首次采样约需 30 秒。", windows.MB_ICONINFORMATION)
+					message(hwnd, "探针已上线，控制台已确认首次心跳。\n\n可到「节点与健康」查看状态。CPU 和网速需等待第二次采样。", windows.MB_ICONINFORMATION)
 					endDialog.Call(hwnd, idInstall)
 				}
 			default:
@@ -150,7 +183,7 @@ func showSetup() error {
 		}
 		return 1
 	})
-	template := dialogTemplate()
+	template := dialogTemplate(updating)
 	result, _, err := dialogBox.Call(uintptr(instance), uintptr(unsafe.Pointer(&template[0])), 0, callback, 0)
 	if result == ^uintptr(0) {
 		return err

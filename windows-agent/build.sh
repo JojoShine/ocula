@@ -8,7 +8,8 @@ mkdir -p dist
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 export GOOS=windows GOARCH=amd64 CGO_ENABLED=0
-go build -trimpath -buildvcs=false -ldflags='-s -w' -o "$stage/ocula-windows.exe" .
+ldflags="-s -w"
+go build -trimpath -buildvcs=false -ldflags="$ldflags" -o "$stage/ocula-windows.exe" .
 cp config.example.json install.ps1 README.md "$stage/"
 cp "$(go list -m -f '{{.Dir}}' golang.org/x/sys)/LICENSE" "$stage/LICENSE-x-sys.txt"
 cp "$(go env GOROOT)/LICENSE" "$stage/LICENSE-Go.txt"
@@ -19,6 +20,6 @@ cp "$(go env GOROOT)/LICENSE" "$stage/LICENSE-Go.txt"
 )
 mv "$stage/$name.zip" dist/
 (cd dist && "${checksum[@]}" "$name.zip" > "$name.zip.sha256")
-go build -tags setup -trimpath -buildvcs=false -ldflags='-s -w -H=windowsgui' -o "$stage/$name-setup.exe" .
+go build -tags setup -trimpath -buildvcs=false -ldflags="$ldflags -H=windowsgui" -o "$stage/$name-setup.exe" .
 mv "$stage/$name-setup.exe" dist/
 (cd dist && "${checksum[@]}" "$name-setup.exe" > "$name-setup.exe.sha256")

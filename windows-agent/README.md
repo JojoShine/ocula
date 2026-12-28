@@ -1,13 +1,17 @@
-# Ocula Windows 只读探针 0.1.0 · x64 试用版
+# Ocula Windows 只读探针 0.2.0 · x64 试用版
 
-这是独立的 Windows 服务。请先使用配套版本的 Ocula Web，旧版控制台无法识别 IIS 验证结果和 Windows 事件。每台主机单独创建一个统一 Agent Token。不要复用 Linux 节点的 Token。
+这是独立的 Windows 服务。请先使用配套版本的 Ocula Web，旧版控制台无法识别 IIS 验证结果和 Windows 事件。每台主机单独生成安装码或统一 Agent Token。不要复用 Linux 节点的 Token。
 
 ## 双击安装（Windows x64）
 
-1. 在「部署与维护 → 手动创建 Token」选择「Windows 只读探针（x64）」，为本机生成专属 Token。下载 `ocula-windows-amd64-setup.exe` 并核对控制台提供的 SHA-256。此试用包未签名，按组织的软件审批要求处理。
-2. 双击 EXE，确认管理员授权。填写控制台 HTTPS 地址（保留 /ocula 等部署子路径，不加 /api/v1）和本机 Token。仅使用私有 CA 时填写受信任的本机 PEM 证书绝对路径。
+1. 在「部署与维护 → 一次性安装码」选择 Windows。下载通用 `ocula-windows-amd64-setup.exe` 并核对 SHA-256。此试用包未签名，按组织的软件审批要求处理。
+2. 双击 EXE，确认管理员授权。粘贴 15 分钟内有效的安装码（或输入本机 .ocula 安装码文件绝对路径），地址和证书留空。仅使用可信管理员交付的文件。旧版 Token 仍需填写控制台 HTTPS 地址，保留部署子路径，不加 /api/v1，可选填 PEM 或 .ocula 信任文件路径。
 3. 默认只采集主机指标。可选填一个 IIS 日志目录（别名 site1）或勾选 Windows 事件摘要。点击「一键安装」，无需解压或运行 PowerShell 脚本。
-4. 安装器将探针写入 `%ProgramFiles%\OculaWindows` 并注册自动启动服务。已有同名目录或服务时不会覆盖。config.json 含明文 Token，仅允许管理员、SYSTEM 和服务身份访问，请勿分享。服务启动后请按下方「验证与权限」确认心跳。
+4. 安装器将探针写入 `%ProgramFiles%\OculaWindows` 并注册自动启动服务。安装时由服务账号发送首次心跳，收到成功回执和采集策略后才提示上线。失败时显示原因并清理本次新安装。日常开机不等待控制台，断网时会继续重试。config.json 含明文 Token，仅允许管理员、SYSTEM 和服务身份访问，请勿分享。服务启动后请按下方「验证与权限」确认心跳。
+
+### 已安装探针
+
+在原机器运行新 EXE，选择「更新并验证心跳」。原来缺少私有证书时，可填写管理员导出的 .ocula 信任文件绝对路径。安装器仅更新标准安装路径和服务账号下的探针程序，保留原控制台地址、Token、已有 ca.pem 和 IIS 进度。更新验证失败时尝试恢复原程序和服务状态。服务启动后，主机指标会随后续采样更新。
 
 ## 手动安装（ZIP，支持多站点）
 
@@ -52,3 +56,5 @@
 ## 构建与验证
 
 独立 Go 模块，使用 Go 1.25.5 或兼容工具链。在源码目录运行 `go test ./...`、`GOOS=windows GOARCH=amd64 go vet ./...` 和 `./build.sh`。构建会在 dist 生成 ZIP、独立安装 EXE 和各自的 SHA-256。构建完成后可用 `GOOS=windows GOARCH=amd64 go vet -tags setup ./...` 检查安装器。尚需在 Windows Server 实机验证服务启动和实际日志权限。
+
+构建时需要同一仓库的 ../agent/enroll。程序不含部署地址或站点证书，不更改系统证书库。安装码兑换后不能重用。若注册成功后服务安装失败，请吊销未使用的新节点并重新生成安装码。

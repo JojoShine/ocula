@@ -5,6 +5,8 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEv
 import { Check, Copy, Terminal } from "lucide-react";
 import dynamic from "next/dynamic";
 import { AgentNodes } from "./AgentNodes";
+import { AgentEnrollmentPanel } from "./AgentEnrollmentPanel";
+import { useReadOnly } from "@/lib/read-only";
 import { AgentPackagesCard } from "@/components/AgentPackagesCard";
 import { LogSourcesPanel } from "@/components/LogSourcesPanel";
 import { SshDeployPanel } from "@/components/SshDeployPanel";
@@ -59,6 +61,7 @@ const AGENT_MODE_OPTIONS: SelectOption<ManualAgentMode>[] = [
 ];
 
 export function CollectorsTab({ onDataImported,onFact,onAttacks,onAgents, onConfigure, sessionAgent, management=false, engines=false }: CollectorsTabProps) {
+  const readOnly = useReadOnly();
   const [qualityAgent,selectQualityAgent]=useState("");
   const [reference,setReference]=useState<{source:string;topic:string}>();
   const [subTab, setSubTab] = useState<SubTab>(management?"agents":engines?"engines":"rules");
@@ -222,7 +225,10 @@ export function CollectorsTab({ onDataImported,onFact,onAttacks,onAgents, onConf
             />
 
             <div className={`${CARD_CLS} flex min-w-0 flex-col justify-between space-y-4`}>
-              <form onSubmit={handleCreateAgent} className="min-w-0 space-y-3">
+              {!readOnly && <AgentEnrollmentPanel />}
+              <details open={!!createdToken}>
+              <summary className="cursor-pointer text-sm font-medium text-cyan-700 dark:text-cyan-300">旧版探针 · 手动创建 Token 与安装命令</summary>
+              <form onSubmit={handleCreateAgent} className="mt-3 min-w-0 space-y-3">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <Terminal className="h-4 w-4 shrink-0 text-cyan-600 dark:text-cyan-400" />
@@ -340,6 +346,7 @@ ocula-agent --mode proxy --server ${serverUrl} --token ${createdToken} --listen 
                   </div>
                 );
               })()}
+              </details>
             </div>
           </div>
 

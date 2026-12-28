@@ -17,12 +17,30 @@ import (
 
 type service struct{ agent *agent }
 
-func (s service) Execute(_ []string, requests <-chan svc.ChangeRequest, changes chan<- svc.Status) (bool, uint32) {
-	changes <- svc.Status{State: svc.StartPending}
+func (s service) Execute(args []string, requests <-chan svc.ChangeRequest, changes chan<- svc.Status) (bool, uint32) {
+	changes <- svc.Status{State: svc.StartPending, WaitHint: 25000}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	// Only installation waits for an ACK. Normal boot must tolerate an offline console.
+	var payload object
+	var receipt reply
+	if len(args) == 2 && args[1] == verifyArgument {
+		var err error
+		payload, receipt, err = s.agent.heartbeat(ctx, sample, eventSummary)
+		if err != nil {
+			return true, verificationCode(err)
+		}
+	}
 	done := make(chan struct{})
-	go func() { s.agent.run(ctx); close(done) }()
+	go func() {
+		defer close(done)
+		if payload != nil {
+			if err := s.agent.applyPolicy(ctx, payload, receipt); err != nil {
+				log.Print(err)
+			}
+		}
+		s.agent.run(ctx)
+	}()
 	changes <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
 	for r := range requests {
 		switch r.Cmd {

@@ -46,3 +46,8 @@ deploy/dist
 *.log
 .DS_Store
 Thumbs.db
+
+# Per-deployment TLS material and enrollment files
+deploy/agent-tls
+**/*.ocula
+output

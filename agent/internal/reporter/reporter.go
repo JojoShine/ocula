@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"ocula/agent/enroll"
 	"ocula/agent/internal/hostmetrics"
 	"ocula/agent/internal/logsource"
 	"ocula/agent/internal/protocol"
@@ -49,6 +50,7 @@ type Config struct {
 	FlushInterval      time.Duration
 	HeartbeatInterval  time.Duration
 	HTTPClient         *http.Client
+	RequireReceipt     bool
 	Logger             *log.Logger
 	OnLogCollections   func([]protocol.LogCollection)
 	LogStats           func() []protocol.LogCollectionStats
@@ -500,6 +502,7 @@ func (r *Reporter) postHeartbeat(ctx context.Context, payload protocol.Heartbeat
 		return nil, fmt.Errorf("heartbeat returned HTTP %d", resp.StatusCode)
 	}
 	var reply struct {
+		AgentTrust    *enroll.Trust `json:"agentTrust"`
 		CaptureAlerts []struct {
 			ID     string
 			Metric string
@@ -521,7 +524,18 @@ func (r *Reporter) postHeartbeat(ctx context.Context, payload protocol.Heartbeat
 		Collection  json.RawMessage            `json:"logCollection"`
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, 256<<10)).Decode(&reply) != nil {
+		if r.cfg.RequireReceipt {
+			return nil, errors.New("invalid heartbeat receipt")
+		}
 		return nil, nil
+	}
+	if r.cfg.RequireReceipt && (!reply.OK || r.cfg.Mode == protocol.ModeUnified && reply.Policy == nil) {
+		return nil, errors.New("missing heartbeat acknowledgement or policy")
+	}
+	if reply.OK && reply.AgentTrust != nil {
+		if err := enroll.Rotate(&client, resp, reply.AgentTrust); err != nil {
+			r.logger.Printf("retaining existing console trust: %v", err)
+		}
 	}
 	if r.cfg.Mode == protocol.ModeUnified {
 		if reply.Policy == nil {

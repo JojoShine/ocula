@@ -1,0 +1,25 @@
+# Optional overlay for new private deployments. Keep the CA private keys on the host.
+services:
+  ocula:
+    ports: !override
+      - "127.0.0.1:3200:3200"
+    environment:
+      OCULA_AGENT_SERVER: ${OCULA_AGENT_SERVER:?Set the external HTTPS agent URL including the deployment path}
+      OCULA_AGENT_CA_FILE: /run/ocula-public/bundle.pem
+      OCULA_AGENT_TLS_CERT_FILE: /run/ocula-public/server.crt
+      OCULA_COOKIE_SECURE: "true"
+    volumes:
+      - ./agent-tls/public:/run/ocula-public:ro
+  agent-tls:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    depends_on:
+      - ocula
+    ports:
+      - "443:443"
+      - "3443:3443"
+    volumes:
+      - ./agent-tls/live:/run/ocula-tls:ro
+      - ./nginx/agent-tls.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - ocula-internal

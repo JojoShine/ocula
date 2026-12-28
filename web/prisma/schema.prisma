@@ -364,6 +364,16 @@ model GraphEdge {
   @@index([relation])
 }
 
+model AgentEnrollment {
+  digest    String   @id
+  name      String
+  mode      String
+  platform  String
+  expiresAt DateTime
+
+  @@index([expiresAt])
+}
+
 model AgentNode {
   hostTags String[] @default([])
   guardBindings GuardBinding[]

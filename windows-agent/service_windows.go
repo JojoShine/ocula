@@ -2,6 +2,7 @@ package main
 
 import "golang.org/x/sys/windows/svc/mgr"
 
+const verifyArgument = "verify-heartbeat"
 const serviceName = "OculaWindows"
 const serviceAccount = `NT SERVICE\` + serviceName
 

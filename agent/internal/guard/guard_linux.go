@@ -223,7 +223,7 @@ func (w *worker) run(ctx context.Context, logger *log.Logger) {
 }
 
 // Only the local systemd drop-in can opt an entry point into policy pulls.
-func Start(ctx context.Context, server, token, profiles string, logger *log.Logger) {
+func Start(ctx context.Context, server, token, profiles string, logger *log.Logger, console *http.Client) {
 	if profiles == "" {
 		return
 	}
@@ -235,6 +235,9 @@ func Start(ctx context.Context, server, token, profiles string, logger *log.Logg
 	}
 	client := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{IdleConnTimeout: 20 * time.Second},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if console != nil {
+		client.Transport = console.Transport
+	}
 	seen := map[string]bool{}
 	for _, entry := range strings.Split(profiles, ",") {
 		name := strings.TrimSpace(entry)
