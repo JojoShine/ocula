@@ -27,6 +27,7 @@ export interface AgentPackagesCardProps {
 type GuideMode = "unified" | "sniff" | "proxy" | "mac_proxy" | "windows";
 
 const PLACEHOLDER_TOKEN = "<你的采集器_TOKEN>";
+const npcapVersions = ["1.90", "1.89", "1.88"] as const;
 
 function escapeSingleQuote(value: string): string {
   return value.replace(/'/g, "'\\''");
@@ -291,7 +292,7 @@ export function AgentPackagesCard({ serverUrl, token, unified=true, windows=fals
               </div>
               {pkg.os === "windows" && (
                 <p className="text-xs leading-5 text-slate-600 dark:text-slate-300">
-                  未签名试用版，尚未实机验证。默认采集主机指标，可选深度盘点、IIS 访问日志、Windows 事件和进程哈希。旁路需另配 Npcap。
+                  未签名试用版，尚未实机验证。默认采集主机指标，可选深度盘点、IIS 访问日志、Windows 事件和进程哈希。
                   请在「部署与维护」为本机生成 Windows 安装码，按下方指引安装。
                 </p>
               )}
@@ -322,6 +323,42 @@ export function AgentPackagesCard({ serverUrl, token, unified=true, windows=fals
           );
         })}
       </div>
+
+      <section className="mt-3 space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-xs leading-5 text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 className="font-semibold text-slate-900 dark:text-slate-100">Windows HTTP 旁路 · Npcap 驱动（可选）</h4>
+          <a href="https://npcap.com/dist/" target="_blank" rel="noopener noreferrer" className="text-cyan-700 underline dark:text-cyan-300">全部官方版本</a>
+        </div>
+        <p>主机监控、事件和 IIS 日志无需安装。以下 EXE 从 Npcap 官网下载，内网服务器可按组织规定离线转入。历史版本仅用于兼容性排查。</p>
+        <div className="flex flex-wrap items-center gap-2">
+          {npcapVersions.map((version, index) => (
+            <a key={version} href={`https://npcap.com/dist/npcap-${version}.exe`} target="_blank" rel="noopener noreferrer"
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium ${index === 0
+                ? "bg-cyan-700 text-white hover:bg-cyan-600"
+                : "border border-slate-300 bg-white hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"}`}>
+              <Download className="h-3.5 w-3.5" />Npcap {version}{index === 0 ? "（推荐）" : ""}
+            </a>
+          ))}
+        </div>
+        <details>
+          <summary className="cursor-pointer font-medium text-cyan-700 dark:text-cyan-300">安装、网卡配置与验证</summary>
+          <div className="mt-2 space-y-2">
+            <p>1. Windows Server 2016 x64 可选 1.90。核验 EXE 数字签名后以管理员身份运行。Ocula 无需 WinPcap 兼容模式。若启用「仅限管理员」，低权限服务无法直接抓包。请遵循主机安全策略，权限受限时可改用 IIS 日志。</p>
+            <p>2. 在 PowerShell 查看驱动和网卡，找到承载业务明文 HTTP 的以太网卡。</p>
+            <CommandBlock label="检查驱动和网卡" copyKey="npcap-adapter" copiedKey={copiedKey} onCopy={handleCopy}
+              command={"sc.exe query npcap\nGet-NetAdapter | Format-List Name, Status, InterfaceGuid"} />
+            <p>3. 在 <code className="break-all">%ProgramFiles%\OculaWindows\config.json</code> 中合并下方字段，保留原配置。替换示例网卡 GUID（保留一对花括号）和获授权的端口。旁路无法解密 HTTPS。</p>
+            <CommandBlock label="仅合并 capture 字段" copyLabel="复制示例" copyKey="npcap-config" copiedKey={copiedKey} onCopy={handleCopy}
+              command={JSON.stringify({capture:{adapter:"{00000000-1111-2222-3333-444444444444}",ports:[80]}}, null, 2)} />
+            <p>4. 用管理员 PowerShell 重启探针。等下一次心跳后，在「节点与健康 → 采集设置」勾选「HTTP 旁路采集」并保存，确认状态为「采集中」。</p>
+            <CommandBlock label="重启探针" copyKey="npcap-restart" copiedKey={copiedKey} onCopy={handleCopy} command="Restart-Service OculaWindows" />
+            <p>用于 Ocula 时，免费版通常限 5 台。批量部署前请核对
+              <a href="https://npcap.com/oem/" target="_blank" rel="noopener noreferrer" className="underline">官方许可</a>。
+              <a href="https://npcap.com/guide/npcap-users-guide.html" target="_blank" rel="noopener noreferrer" className="underline">查看安装选项</a>
+            </p>
+          </div>
+        </details>
+      </section>
 
       <div className="mt-4 overflow-hidden rounded-xl border border-slate-200 bg-slate-50/80 dark:border-slate-800 dark:bg-slate-950/60">
         <button

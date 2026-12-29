@@ -253,7 +253,7 @@ function ModulePanel({agent,refresh,logs,focusSession}:{focusSession:boolean;age
         })}
       </div>
       {inventory&&<p className={muted}>深度盘点包括进程名、端口、TCP 对端、软件、固件和补丁缓存。{agent.statsJson.intelEnabled===true?"同时开启事件与盘点后，比对进程文件哈希。":""}
-        {capable?" 本机已授权 "+detail.network:" 旁路需在本机配置 Npcap、网卡和端口。"}</p>}
+        {capable?" 本机已授权 "+detail.network:" 旁路需在本机配置 Npcap、网卡和端口，详见「安装包下载 → Npcap 驱动」。"}</p>}
       {iis&&<button className={button} onClick={logs}>验证 IIS 日志源</button>}
       <button className={button} disabled={busy} onClick={save}>{busy?"保存中…":"保存设置"}</button>
       {error&&<p role="alert">{error}</p>}

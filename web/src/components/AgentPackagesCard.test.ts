@@ -32,3 +32,17 @@ it("keeps the Linux unified guide as the default", () => {
   expect(html).toContain("--mode unified");
   expect(html).not.toContain("install.ps1");
 });
+
+it("offers optional Npcap installers directly from the vendor without sending the console URL", () => {
+  const html = renderToStaticMarkup(React.createElement<AgentPackagesCardProps>(AgentPackagesCard, { windows: true }));
+  const links = html.match(/<a [^>]*href="https:\/\/npcap\.com\/dist\/npcap-[^"]+\.exe"[^>]*>/g) ?? [];
+  expect(links).toHaveLength(3);
+  for (const [index, version] of ["1.90", "1.89", "1.88"].entries()) {
+    expect(links[index]).toContain(`href="https://npcap.com/dist/npcap-${version}.exe"`);
+    expect(links[index]).toContain('rel="noopener noreferrer"');
+  }
+  expect(html).toContain("Get-NetAdapter");
+  expect(html).toContain("Restart-Service OculaWindows");
+  expect(html).toContain("仅限管理员");
+  expect(html).toContain("https://npcap.com/dist/");
+});

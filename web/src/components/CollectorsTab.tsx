@@ -212,7 +212,7 @@ export function CollectorsTab({ onDataImported,onFact,onAttacks,onAgents, onConf
       {subTab === "deploy" && (
         <div className="min-w-0 space-y-4">
           {!upgrade && !uninstallTargetId && <p className="text-sm leading-6 text-slate-600 dark:text-slate-300">
-            统一 Agent 上线后，可在「节点与健康 → 采集设置」开启网络会话采集、DNS 域名关联和进程名称关联。三项默认关闭，无需登录服务器修改配置。
+            统一 Agent 上线后，可在「节点与健康 → 采集设置」开启网络会话采集、DNS 域名关联和进程名称关联。三项默认关闭。需要 Windows 旁路采集时，建议先到「安装包下载」查看 Npcap 版本和安装步骤，再生成安装码。
           </p>}
           <div className="grid min-w-0 gap-4 xl:grid-cols-2">
             <SshDeployPanel
