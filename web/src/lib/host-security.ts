@@ -29,16 +29,23 @@ export const fileLabels={
   passwdChanged:"/etc/passwd",sudoersChanged:"/etc/sudoers",sshdChanged:"/etc/ssh/sshd_config",
   cronChanged:"/etc/crontab",rootKeysChanged:"/root/.ssh/authorized_keys",
 };
+export const windowsAlerts={
+  failedLogons:"Windows 登录密集失败",defender:"Defender 检测或保护异常",auditCleared:"Windows 安全日志已清除",
+  groupChanges:"Windows 安全组新增成员",accountChanges:"Windows 账号变更",
+};
 export const securityLabels={
   sshFailures:"SSH 认证密集失败",tempPid:"临时目录程序运行",
   ...fileLabels,...logLabels,
 };
 type Signal=keyof typeof securityLabels;
 export const securityKeys=Object.keys(securityLabels) as Signal[];
-export const alertKeys=[...securityKeys,...Object.keys(serviceLabels) as (keyof typeof serviceLabels)[]];
-export const securityLimit=(key:typeof alertKeys[number])=>key==="dockerCrash"||key==="dockerMemory"?1:key in serviceLabels?3:key==="sshFailures"?10:key==="sudoDenied"||key==="serviceFailures"?3:1;
+export const windowsAlertKeys=Object.keys(windowsAlerts) as (keyof typeof windowsAlerts)[];
+export const alertKeys=[...windowsAlertKeys,...securityKeys,...Object.keys(serviceLabels) as (keyof typeof serviceLabels)[]];
+export const securityLimit=(key:typeof alertKeys[number])=>key==="dockerCrash"||key==="dockerMemory"?1:key in serviceLabels?3:key==="sshFailures"||key==="failedLogons"?10:key==="sudoDenied"||key==="serviceFailures"?3:1;
 
 export function securityDetail(metric:string,value:number|null) {
+  const win=windowsAlertKeys.find(k=>k===metric);
+  if(win)return "近 5 分钟 "+windowsAlerts[win]+" "+value+" 次，请核对 Windows 事件日志";
   const service=Object.keys(serviceLabels).find(k=>k===metric) as keyof typeof serviceLabels|undefined;
   if(service)return "近 5 分钟 "+serviceLabels[service]+" "+value+" 次，请核对服务日志";
   const key=securityKeys.find(k=>k===metric);

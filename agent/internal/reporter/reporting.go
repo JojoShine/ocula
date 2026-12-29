@@ -11,7 +11,7 @@ func (r *Reporter) secureReporting() bool {
 	return r.cfg.Mode == protocol.ModeUnified && strings.HasPrefix(r.cfg.ServerURL, "https://") && r.cfg.Token != ""
 }
 
-func (r *Reporter) applyReporting(policy *protocol.ReportingPolicy, network bool) {
+func (r *Reporter) ApplyReporting(policy *protocol.ReportingPolicy, network bool) {
 	if r.cfg.Reporting == nil {
 		return
 	}

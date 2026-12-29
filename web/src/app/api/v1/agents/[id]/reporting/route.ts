@@ -29,7 +29,7 @@ async function settings(id:string){
     revision:saved?.revision??"",fingerprint};
   const legacy=!saved && (packetAgent(id)||!!process.env.OCULA_PASSIVE_AGENT_IDS?.split(",").includes(id));
   const samplingReady=!blocked&&!changed&&(saved?saved.packets:packetAgent(id))&&
-    ["已是当前版本","高于安装包"].includes(versionState(node.version,"0.5.5"));
+    (z.object({platform:z.literal("windows"),flowActive:z.boolean()}).safeParse(node.statsJson).success || ["已是当前版本","高于安装包"].includes(versionState(node.version,"0.5.5")));
   return {node,view:{draft,options,stats,blocked,legacy,changed,samplingReady,samplePackets:node.samplePackets}};
 }
 export async function GET(req:Request,{params}:Context){

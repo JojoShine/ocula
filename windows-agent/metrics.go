@@ -3,6 +3,8 @@ package main
 import "time"
 
 type counters struct {
+	startup            string
+	times              map[uint32]procTime
 	at                 time.Time
 	idle, kernel, user uint64
 	nic                int
@@ -17,6 +19,8 @@ type drive struct {
 }
 
 type snapshot struct {
+	Inventory *inventory         `json:"windowsInventory,omitempty"`
+	Intel     object             `json:"intel,omitempty"`
 	OSID      string             `json:"osId"`
 	Name      string             `json:"osName"`
 	Version   string             `json:"osVersion"`

@@ -38,8 +38,22 @@ const windowsChannel = z.object({
   recent:z.array(z.object({id:z.number().int().min(0).max(65535),provider:z.string().max(192),at:z.string().datetime()})).max(3).optional(),
 }).nullable();
 
+export const windowsInventory=z.object({
+  rdp:z.boolean().optional(),smb1:z.boolean().optional(),startupChanged:z.boolean().optional(),
+  partial:z.boolean().optional(),tcpReadable:z.boolean(),
+  listening:mountBytes,established:mountBytes,
+  top:z.array(z.object({pid:mountBytes,name:z.string().max(96),rss:mountBytes.optional(),cpu:z.number().min(0).max(100).optional()})).max(12).optional(),
+  sockets:z.array(z.object({pid:mountBytes,name:z.string().max(96).optional(),local:z.string().max(64),remote:z.string().max(64).optional()})).max(128).optional(),
+});
+export const windowsEvents=z.object({
+  failedLogons:windowsChannel,systemErrors:windowsChannel,applicationErrors:windowsChannel,
+  rdpAuth:windowsChannel.optional(),accountChanges:windowsChannel.optional(),groupChanges:windowsChannel.optional(),
+  tasks:windowsChannel.optional(),services:windowsChannel.optional(),defender:windowsChannel.optional(),
+  powershell:windowsChannel.optional(),auditCleared:windowsChannel.optional(),
+});
 const snapshot = hostSystem.extend({
-  windowsEvents:z.object({failedLogons:windowsChannel,systemErrors:windowsChannel,applicationErrors:windowsChannel}).optional().catch(undefined),
+  windowsInventory:windowsInventory.optional().catch(undefined),
+  windowsEvents:windowsEvents.optional().catch(undefined),
   serviceLogs:serviceLogs.optional().catch(undefined),
   security:hostSecurity.optional().catch(undefined),
   interface: z.string().max(63),

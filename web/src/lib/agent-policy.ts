@@ -3,6 +3,7 @@ import { z } from "zod";
 export const collectionPolicy = z.object({
   host: z.boolean(),
   security: z.boolean().optional(),
+  windowsInventory:z.boolean().optional(),
   nginxErrors:z.boolean().optional(),dockerLogs:z.boolean().optional(),
   network: z.boolean(),
   logs: z.boolean(),

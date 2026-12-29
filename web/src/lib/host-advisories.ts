@@ -26,6 +26,8 @@ export const osSecurityUpdateSchema = z.object({
 });
 
 export const hostSoftwareAuditSchema = z.object({
+  windowsKB:z.array(z.string().regex(/^KB\d{5,9}$/)).max(128).optional().catch(undefined),
+  defenderRealtime:z.boolean().optional().catch(undefined),
   architecture:z.string().regex(/^[\w.-]{1,32}$/).optional().catch(undefined),
   auditedAt: z.string(),
   virtualization: z.string().max(64).default("unknown"),
@@ -645,13 +647,13 @@ export function evaluateHostAdvisories(
           severity: g.severity,
           component: g.pkg,
           currentVersion: isApt ? "存在未安装安全更新（apt-security）" : `存在未安装安全补丁（${audit.osUpdateSource ?? "updateinfo"}）`,
-          recommendedVersion: g.target
+          recommendedVersion: osId==="windows" ? "通过 Windows Update 或 WSUS 核实并安装适用的安全更新" : g.target
             ? `${g.target}（执行 ${isApt ? `apt upgrade ${g.pkg}` : `yum update ${g.pkg}`}）`
             : isApt ? `apt upgrade ${g.pkg}` : `yum update ${g.pkg}`,
-          title: `${g.pkg} 缺失 ${g.ids.length} 项发行版官方安全补丁`,
+          title: osId==="windows" ? `本机缓存列出 ${g.ids.length} 项待核实的 Windows 安全更新` : `${g.pkg} 缺失 ${g.ids.length} 项发行版官方安全补丁`,
           reason: `本机软件仓库安全公告检测到待修复条目：${g.ids.slice(0, 8).join("、")}${g.ids.length > 8 ? ` 等共 ${g.ids.length} 项` : ""}。`,
           source: "package",
-          cveIds: (g.cves.length ? g.cves : g.ids).slice(0, 8),
+          cveIds: osId==="windows" ? g.cves.slice(0,8) : (g.cves.length ? g.cves : g.ids).slice(0, 8),
         });
       }
     }

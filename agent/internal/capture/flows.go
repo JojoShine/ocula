@@ -31,6 +31,7 @@ type volume struct {
 
 // FlowMeter shares the HTTP listener. Its lease expires independently of sniffing.
 type FlowMeter struct {
+	LookupTCP    func(time.Time) map[[2]netip.AddrPort]string
 	mu           sync.Mutex
 	enabled      atomic.Bool
 	epoch        string
@@ -275,7 +276,7 @@ func (m *FlowMeter) Snapshot() (bool, *protocol.FlowBatch) {
 	// Resolve optional metadata outside the packet path and retain small sessions too.
 	var owners map[tuple]string
 	if process && len(counts) > 0 {
-		owners = processOwners(counts, 45*time.Millisecond)
+		owners = m.processOwners(counts, 45*time.Millisecond)
 	}
 	for k, v := range counts {
 		b.Tx += v.tx

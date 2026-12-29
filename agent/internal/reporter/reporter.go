@@ -19,7 +19,6 @@ import (
 
 	"ocula/agent/enroll"
 	"ocula/agent/internal/hostmetrics"
-	"ocula/agent/internal/logsource"
 	"ocula/agent/internal/protocol"
 )
 
@@ -123,6 +122,12 @@ func New(cfg Config) *Reporter {
 		startTime: time.Now(),
 		stopCh:    make(chan struct{}),
 	}
+}
+
+// StartBatches is for services that own the heartbeat and policy lifecycle.
+func (r *Reporter) StartBatches() {
+	r.wg.Add(1)
+	go r.flushLoop()
 }
 
 // Start launches background batch flushing and heartbeat goroutines.
@@ -451,7 +456,7 @@ func (r *Reporter) SendHeartbeat(ctx context.Context) error {
 		return err
 	}
 	payload.Flows = nil
-	payload.LogSourceResult = logsource.Inspect(*probe)
+	payload.LogSourceResult = inspectLogs(*probe)
 	if payload.LogSourceResult == nil {
 		return nil
 	}
@@ -489,7 +494,7 @@ func (r *Reporter) postHeartbeat(ctx context.Context, payload protocol.Heartbeat
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if r.cfg.Mode == protocol.ModeUnified && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
 			if r.cfg.OnPolicy != nil {
-				r.applyReporting(nil, false)
+				r.ApplyReporting(nil, false)
 				if r.cfg.Flows != nil {
 					r.cfg.Flows.Apply("", "")
 				}
@@ -604,7 +609,7 @@ func (r *Reporter) postHeartbeat(ctx context.Context, payload protocol.Heartbeat
 			data, _ := json.Marshal(map[string]any{"id": task.ID, "items": items})
 			r.sendEvidence(ctx, &client, data)
 		}
-		r.applyReporting(reply.Reporting, reply.Policy.Network)
+		r.ApplyReporting(reply.Reporting, reply.Policy.Network)
 		if !reply.Policy.Logs {
 			reply.Collections = []protocol.LogCollection{}
 		}

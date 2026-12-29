@@ -1,10 +1,10 @@
-import {alertKeys,securityLimit,securityLabels,serviceLabels} from "./host-security";
+import {windowsAlerts,windowsAlertKeys,alertKeys,securityLimit,securityLabels,serviceLabels} from "./host-security";
 import type { Prisma } from "@prisma/client";
 import { hostSnapshot, usage } from "./host-metrics";
 
 export const defaults = {cpu:90, memory:90, disk:90};
 export const resources = ["cpu", "memory", "disk"] as const;
-export const labels = {...securityLabels,...serviceLabels,cpu:"CPU", memory:"内存", disk:"根分区", stale:"采集中断"};
+export const labels = {...windowsAlerts,...securityLabels,...serviceLabels,cpu:"CPU", memory:"内存", disk:"根分区", stale:"采集中断"};
 export type Resource = typeof resources[number];
 export type Source = {agentId:string} | {sshId:string};
 export type Limits = Record<Resource,number>;
@@ -40,9 +40,11 @@ export async function recordHost(tx:Prisma.TransactionClient, source:Source, at:
   const captureAlerts:{id:string;metric:string}[]=[];
   const stale = active.find(a=>a.metric==="stale");
   if (stale) await tx.hostAlert.update({where:{id:stale.id},data:{resolvedAt:at}});
-  if("agentId" in source && (snapshot.security || snapshot.serviceLogs)){
+  if("agentId" in source && (snapshot.security || snapshot.serviceLogs || snapshot.windowsEvents)){
     const logs=snapshot.serviceLogs;
-    const values={...snapshot.security,...logs?.nginx,...logs?.docker};
+    const win:Partial<Record<keyof typeof windowsAlerts,number>>={};
+    if(snapshot.osId==="windows")for(const key of windowsAlertKeys)win[key]=snapshot.windowsEvents?.[key]?.count;
+    const values={...win,...snapshot.security,...logs?.nginx,...logs?.docker};
     for(const metric of alertKeys){
       const value=values[metric];
       if(value===undefined)continue;

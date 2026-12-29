@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	title        = "Ocula  ·  Windows 只读探针安装"
+	title        = "Ocula  ·  Windows 统一探针安装"
 	idInstall    = 1
 	idCancel     = 2
 	idServer     = 101
@@ -22,6 +22,8 @@ const (
 	idIIS        = 103
 	idCA         = 104
 	idEvents     = 105
+	idAutoIIS    = 106
+	idIntel      = 107
 	wmInitDialog = 0x110
 	wmCommand    = 0x111
 	wmClose      = 0x10
@@ -84,7 +86,8 @@ func dialogTemplate(updating bool) []uint16 {
 	add(label, 0xffff, 12, 121, 300, 12, 0, caLabel)
 	add(edit, idCA, 12, 135, 300, 16, input, "")
 	add(button, idEvents, 12, 159, 300, 13, tabStop|3, "采集 Windows 事件摘要（需授予服务账号读取权限）")
-	add(label, 0xffff, 12, 178, 300, 12, 0, "服务启动后将自动验证心跳，请等待控制台确认。")
+	add(button, idAutoIIS, 12, 176, 142, 13, tabStop|3, "发现标准 IIS 站点目录")
+	add(button, idIntel, 158, 176, 154, 13, tabStop|3, "允许进程文件哈希比对")
 	add(button, idInstall, 168, 197, 76, 19, tabStop|1, "一键安装")
 	add(button, idCancel, 250, 197, 62, 19, tabStop, "取消")
 	return d
@@ -152,14 +155,16 @@ func showSetup() error {
 				if updating {
 					ca := read(idCA)
 					setBusy(true)
-					go func() { done <- updateInstalled(root, ca); postMessage.Call(hwnd, wmFinished, 0, 0) }()
+					go func() { done <- updateInstalled(root, ca, ""); postMessage.Call(hwnd, wmFinished, 0, 0) }()
 					return 1
 				}
 				server, token, iis, ca := read(idServer), read(idToken), read(idIIS), read(idCA)
 				events, _, _ := isChecked.Call(hwnd, idEvents)
+				autoIIS, _, _ := isChecked.Call(hwnd, idAutoIIS)
+				intel, _, _ := isChecked.Call(hwnd, idIntel)
 				setBusy(true)
 				go func() {
-					done <- install(server, token, iis, ca, events == 1)
+					done <- install(server, token, iis, ca, events == 1, autoIIS == 1, intel == 1)
 					postMessage.Call(hwnd, wmFinished, 0, 0)
 				}()
 			default:
@@ -202,6 +207,18 @@ func main() {
 			}
 		}
 		message(0, "需要管理员权限，请右键选择「以管理员身份运行」。", windows.MB_ICONERROR)
+		return
+	}
+	if len(os.Args) == 3 && os.Args[1] == "--allow-update" {
+		base, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
+		if err == nil {
+			err = updateInstalled(filepath.Join(base, serviceName), "", os.Args[2])
+		}
+		if err != nil {
+			message(0, "更新未完成，"+err.Error(), windows.MB_ICONERROR)
+		} else {
+			message(0, "更新完成，心跳验证通过。", windows.MB_ICONINFORMATION)
+		}
 		return
 	}
 	if err := showSetup(); err != nil {

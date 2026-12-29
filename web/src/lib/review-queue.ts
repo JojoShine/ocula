@@ -10,7 +10,7 @@ import {isGateway} from "./alert-providers";
 import {TRAVERSAL_RULE} from "./attack-outcome";
 import {pendingGroups} from "./external-triage";
 import {ACTIONABLE_FACT_WHERE,ELIGIBLE_FACT_WHERE,RISK_EVIDENCE_WHERE} from "./fact-eligibility";
-import {securityLabels} from "./host-security";
+import {securityLabels,windowsAlerts} from "./host-security";
 import {hostSnapshot,type HostSystem} from "./host-metrics";
 import {evaluateHostAdvisories,parseSoftwareAudit} from "./host-advisories";
 import {matchComponentCves,type AdvisoryCatalog,type CveRule} from "./cve-catalog";
@@ -194,7 +194,7 @@ export async function loadRows(tx:Tx,now:number,versions:boolean,admin=false,age
   ]);
   const rows=[...facts,...software];
   for(const a of host){
-    const r=group("host:"+a.agentId+":"+a.metric,"host",securityLabels[a.metric as keyof typeof securityLabels],a.agent?.name??"主机未归属",+a.openedAt,+a.lastSeenAt);
+    const r=group("host:"+a.agentId+":"+a.metric,"host",securityLabels[a.metric as keyof typeof securityLabels]??windowsAlerts[a.metric as keyof typeof windowsAlerts],a.agent?.name??"主机未归属",+a.openedAt,+a.lastSeenAt);
     r.alerts=[{id:a.id,agentId:a.agentId!}];r.sources=["统一 Agent",...a.agent?.businesses.map(b=>b.name)??[]];
     r.details=[beijing.format(a.openedAt)+" · "+(a.resolvedAt?"历史告警已恢复":!a.agent?.lastHeartbeatAt||now- +a.agent.lastHeartbeatAt>120000?"采集过期 · 当前未知":"告警中")+" · 触发阈值 "+a.threshold+" · 最近触发值 "+a.value];
     r.countLabel="次告警";r.links=["host:"+a.id];r.verdict="待复核 · 未证实入侵";

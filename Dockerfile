@@ -21,6 +21,8 @@ WORKDIR /src/windows-agent
 RUN apk add --no-cache bash zip
 COPY agent/go.mod /src/agent/go.mod
 COPY agent/enroll/ /src/agent/enroll/
+COPY agent/collector/ /src/agent/collector/
+COPY agent/internal/ /src/agent/internal/
 COPY windows-agent/ ./
 RUN bash build.sh
 

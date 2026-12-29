@@ -1,8 +1,9 @@
+import {windowsAlertKeys} from "./host-security";
 export const reviewActions={confirm:"确认风险",fix:"安排整改",accept:"接受风险",ignore:"误报",close:"复核关闭",reopen:"重新研判",incident:"转事件"};
 export const domains={web:"Web 攻击与探测",api:"API 滥用与数据安全",host:"主机与身份安全",network:"网络与外联安全",patch:"漏洞与配置"};
 export const stages={pending:"待研判",watch:"观察中",fix:"待整改",linked:"已关联事件",done:"已处置"};
 export const priorities=["低","中","高","紧急"];
-export const intrusion=["sshFailures","sudoDenied","tempPid","passwdChanged","sudoersChanged","sshdChanged","cronChanged","rootKeysChanged"];
+export const intrusion=[...windowsAlertKeys,"sshFailures","sudoDenied","tempPid","passwdChanged","sudoersChanged","sshdChanged","cronChanged","rootKeysChanged"];
 export function securitySignal(s:{kind:string;fingerprint:string}){
   return ["observation","external","risk","review"].includes(s.kind)||
     s.kind==="host"&&intrusion.includes(s.fingerprint.split(":").pop()!);

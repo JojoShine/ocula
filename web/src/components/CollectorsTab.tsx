@@ -52,7 +52,7 @@ type ManualAgentMode = "windows" | "unified" | "sniff" | "proxy" | "mirror" | "r
 
 const AGENT_MODE_OPTIONS: SelectOption<ManualAgentMode>[] = [
   { value: "unified", label: "统一 Agent（Linux · 推荐）" },
-  { value: "windows", label: "Windows 只读探针（x64）" },
+  { value: "windows", label: "Windows 统一探针（x64）" },
   { value: "sniff", label: "sniff（零侵入旁路抓包）" },
   { value: "proxy", label: "proxy（代理）" },
   { value: "mirror", label: "mirror（镜像）" },

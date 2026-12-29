@@ -2,6 +2,8 @@ import { z } from "zod";
 import { moduleStatus } from "./agent-policy";
 import type { AgentNodeDTO } from "./ui-types";
 
+export const windowsRelease="0.6.0";
+
 export function versionState(installed?:string|null,release?:string|null) {
   const parts=(v?:string|null)=>v && /^v?\d{1,8}\.\d{1,8}\.\d{1,8}$/.test(v)?v.replace(/^v/,"").split(".").map(Number):null;
   const current=parts(installed),target=parts(release);
@@ -78,12 +80,12 @@ export function nodeStatus(agent: Pick<AgentNodeDTO, "mode"|"version"|"online"|"
   const win=agent.statsJson?.platform==="windows";
   const policy=agent.collectionPolicy;
   if (agent.mode==="unified" && agent.online && agent.status==="active" && policy && applied &&
-      (policy.host!==applied.host || !!policy.security!==!!applied.security || !!policy.nginxErrors!==!!applied.nginxErrors || !!policy.dockerLogs!==!!applied.dockerLogs || (!win || agent.statsJson?.logSources===true) && (policy.logs!==applied.logs || policy.discovery!==applied.discovery) || policy.network!==applied.network)) {
+      (policy.host!==applied.host || win && !!policy.windowsInventory!==!!applied.windowsInventory || !!policy.security!==!!applied.security || !!policy.nginxErrors!==!!applied.nginxErrors || !!policy.dockerLogs!==!!applied.dockerLogs || (!win || agent.statsJson?.logSources===true) && (policy.logs!==applied.logs || policy.discovery!==applied.discovery) || policy.network!==applied.network)) {
     health.state="等待同步";
     health.reason="等待下一次心跳确认";
   }
   const active=agent.status==="active";
-  const version=win?"Windows 独立版":versionState(agent.version,release);
+  const version=win?versionState(agent.version?.replace(/^win-/,""),windowsRelease):versionState(agent.version,release);
   const managed=active && agent.mode!=="replay";
   const tags=[agentFilters[0],active?agent.online?"在线":"离线":"已吊销"];
   if (["需关注","数据不足","待确认"].includes(health.state)) tags.push("需关注");

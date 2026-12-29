@@ -21,10 +21,11 @@ export async function PATCH(req:Request,context:{params:Promise<{id:string}>}) {
   if (!node) return jsonError("节点不存在",404);
   if (data.enabled && (!desiredPolicy(node.collectionPolicy).network || !node.lastHeartbeatAt ||
     +node.lastHeartbeatAt<Date.now()-120000 || !z.object({flowActive:z.boolean()}).safeParse(node.statsJson).success))
-    return jsonError("请先启用旁路，并确认 Linux 统一 Agent 0.5.0 或以上版本已通过 HTTPS 上报心跳",409);
+    return jsonError("请先启用旁路，并确认支持网络会话的节点已通过 HTTPS 上报心跳",409);
   const flowDNS=data.enabled && (data.dns??node.flowDNS);
   const flowProcess=data.enabled && (data.process??node.flowProcess);
-  if ((flowDNS||flowProcess) && !(["已是当前版本","高于安装包"].includes(versionState(node.version,"0.5.1")))) return jsonError("请升级到 0.5.1 或以上版本",409);
+  const win=z.object({platform:z.literal("windows"),flowActive:z.boolean()}).safeParse(node.statsJson).success;
+  if ((flowDNS||flowProcess) && !win && !(["已是当前版本","高于安装包"].includes(versionState(node.version,"0.5.1")))) return jsonError("请升级到 0.5.1 或以上版本",409);
   const changed=flowDNS!==node.flowDNS || flowProcess!==node.flowProcess;
   const result=await prisma.agentNode.updateMany({
     where:{id,status:"active",mode:"unified",flowEpoch:node.flowEpoch,

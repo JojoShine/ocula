@@ -13,7 +13,7 @@ const recentFirst=[{createdAt:"desc"},{id:"desc"}] as const;
 const agentId=z.string().min(1).max(128);
 const unified={mode:"unified",status:"active"};
 const bindings={select:{agentId:true,lastSync:true,applied:true,nginxApplied:true,firewall:true,firewallIssue:true,
-  agent:{select:{name:true,mode:true,status:true}}}} as const;
+  agent:{select:{name:true,mode:true,status:true,version:true}}}} as const;
 type Binding={agent:{mode:string;status:string};lastSync:Date|null;firewall:boolean};
 function ready(b:Binding,now:Date){
   return b.agent.mode===unified.mode&&b.agent.status===unified.status&&online(b.lastSync,now);
@@ -70,7 +70,7 @@ export async function GET(req:Request){
     :allSources;
   const mappedSites=sites.map(({applied,bindings,...site})=>{
     const {revision}=policy(site.entries,now);
-    const nodes=bindings.map(b=>({id:b.agentId,name:b.agent.name,lastSync:b.lastSync,
+    const nodes=bindings.map(b=>({id:b.agentId,windows:b.agent.version?.startsWith("win-")??false,name:b.agent.name,lastSync:b.lastSync,
       online:ready(b,now),firewall:b.firewall,firewallIssue:b.firewallIssue,
       nginxSynced:b.nginxApplied===revision||b.applied===revision,synced:b.applied===revision}));
     const entryCount=site.entries.length;
@@ -82,7 +82,7 @@ export async function GET(req:Request){
       :isTarget?site.entries:[];
     const base={...site,entries,entryCount,...(entryPagination&&{entryPagination})};
     if(!nodes.length)return {...base,nodes,online:online(site.lastSync,now),synced:applied===revision};
-    return {...base,nodes,online:nodes.every(n=>n.online),synced:nodes.every(n=>n.synced),
+    return {...base,nodes,windows:nodes.some(n=>n.windows),online:nodes.every(n=>n.online),synced:nodes.every(n=>n.synced),
       nginxSynced:nodes.every(n=>n.nginxSynced),firewall:nodes.every(n=>n.firewall)};
   });
   if(sitesOnly){
@@ -170,6 +170,7 @@ export async function POST(req:Request){
         if(entry?.mode==="allow"||protectedIP(ip)||localEntry(ip)||ip===host)return jsonError("受保护的地址不能封禁",409);
         if(site.bindings.length?!site.bindings.every(b=>ready(b,now)):!online(site.lastSync,now))
           return jsonError("请确认全部入口均已连接",409);
+        if(cmd.mode==="nginx"&&site.bindings.some(b=>b.agent.version?.startsWith("win-")))return jsonError("Windows 入口仅支持已授权的专用端口防火墙",409);
         if(site.bindings.length){
           const entries=await tx.guardEntry.findMany({where:{host,...active(now)}});
           const {revision}=policy(entries,now);

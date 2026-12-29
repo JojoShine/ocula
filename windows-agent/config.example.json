@@ -1,5 +1,7 @@
 {
   "server": "https://console.example.com/ocula",
   "events": false,
+  "intel": false,
+  "autoIIS": false,
   "iis": {}
 }

@@ -64,6 +64,14 @@ func eventCount(name, filter string) *channel {
 
 func eventSummary() summary {
 	return summary{
+		"rdpAuth":           eventCount("Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational", "EventID=1149"),
+		"accountChanges":    eventCount("Security", "EventID=4720 or EventID=4722 or EventID=4726"),
+		"groupChanges":      eventCount("Security", "EventID=4732 or EventID=4728 or EventID=4756"),
+		"tasks":             eventCount("Security", "EventID=4698 or EventID=4702"),
+		"services":          eventCount("System", "EventID=7045"),
+		"defender":          eventCount("Microsoft-Windows-Windows Defender/Operational", "EventID=1116 or EventID=1118 or EventID=5001"),
+		"powershell":        eventCount("Microsoft-Windows-PowerShell/Operational", "Level=1 or Level=2"),
+		"auditCleared":      eventCount("Security", "EventID=1102"),
 		"failedLogons":      eventCount("Security", "EventID=4625"),
 		"systemErrors":      eventCount("System", "Level=1 or Level=2"),
 		"applicationErrors": eventCount("Application", "Level=1 or Level=2"),

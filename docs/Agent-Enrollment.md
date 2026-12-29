@@ -8,7 +8,7 @@ Windows x64 0.2.0、Linux 和 macOS 0.5.38 起，同一系统和架构的安装�
 - **企业 CA 或现有自签证书**　指定上述固定地址，另将公开证书目录只读挂载到 Web，在容器内设置 `OCULA_AGENT_CA_FILE=/run/ocula-public/bundle.pem`。内容为签发 CA 的公开 PEM，或与访问地址匹配的自签服务器公开证书。可选设置 `OCULA_AGENT_TLS_CERT_FILE=/run/ocula-public/server.crt`，用于展示服务证书有效期。不要挂载私钥。代理须向探针提供完整中间证书链。
 - **尚无 CA 的内网**　可使用下文的可选 Compose 配置。已有反向代理的环境无需切换。不同环境分别保管 CA。
 
-代理应覆盖客户端传来的 `X-Forwarded-Proto` 和 `X-Forwarded-Host`，只允许可信代理访问后端 HTTP 端口。若已有探针专用入口，放行 `POST /api/v1/agents/enrollment/exchange` 并保留原上报路径、Authorization 和 X-Ocula-Trust 请求头。启用子路径时为这些路径加上前缀。禁止采集注册请求体、响应体及授权头。
+代理应覆盖客户端传来的 `X-Forwarded-Proto` 和 `X-Forwarded-Host`，只允许可信代理访问后端 HTTP 端口。若已有探针专用入口，放行 `POST /api/v1/agents/enrollment/exchange` 和 Windows 升级用的 `POST /api/v1/agents/windows-update`，保留原上报路径及 `Authorization`、`X-Ocula-Trust`、`X-Ocula-Sha256` 请求头。启用子路径时为这些路径加上前缀。禁止采集注册请求体、响应体及授权头。
 
 ## 安装与更新
 

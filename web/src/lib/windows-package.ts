@@ -1,3 +1,5 @@
+import {unzipSync} from "fflate";
+import {windowsRelease} from "./agent-management";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -19,7 +21,7 @@ async function readVerifiedPackage(format: "exe" | "zip") {
     return {
       bytes,
       info: {
-        os: "windows", arch: "amd64", label: "Windows Server x64 · 只读探针 v0.2.0",
+        os: "windows", arch: "amd64", label: `Windows Server x64 · 统一探针 v${windowsRelease}`,
         filename, available: true, sizeBytes: bytes.length, sha256, updatedAt: null,
         downloadPath: appPath("/api/v1/agents/packages/windows") + (format === "exe" ? "?format=exe" : ""),
       },
@@ -28,4 +30,17 @@ async function readVerifiedPackage(format: "exe" | "zip") {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") console.error("Windows package unavailable", err);
     return null;
   }
+}
+
+// Legacy packages remain downloadable but must never be promoted as a newer release.
+export async function windowsUpdatePackage(){
+  const pkg=await readWindowsPackage("zip");
+  if(!pkg||pkg.bytes.length>32*1024*1024)return null;
+  try{
+    const version=unzipSync(pkg.bytes,{filter:f=>f.name==="VERSION"&&f.originalSize<=64}).VERSION;
+    if(version&&Buffer.from(version).toString("utf8").trim()==="win-"+windowsRelease)return pkg;
+  }catch(error){
+    console.warn("Invalid Windows release archive",error instanceof Error?error.name:"unknown");
+  }
+  return null;
 }

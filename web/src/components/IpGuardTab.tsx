@@ -24,7 +24,7 @@ const issues={
   apply:"防火墙写入失败，请检查本机规则及权限",
 };
 type SyncState={firewallIssue?:keyof typeof issues|null;nginxSynced?:boolean;lastSync:string|null;online:boolean;synced:boolean;firewall:boolean};
-export type Site=SyncState&{host:string;nodes:(SyncState&{id:string;name:string})[];entries:Entry[];entryCount?:number;entryPagination?:PaginationMeta};
+export type Site=SyncState&{windows?:boolean;host:string;nodes:(SyncState&{windows?:boolean;id:string;name:string})[];entries:Entry[];entryCount?:number;entryPagination?:PaginationMeta};
 type Source={host:string;ip:string;hits:number;direct:boolean;last:string};
 type Data={sources:Source[];sourcePagination?:PaginationMeta;sites:Site[];agents:{id:string;name:string;version:string|null}[]};
 const durations=[{value:"15",label:"15 分钟"},{value:"60",label:"1 小时"},{value:"1440",label:"24 小时"}];
@@ -95,17 +95,18 @@ export default function IpGuardTab(){
       {!data?<p>正在加载…</p>:!data.sources.length&&<p className="py-4 text-center">暂无达到阈值的公网来源</p>}
       {data?.sources.map(s=>{
         const site=data.sites.find(v=>v.host===s.host);
+        const labels=site?.windows?{...names,both:"入口防火墙"}:names;
         const existing=site?.entries.find(e=>e.ip===s.ip);
         return <div className={row+" border-t border-slate-200 pt-3 dark:border-slate-800"} key={s.host+"/"+s.ip}>
           <div className="min-w-0 flex-1 basis-56 break-all"><strong className="font-mono">{s.ip}</strong> · {s.hits} 次
             <p className={muted}>{s.host} · {s.direct?"直连":"经代理或直连依据不足"} · 最近 {formatDateTime(s.last)}</p>
           </div>
-          {!readOnly && <button className={action} disabled={busy} onClick={()=>choose(s.host)}>{!site?"接入下方站点":existing?names[existing.mode]+" · 管理":!site.online?"入口离线":site.nodes.length&&!site.nginxSynced?"等待节点确认":"管理站点"}</button>}
-          {!readOnly && !existing&&site?.online&&(!site.nodes.length||site.nginxSynced)&&(["nginx","both"] as const).map(mode=>mode==="both"&&(!s.direct||!site.firewall||(site.nodes.length>0&&!site.synced))?null:
-            <ConfirmButton compact key={mode} disabled={busy} title={"限时封禁 · "+names[mode]} target={s.ip+" → "+s.host}
+          {!readOnly && <button className={action} disabled={busy} onClick={()=>choose(s.host)}>{!site?"接入下方站点":existing?labels[existing.mode]+" · 管理":!site.online?"入口离线":site.nodes.length&&!site.nginxSynced?"等待节点确认":"管理站点"}</button>}
+          {!readOnly && !existing&&site?.online&&(!site.nodes.length||site.nginxSynced)&&(["nginx","both"] as const).map(mode=>mode==="nginx"&&site.windows?null:mode==="both"&&(!s.direct||!site.firewall||(site.nodes.length>0&&!site.synced))?null:
+            <ConfirmButton compact key={mode} disabled={busy} title={"限时封禁 · "+labels[mode]} target={s.ip+" → "+s.host}
               description={"封禁 "+minutes+" 分钟。共享出口可能影响其他用户。"+(mode==="both"?"防火墙作用于专用目标 IP 和端口，请确认没有共用服务。":"仅在所选站点的 Nginx 入口生效。")}
               confirmLabel="确认封禁" onConfirm={()=>update({host:s.host,ip:s.ip,action:"block",mode,minutes:Number(minutes)})}>
-              {names[mode]} 封禁
+              {labels[mode]} 封禁
             </ConfirmButton>)}
         </div>;
       })}
@@ -117,7 +118,7 @@ export default function IpGuardTab(){
     </section>
     <section className={panel}>
       <h3 className="font-semibold">站点接入、手动封禁与白名单</h3>
-      <p className={muted}>统一 Agent 0.5.12 起自动检查防火墙。先在入口本机启用本站配置，再按域名授权。全部节点在线后才能封禁，双层模式要求每个节点均为专用直连入口且防火墙检查通过。降级期间可继续使用 Nginx。接入说明见 deploy/guard/README.md。</p>
+      <p className={muted}>统一 Agent 0.5.12 起自动检查防火墙。先在入口本机启用本站配置，再按域名授权。全部节点在线后才能封禁，双层模式要求每个节点均为专用直连入口且防火墙检查通过。降级期间可继续使用 Nginx。Windows 仅支持独立授权的 WFP 入站防火墙，需专用 IP 和端口。接入说明见 deploy/guard/README.md 和 windows-agent/README.md。</p>
       {!readOnly && <div className={row}>
         <Input aria-label="站点域名" placeholder="资产域名，如 example.org" value={host} disabled={busy} onChange={e=>choose(e.target.value)}/>
         <Select ariaLabel="统一 Agent" placeholder={options.length?"选择统一 Agent":"暂无可添加的节点"} value={chosen?.value??""}
@@ -138,7 +139,7 @@ export default function IpGuardTab(){
         {s.host} · {!s.online?"未连接":s.synced?"已同步":s.nginxSynced?"仅 Nginx 已同步":"等待入口确认"} · {s.entryCount??s.entries.length} 条</button>)}</div>
       {selected&&<>
         {selected.nodes.map(n=><div key={n.id} className={row}>
-          <strong>{n.name}</strong><span className={muted}>{!n.online?"未连接":n.synced?"已同步":n.nginxSynced?"仅 Nginx 已同步":"等待确认"} · {n.firewall?names.both:names.nginx} · {n.lastSync?formatDateTime(n.lastSync):"尚未同步"}</span>
+          <strong>{n.name}</strong><span className={muted}>{!n.online?"未连接":n.synced?"已同步":n.nginxSynced?"仅 Nginx 已同步":"等待确认"} · {n.windows?"Windows WFP":n.firewall?names.both:names.nginx} · {n.lastSync?formatDateTime(n.lastSync):"尚未同步"}</span>
           {n.online&&n.firewallIssue&&<span className="text-xs text-amber-700 dark:text-amber-400">{issues[n.firewallIssue]}</span>}
           {!readOnly && <ConfirmButton compact disabled={busy} title="撤销节点授权" target={n.name+" → "+current}
             description="仅停止该节点同步本站策略。短期规则将在停止续期后约 30 秒内失效，其他节点继续执行。"
@@ -152,13 +153,15 @@ export default function IpGuardTab(){
             <Select ariaLabel="手动封禁时长" value={manualMinutes} onChange={setManualMinutes} options={manualDurations} className="w-28"/>
             <Input containerClassName="min-w-44 flex-1" aria-label="封禁原因" placeholder="封禁原因，如：扫描器探测 / 异常爬虫" maxLength={240} value={blockReason} disabled={busy} onChange={e=>setBlockReason(e.target.value)}/>
             {(["nginx","both"] as const).map(mode=>{
+              if(selected.windows&&mode==="nginx")return null;
+              const labels=selected.windows?{...names,both:"入口防火墙"}:names;
               const canFirewall=selected.firewall&&(!selected.nodes.length||selected.synced);
               if(mode==="both"&&!canFirewall)return null;
               const disabled=busy||!blockIp.trim()||!blockReason.trim()||!selected.online||(selected.nodes.length>0&&!selected.nginxSynced);
-              return <ConfirmButton compact key={mode} disabled={disabled} title={"手动限时封禁 · "+names[mode]} target={blockIp.trim()+" → "+current}
+              return <ConfirmButton compact key={mode} disabled={disabled} title={"手动限时封禁 · "+labels[mode]} target={blockIp.trim()+" → "+current}
                 description={"封禁 "+manualDurations.find(d=>d.value===manualMinutes)?.label+"，原因："+blockReason.trim()+"。"+(mode==="both"?"防火墙作用于专用目标 IP 和端口，若来源经共享出口或代理请优先使用仅 Nginx。":"仅在所选站点的 Nginx 入口生效，白名单与内网地址受保护。")}
                 confirmLabel="确认封禁" onConfirm={()=>update({action:"manualBlock",host:current,ip:blockIp.trim(),mode,minutes:Number(manualMinutes),reason:blockReason.trim()})}>
-                {names[mode]} 封禁
+                {labels[mode]} 封禁
               </ConfirmButton>;
             })}
           </div>
@@ -171,7 +174,7 @@ export default function IpGuardTab(){
             confirmLabel="加入白名单" onConfirm={()=>update({action:"allow",host:current,ip})}>加入白名单</ConfirmButton>
         </div>}
         {selected.entries.map(e=><div className={row+" border-t border-slate-200 pt-3 dark:border-slate-800"} key={e.ip}>
-          <div className="min-w-0 flex-1 break-all"><strong className="font-mono">{e.ip}</strong> · {names[e.mode]}
+          <div className="min-w-0 flex-1 break-all"><strong className="font-mono">{e.ip}</strong> · {selected.windows&&e.mode==="both"?"入口防火墙":names[e.mode]}
             <p className={muted}>{e.actor} · {e.until?"到期 "+formatDateTime(e.until):"持续保护"}</p>
           </div>
           {!readOnly && <ConfirmButton compact disabled={busy} title={e.mode==="allow"?"移出白名单":"提前解封"} target={e.ip+" → "+current}

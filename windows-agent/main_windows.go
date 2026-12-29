@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 )
 
@@ -57,6 +58,13 @@ func (s service) Execute(args []string, requests <-chan svc.ChangeRequest, chang
 }
 
 func (a *agent) run(ctx context.Context) {
+	if a.cfg.Capture != nil {
+		a.network = newNetwork(a)
+		a.network.run = captureFrames
+		a.network.flows.LookupTCP = tcpOwners
+		defer a.network.close()
+	}
+
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	var next time.Time
@@ -88,12 +96,27 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if cfg.AutoIIS {
+		sys, err := windows.GetSystemDirectory()
+		if err != nil {
+			log.Fatal(err)
+		}
+		cfg.IIS = discoverIIS(filepath.Join(filepath.VolumeName(sys)+`\`, "inetpub", "logs", "LogFiles"), cfg.IIS)
+	}
 	a, err := newAgent(cfg, filepath.Dir(exe))
 	if err != nil {
 		log.Fatal(err)
 	}
+	a.enrich = a.enrichWindows
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "--guard":
+			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+			defer cancel()
+			if err := a.guard(ctx, filepath.Dir(exe)); err != nil {
+				log.Fatal(err)
+			}
+			return
 		case "--install":
 			service, err := registerService(exe)
 			if err != nil {
@@ -127,7 +150,7 @@ func main() {
 			fmt.Println("Ocula heartbeat acknowledged")
 			return
 		default:
-			log.Fatal("usage: ocula-windows.exe [--check|--once|--install]")
+			log.Fatal("usage: ocula-windows.exe [--check|--once|--install|--guard]")
 		}
 	}
 	isService, err := svc.IsWindowsService()

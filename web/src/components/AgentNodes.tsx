@@ -85,7 +85,7 @@ export function AgentNodes({sessionAgent,params,change,summary,agents,release,lo
       </>}>
         {!rows.length && <tr><td colSpan={7} className="text-center text-slate-500">{loading?"正在加载…":summary?.counts[filters[0]]?"没有匹配的节点":"暂无节点，部署 Agent 后可在这里查看运行状态"}</td></tr>}
         {rows.map(({agent:a,health,version,managed,tags})=><Fragment key={a.id}><tr>
-          <td className="max-w-52 break-all font-medium">{a.name}<span className={muted}>{a.statsJson?.platform==="windows"?"Windows 只读":a.mode==="unified"?"统一 Agent":a.mode} · {a.tokenPrefix}</span>
+          <td className="max-w-52 break-all font-medium">{a.name}<span className={muted}>{a.statsJson?.platform==="windows"?(a.statsJson.inventoryCapable===true?"Windows 统一":"Windows 只读"):a.mode==="unified"?"统一 Agent":a.mode} · {a.tokenPrefix}</span>
             {a.mode==="unified" && <span className={muted}>{a.logCollections?.length??0} 个日志源 · {a.pendingLogs??"—"} 个候选待确认</span>}</td>
           <td className="whitespace-nowrap"><span className={"mr-2 inline-block size-2 rounded-full "+(a.online?"bg-emerald-500":"bg-slate-400")}/>{tags[1]}
             <span className={muted}>{formatRelativeTime(a.lastHeartbeatAt)}</span></td>
@@ -102,7 +102,7 @@ export function AgentNodes({sessionAgent,params,change,summary,agents,release,lo
             {a.mode==="unified" && <button aria-expanded={expanded===a.id} className={button+" text-cyan-700 dark:text-cyan-300"}
               onClick={()=>setExpanded(expanded===a.id?"":a.id)}>{expanded===a.id?"收起设置":"采集设置"}</button>}
             {(a.mode==="logs" || a.mode==="unified") && <button className={button} onClick={()=>logs(a.id)}>日志源</button>}
-            {!readOnly && tags.includes("可升级") && release && a.sshDevice && (
+            {!readOnly && a.statsJson?.platform!=="windows" && tags.includes("可升级") && release && a.sshDevice && (
               <ConfirmButton
                 compact
                 disabled={upgradingId !== null}
@@ -115,12 +115,13 @@ export function AgentNodes({sessionAgent,params,change,summary,agents,release,lo
                 {upgradingId === a.id ? <><Loader2 size={12} className="animate-spin"/>升级中…</> : <><ArrowUpCircle size={12}/>一键升级</>}
               </ConfirmButton>
             )}
-            {!readOnly && tags.includes("可升级") && (
+            {!readOnly && a.statsJson?.platform!=="windows" && tags.includes("可升级") && (
               <button className={button} disabled={upgradingId !== null} onClick={()=>manage(a.id,true)}>
                 {a.sshDevice ? "SSH 升级" : "升级"}
               </button>
             )}
-            {!readOnly && managed && <button className={button} onClick={()=>manage(a.id)}>SSH 卸载</button>}
+            {!readOnly&&a.statsJson?.platform==="windows"&&tags.includes("可升级")&&<button className={button} onClick={()=>setExpanded(a.id)}>在线升级</button>}
+            {!readOnly && managed && a.statsJson?.platform!=="windows" && <button className={button} onClick={()=>manage(a.id)}>SSH 卸载</button>}
             {!readOnly && <ConfirmButton compact title="吊销探针凭据？" target={a.name+" · "+a.tokenPrefix}
               description="吊销后无法继续上报心跳和采集数据，目标机上的服务会保留。" confirmLabel="吊销凭据"
               onConfirm={()=>revoke(a.id)}>吊销</ConfirmButton>}
@@ -143,6 +144,7 @@ const moduleLabels = [
 ] as const;
 
 function ModulePanel({agent,refresh,logs,focusSession}:{focusSession:boolean;agent:AgentNodeDTO;refresh:()=>void;logs:()=>void}) {
+  const readOnly=useReadOnly();
   const sessionPanel = useRef<HTMLDivElement>(null);
   useEffect(()=>{if(focusSession) sessionPanel.current?.focus();},[focusSession]);
   const desired = desiredPolicy(agent.collectionPolicy);
@@ -153,6 +155,7 @@ function ModulePanel({agent,refresh,logs,focusSession}:{focusSession:boolean;age
   const host = hostSnapshot(agent.statsJson);
   const files = sourceStats.array().max(8).safeParse(agent.statsJson?.logCollections).data ?? [];
   const detail:Record<keyof CollectionPolicy,string> = {
+    windowsInventory:"进程、监听端口、组件、固件和更新缓存",
     nginxErrors:"统计上游超时、连接失败和响应异常",
     dockerLogs:"读取本机运行中容器输出，统计异常次数、覆盖数量与命中容器名",
     security:"SSH 失败、临时目录进程、关键文件变更，0.5.24 起分析系统日志",
@@ -173,7 +176,9 @@ function ModulePanel({agent,refresh,logs,focusSession}:{focusSession:boolean;age
     setBusy(true);
     setError("");
     try {
-      await apiFetch("/api/v1/agents/"+encodeURIComponent(agent.id),{method:"PATCH",body:JSON.stringify(draft)});
+      await apiFetch("/api/v1/agents/"+encodeURIComponent(agent.id),{method:"PATCH",body:JSON.stringify(windows ? {
+        ...draft,network:capable && draft.network,windowsInventory:agent.statsJson?.inventoryCapable===true && draft.windowsInventory,
+      } : draft)});
       refresh();
     } catch(e) { setError(e instanceof Error?e.message:"保存采集设置失败"); }
     finally { setBusy(false); }
@@ -182,7 +187,8 @@ function ModulePanel({agent,refresh,logs,focusSession}:{focusSession:boolean;age
   const watch=flowWatch.safeParse(agent.statsJson?.flowWatch).data;
   const logCapable=["已是当前版本","高于安装包"].includes(versionState(agent.version,"0.5.25"));
   const securityCapable=["已是当前版本","高于安装包"].includes(versionState(agent.version,"0.5.22"));
-  const supportsLinks=["已是当前版本","高于安装包"].includes(versionState(agent.version,"0.5.1"));
+  const windows=agent.statsJson?.platform==="windows";
+  const supportsLinks=windows ? capable : ["已是当前版本","高于安装包"].includes(versionState(agent.version,"0.5.1"));
   const canEnable=capable && desired.network && agent.online && !busy;
   async function toggleFlows(options?:{dns:boolean;process:boolean}){
     setBusy(true);setError("");
@@ -193,26 +199,65 @@ function ModulePanel({agent,refresh,logs,focusSession}:{focusSession:boolean;age
     } catch(e){setError(e instanceof Error?e.message:"网络会话设置失败");}
     finally {setBusy(false);}
   }
+  const networkControls=<>
+    <div tabIndex={-1} ref={sessionPanel} className={panel+" flex flex-wrap items-center justify-between gap-3"}>
+      <div><strong>网络会话采集 · {!agent.online?"离线":!capable?"待升级":agent.flowEnabled!==agent.statsJson?.flowActive?"等待心跳同步":agent.flowEnabled?"已启用":"已关闭"}</strong>
+        {agent.flowEnabled && watch && <p className={muted}>{watch.last?"最近入库窗口结束于 "+new Date(watch.last).toLocaleString("zh-CN",{hour12:false}):"等待首个会话窗口"} · 每分钟汇总，超过 3 分钟未更新会提示</p>}
+        <p className={muted+" leading-5"}>复用旁路网卡，仅统计本机 TCP / UDP 通信双方、端口和收发量。保留 7 天，关闭旁路会撤销授权。</p>
+        <p className={muted}>{!agent.online?"请等待节点恢复在线后再开启。":!capable?"需要支持网络采集的统一探针通过 HTTPS 连接。":!desired.network?"请先勾选「HTTP 旁路采集」并保存设置。":!supportsLinks?"域名和进程关联需要统一 Agent 0.5.1 或以上版本。":!agent.flowEnabled?"可从平台一次开启三项，也可只开启会话，稍后单独授权关联。":"停用会话将同时关闭两项关联，HTTP 和日志采集继续运行。"}</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {supportsLinks && (!agent.flowEnabled || (!agent.flowDNS && !agent.flowProcess)) &&
+          <ConfirmButton compact disabled={!canEnable} title={agent.flowEnabled?"授权两项会话关联？":"授权开启三项采集？"} target={agent.name}
+            description="本节点将统计旁路网卡可见的本机 TCP / UDP 通信双方 IP、端口、时间、协议和收发量，并关联可见的 DNS 域名和进程名称。仅使用现有权限，不采集报文正文或命令行。设置随心跳生效，开始新窗口。"
+            confirmLabel="确认开启" onConfirm={()=>toggleFlows({dns:true,process:true})}>
+            {agent.flowEnabled?"开启两项关联":"一键开启三项"}
+          </ConfirmButton>}
+        {agent.flowEnabled ? <button disabled={busy} className={button} onClick={()=>toggleFlows()}>停用会话</button>
+          : <ConfirmButton compact disabled={!canEnable} title="授权采集网络会话？" target={agent.name}
+            description="覆盖旁路网卡可见的本机通信，包括非 HTTP 连接。采集 IP、端口、时间、协议和双向字节数，不含报文内容。" confirmLabel="授权并开启"
+            onConfirm={()=>toggleFlows()}>开启会话</ConfirmButton>}
+      </div>
+      <div className="flex w-full flex-wrap items-center gap-3 border-t border-slate-200 pt-3 dark:border-slate-800">
+        {(["dns","process"] as const).map(k=>{
+          const current=!!(k==="dns"?agent.flowDNS:agent.flowProcess);
+          const label=k==="dns"?"DNS 域名":"进程名称";
+          return <ConfirmButton key={k} compact disabled={!agent.flowEnabled || !canEnable || !supportsLinks} title={(current?"停用":"授权")+label+"关联？"} target={agent.name}
+            description="只关联旁路可见的 DNS 解析结果或当前账号可见的进程名称，不提权。变更将开始新的会话窗口。"
+            confirmLabel={current?"停用":"授权开启"} onConfirm={()=>toggleFlows({dns:!!agent.flowDNS,process:!!agent.flowProcess,[k]:!current})}>
+              {label}关联 · {current?"已开启":"未开启"}
+            </ConfirmButton>;
+        })}
+        <span className={muted}>只在本机可见范围内匹配。短连接、加密 DNS、跨用户进程可能无法关联。</span>
+      </div>
+    </div>
+    <ReportingPanel id={agent.id} name={agent.name}/>
+  </>;
   if(agent.statsJson?.platform==="windows"){
     const iis=agent.statsJson.logSources===true;
+    const inventory=agent.statsJson.inventoryCapable===true;
     const events=agent.statsJson.eventsEnabled===true;
     return <section className={panel+" space-y-3"}>
-      <h3 className="font-medium">Windows 只读采集</h3>
+      {!readOnly&&nodeStatus(agent,null,Date.now()).version==="可升级"&&<WindowsUpgrade agent={agent}/>}
+      <h3 className="font-medium">{inventory?"Windows 统一采集":"Windows 只读采集"}</h3>
       <p className={muted}>仅使用本机授权的数据源。事件仅上传近 5 分钟计数和最近的事件编号、来源、时间。</p>
       <div className="flex flex-wrap gap-5">
-        {(["host","security","discovery","logs"] as const).map(key=>{
-          const available=key==="host" || (key==="security"?events:iis);
-          const label={host:"主机指标",security:"Windows 事件日志",discovery:"发现 IIS 站点",logs:"IIS 访问日志"}[key];
+        {(["host","security","discovery","logs",...(inventory?["windowsInventory" as const]:[]),...(capable?["network" as const]:[])] as const).map(key=>{
+          const available=key==="host" || key==="windowsInventory" || key==="network" || (key==="security"?events:iis);
+          const label={windowsInventory:"主机深度盘点",network:"HTTP 旁路采集",host:"主机指标",security:"Windows 事件日志",discovery:"发现 IIS 站点",logs:"IIS 访问日志"}[key];
           return <label className="flex items-center gap-2" key={key}>
-            <Checkbox checked={available && !!draft[key]} disabled={busy||!available||key==="security"&&!draft.host}
-              onChange={e=>setDraft({...draft,[key]:e.target.checked,...(key==="host"&&!e.target.checked?{security:false}:{})})}/>
+            <Checkbox checked={available && !!draft[key]} disabled={busy||!available||(key==="security"||key==="windowsInventory")&&!draft.host}
+              onChange={e=>setDraft({...draft,[key]:e.target.checked,...(key==="host"&&!e.target.checked?{security:false,windowsInventory:false}:{})})}/>
             {label} · {available?state(key):"本机未配置"}
           </label>;
         })}
       </div>
+      {inventory&&<p className={muted}>深度盘点包括进程名、端口、TCP 对端、软件、固件和补丁缓存。{agent.statsJson.intelEnabled===true?"同时开启事件与盘点后，比对进程文件哈希。":""}
+        {capable?" 本机已授权 "+detail.network:" 旁路需在本机配置 Npcap、网卡和端口。"}</p>}
       {iis&&<button className={button} onClick={logs}>验证 IIS 日志源</button>}
       <button className={button} disabled={busy} onClick={save}>{busy?"保存中…":"保存设置"}</button>
       {error&&<p role="alert">{error}</p>}
+      {capable&&networkControls}
     </section>;
   }
   return <section className="space-y-4 rounded-lg bg-slate-50 p-4 dark:bg-slate-950">
@@ -262,38 +307,7 @@ function ModulePanel({agent,refresh,logs,focusSession}:{focusSession:boolean;age
     </div>
     {error && <p role="alert" className="text-rose-600 dark:text-rose-400">{error}</p>}
     <AgentPorts id={agent.id} name={agent.name}/>
-    <div tabIndex={-1} ref={sessionPanel} className={panel+" flex flex-wrap items-center justify-between gap-3"}>
-      <div><strong>网络会话采集 · {!agent.online?"离线":!capable?"待升级":agent.flowEnabled!==agent.statsJson?.flowActive?"等待心跳同步":agent.flowEnabled?"已启用":"已关闭"}</strong>
-        {agent.flowEnabled && watch && <p className={muted}>{watch.last?"最近入库窗口结束于 "+new Date(watch.last).toLocaleString("zh-CN",{hour12:false}):"等待首个会话窗口"} · 每分钟汇总，超过 3 分钟未更新会提示</p>}
-        <p className={muted+" leading-5"}>复用旁路网卡，仅统计本机 TCP / UDP 通信双方、端口和收发量。保留 7 天，关闭旁路会撤销授权。</p>
-        <p className={muted}>{!agent.online?"请等待节点恢复在线后再开启。":!capable?"需要 Linux 统一 Agent 0.5.0 或以上版本，通过 HTTPS 连接。":!desired.network?"请先勾选「HTTP 旁路采集」并保存设置。":!supportsLinks?"域名和进程关联需要统一 Agent 0.5.1 或以上版本。":!agent.flowEnabled?"可从平台一次开启三项，也可只开启会话，稍后单独授权关联。":"停用会话将同时关闭两项关联，HTTP 和日志采集继续运行。"}</p>
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        {supportsLinks && (!agent.flowEnabled || (!agent.flowDNS && !agent.flowProcess)) &&
-          <ConfirmButton compact disabled={!canEnable} title={agent.flowEnabled?"授权两项会话关联？":"授权开启三项采集？"} target={agent.name}
-            description="本节点将统计旁路网卡可见的本机 TCP / UDP 通信双方 IP、端口、时间、协议和收发量，并关联可见的 DNS 域名和进程名称。仅使用现有权限，不采集报文正文或命令行。设置随心跳生效，开始新窗口。"
-            confirmLabel="确认开启" onConfirm={()=>toggleFlows({dns:true,process:true})}>
-            {agent.flowEnabled?"开启两项关联":"一键开启三项"}
-          </ConfirmButton>}
-        {agent.flowEnabled ? <button disabled={busy} className={button} onClick={()=>toggleFlows()}>停用会话</button>
-          : <ConfirmButton compact disabled={!canEnable} title="授权采集网络会话？" target={agent.name}
-            description="覆盖旁路网卡可见的本机通信，包括非 HTTP 连接。采集 IP、端口、时间、协议和双向字节数，不含报文内容。" confirmLabel="授权并开启"
-            onConfirm={()=>toggleFlows()}>开启会话</ConfirmButton>}
-      </div>
-      <div className="flex w-full flex-wrap items-center gap-3 border-t border-slate-200 pt-3 dark:border-slate-800">
-        {(["dns","process"] as const).map(k=>{
-          const current=!!(k==="dns"?agent.flowDNS:agent.flowProcess);
-          const label=k==="dns"?"DNS 域名":"进程名称";
-          return <ConfirmButton key={k} compact disabled={!agent.flowEnabled || !canEnable || !supportsLinks} title={(current?"停用":"授权")+label+"关联？"} target={agent.name}
-            description="只关联旁路可见的 DNS 解析结果或当前账号可见的进程名称，不提权。变更将开始新的会话窗口。"
-            confirmLabel={current?"停用":"授权开启"} onConfirm={()=>toggleFlows({dns:!!agent.flowDNS,process:!!agent.flowProcess,[k]:!current})}>
-              {label}关联 · {current?"已开启":"未开启"}
-            </ConfirmButton>;
-        })}
-        <span className={muted}>只在本机可见范围内匹配。短连接、加密 DNS、跨用户进程可能无法关联。</span>
-      </div>
-    </div>
-    <ReportingPanel id={agent.id} name={agent.name}/>
+    {networkControls}
   </section>;
 }
 
@@ -394,5 +408,32 @@ function ReportingPanel({id,name}:{id:string;name:string}) {
       disabled={busy||stale||(!edits&&!changed)||!!blocked&&(enabled||!draft.revision)||enabled&&!selected.length}>
       {busy?"保存中…":"保存报文授权"}
     </button>
+  </div>;
+}
+
+function WindowsUpgrade({agent}:{agent:AgentNodeDTO}){
+  const url="/api/v1/agents/windows-update";
+  const [pkg,setPackage]=useState<{version:string;sha256:string}>();
+  const [notice,setNotice]=useState("");
+  useEffect(()=>{
+    const controller=new AbortController();
+    apiFetch<{version:string;sha256:string}>(url,{signal:controller.signal}).then(setPackage).catch(e=>{
+      if(!controller.signal.aborted)setNotice(e instanceof Error?e.message:"更新包不可用");
+    });
+    return ()=>controller.abort();
+  },[]);
+  return <div className={panel+" space-y-2"}>
+    <h3 className="font-medium">Windows 在线升级</h3>
+    {pkg&&<>
+      <p className={muted}>在目标机独立核对 ZIP 的 SHA-256 后，以管理员身份运行新版安装器的授权命令。授权窗口为 10 分钟，也可双击 EXE 原地更新。</p>
+      <code className="block break-all text-xs">.\ocula-windows-amd64-setup.exe --allow-update {pkg.sha256}</code>
+      <ConfirmButton compact title="授权此节点更新？" target={agent.name+" · "+agent.version+" → win-"+pkg.version}
+        description="仅允许本机批准的包。更新会重启服务并验证心跳，失败时尝试回滚。" confirmLabel="授权升级"
+        onConfirm={async()=>{try{
+          await apiFetch(url,{method:"PATCH",body:JSON.stringify({id:agent.id,sha256:pkg.sha256})});
+          setNotice("已授权，等待本机安装器领取。以新版本心跳为准。");
+        }catch(e){setNotice(e instanceof Error?e.message:"授权失败");}}}>一键升级</ConfirmButton>
+    </>}
+    {notice&&<p role="status">{notice}</p>}
   </div>;
 }

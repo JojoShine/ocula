@@ -17,7 +17,7 @@ import { discovery, snapshot } from "@/lib/log-discovery";
 import { collections, supportsSmartLogs, logCollection, logSourceResult, supportsLogSources } from "@/lib/agent-log-sources";
 import { recordHost } from "@/lib/host-history";
 import {hostSecurity,serviceLogs} from "@/lib/host-security";
-import { stampHost } from "@/lib/host-metrics";
+import { stampHost,windowsInventory,windowsEvents } from "@/lib/host-metrics";
 import { parseSoftwareAudit } from "@/lib/host-advisories";
 import { AgentModeSchema } from "@/lib/protocol";
 import { jsonError, parseJsonBody, requireAgentAuth } from "@/lib/api-auth";
@@ -79,7 +79,8 @@ export async function POST(req: Request) {
   }
   let intel:z.infer<typeof scan>|undefined;
   if(stats?.host && typeof stats.host==="object" && "intel" in stats.host){
-    if(policy?.host&&policy.security)intel=scan.safeParse(stats.host.intel).data;
+    if(policy?.host && policy.security && (stats.platform!=="windows" || policy.windowsInventory && stats.intelEnabled===true))
+      intel=scan.safeParse(stats.host.intel).data;
     Reflect.deleteProperty(stats.host,"intel");
   }
   if(stats?.host && typeof stats.host==="object" && "sshSources" in stats.host){
@@ -87,8 +88,18 @@ export async function POST(req: Request) {
     Reflect.deleteProperty(stats.host,"sshSources");
   }
   if (stats && policy && !policy.host) delete stats.host;
-  if(stats?.host && typeof stats.host==="object" && "windowsEvents" in stats.host && !policy?.security)
-    Reflect.deleteProperty(stats.host,"windowsEvents");
+  if(stats?.host && typeof stats.host==="object"){
+    if("windowsEvents" in stats.host){
+      const events=policy?.security && windowsEvents.safeParse(stats.host.windowsEvents).data;
+      if(events)stats.host.windowsEvents=events;
+      else Reflect.deleteProperty(stats.host,"windowsEvents");
+    }
+    if("windowsInventory" in stats.host){
+      const inv=policy?.windowsInventory && windowsInventory.safeParse(stats.host.windowsInventory).data;
+      if(inv)stats.host.windowsInventory=inv;
+      else Reflect.deleteProperty(stats.host,"windowsInventory");
+    }
+  }
   if(stats?.host && typeof stats.host==="object" && "security" in stats.host){
     const signals=policy?.host&&policy.security?hostSecurity.safeParse(stats.host.security).data:undefined;
     if(signals)stats.host.security=signals;
@@ -101,7 +112,7 @@ export async function POST(req: Request) {
         ...(policy.dockerLogs && {docker:data.docker??null,read:data.read,total:data.total,containers:data.containers})};
     }else Reflect.deleteProperty(stats.host,"serviceLogs");
   }
-  const incomingAudit = stats && "softwareAudit" in stats ? parseSoftwareAudit(stats.softwareAudit) : null;
+  const incomingAudit = stats && (stats.platform!=="windows" || policy?.host && policy.windowsInventory) && "softwareAudit" in stats ? parseSoftwareAudit(stats.softwareAudit) : null;
   if (stats && "softwareAudit" in stats) delete stats.softwareAudit;
   const priorAudit = parseSoftwareAudit((auth.agent.statsJson as Record<string, unknown> | null)?.softwareAudit);
   const nextStats = stampHost(stats ? heartbeatStats(stats,auth.agent.statsJson,+at) : undefined, +at);

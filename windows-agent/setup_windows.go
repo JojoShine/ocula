@@ -49,7 +49,7 @@ func localFile(path string, limit int64) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
-func install(server, token, iis, caPath string, events bool) (result error) {
+func install(server, token, iis, caPath string, events, autoIIS, intel bool) (result error) {
 	base, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
 	if err != nil {
 		return err
@@ -96,6 +96,8 @@ func install(server, token, iis, caPath string, events bool) (result error) {
 	if err != nil {
 		return err
 	}
+	cfg.AutoIIS = autoIIS
+	cfg.Intel = intel
 	var ca []byte
 	if caPath != "" {
 		ca, err = localFile(caPath, 1<<20)
@@ -198,7 +200,7 @@ func stopService(service *mgr.Service) error {
 }
 
 // Only replace the registered collector. Preserve its token, CA, ACLs and IIS checkpoints.
-func updateInstalled(root, profilePath string) (result error) {
+func updateInstalled(root, profilePath, pin string) (result error) {
 	m, err := mgr.Connect()
 	if err != nil {
 		return err
@@ -234,8 +236,18 @@ func updateInstalled(root, profilePath string) (result error) {
 	if err != nil {
 		return err
 	}
-	if _, err := newAgent(cfg, root); err != nil {
+	client, err := newAgent(cfg, root)
+	if err != nil {
 		return err
+	}
+	bundle := distribution
+	if pin != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		bundle, err = client.approvedPackage(ctx, pin)
+		if err != nil {
+			return err
+		}
 	}
 	if path := strings.TrimSpace(profilePath); path != "" {
 		if cfg.Trust != nil {
@@ -271,7 +283,7 @@ func updateInstalled(root, profilePath string) (result error) {
 		return err
 	}
 	defer func() { result = errors.Join(result, os.RemoveAll(stage)) }()
-	if err := unpackProgram(stage, distribution, "ocula-windows.exe"); err != nil {
+	if err := unpackProgram(stage, bundle, "ocula-windows.exe"); err != nil {
 		return err
 	}
 	status, err := service.Query()

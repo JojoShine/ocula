@@ -20,10 +20,15 @@ import (
 	"strings"
 	"time"
 
+	"ocula/agent/collector"
 	"ocula/agent/enroll"
 )
 
 type config struct {
+	Intel   bool           `json:"intel,omitempty"`
+	AutoIIS bool           `json:"autoIIS,omitempty"`
+	Capture *captureConfig `json:"capture,omitempty"`
+
 	Trust  *enroll.Trust     `json:"trust,omitempty"`
 	Server string            `json:"server"`
 	Token  string            `json:"token"`
@@ -46,6 +51,7 @@ func readConfig(path string) (config, error) {
 }
 
 type policy struct {
+	Inventory bool `json:"windowsInventory,omitempty"`
 	Host      bool `json:"host"`
 	Logs      bool `json:"logs"`
 	Discovery bool `json:"discovery"`
@@ -53,13 +59,16 @@ type policy struct {
 	Network   bool `json:"network"`
 }
 type reply struct {
-	AgentTrust     *enroll.Trust
-	OK             bool
-	Policy         *policy
-	LogCollections []source
-	LogSourceProbe *probe
-	Accepted       int
-	LogBatch       receipt
+	FlowEpoch, FlowAck, FlowReject string
+	FlowDNS, FlowProcess           bool
+	Reporting                      *collector.ReportingPolicy
+	AgentTrust                     *enroll.Trust
+	OK                             bool
+	Policy                         *policy
+	LogCollections                 []source
+	LogSourceProbe                 *probe
+	Accepted                       int
+	LogBatch                       receipt
 }
 type fileStats struct {
 	Path      string `json:"path"`
@@ -69,6 +78,12 @@ type fileStats struct {
 	Retries   int    `json:"retries"`
 }
 type agent struct {
+	network  *networkModule
+	enrich   func(*snapshot, *counters, object)
+	audit    auditCache
+	hashes   chan object
+	lastHash time.Time
+
 	cfg                        config
 	client                     *http.Client
 	start                      time.Time
@@ -90,6 +105,9 @@ func newAgent(c config, dir string) (*agent, error) {
 		return nil, errors.New("expected HTTPS console URL and unified Agent token")
 	}
 	c.Server = strings.TrimRight(c.Server, "/")
+	if c.Capture != nil && !c.Capture.valid() {
+		return nil, errors.New("invalid capture adapter or HTTP ports")
+	}
 	if len(c.IIS) > 8 {
 		return nil, errors.New("maximum 8 IIS sites")
 	}
@@ -184,15 +202,18 @@ func (a *agent) post(ctx context.Context, path string, payload any) (reply, erro
 
 type object = map[string]any
 
-const version = "win-0.2.0"
+const version = "win-0.6.0"
 
 func (a *agent) heartbeat(ctx context.Context, sample func(counters, net.IP) (*snapshot, counters), events func() summary) (object, reply, error) {
 	p := a.policy
-	stats := object{"platform": "windows", "eventsEnabled": a.cfg.Events, "smartLogs": len(a.cfg.IIS) > 0, "logSources": len(a.cfg.IIS) > 0,
+	stats := object{"platform": "windows", "inventoryCapable": true, "intelEnabled": a.cfg.Intel, "eventsEnabled": a.cfg.Events, "smartLogs": len(a.cfg.IIS) > 0, "logSources": len(a.cfg.IIS) > 0,
 		"queued": 0, "sentEvents": a.confirmed, "failedBatches": a.failed, "droppedCount": 0, "uptimeSec": int(time.Since(a.start).Seconds()),
 		"modules": object{"applied": p, "networkState": "off", "iface": "", "ports": "", "captured": 0}}
 	if p.Host {
 		host, c := sample(a.prev, a.ip)
+		if a.enrich != nil {
+			a.enrich(host, &c, stats)
+		}
 		a.prev = c
 		if p.Security {
 			host.Events = events()
@@ -214,6 +235,9 @@ func (a *agent) heartbeat(ctx context.Context, sample func(counters, net.IP) (*s
 		stats["logCollection"] = object{"state": a.logState, "confirmedLines": a.confirmed, "skippedLines": a.skipped, "retries": a.failed}
 	}
 	payload := object{"mode": "unified", "version": version, "stats": stats}
+	if a.network != nil {
+		a.network.snapshot(a, payload, stats)
+	}
 	a.sources = nil // Stop reading logs if the console is unreachable or revokes this token.
 	r, err := a.post(ctx, "agents/heartbeat", payload)
 	if err == nil && r.Policy == nil {
@@ -225,6 +249,10 @@ func (a *agent) heartbeat(ctx context.Context, sample func(counters, net.IP) (*s
 func (a *agent) tick(ctx context.Context, sample func(counters, net.IP) (*snapshot, counters), events func() summary) error {
 	payload, r, err := a.heartbeat(ctx, sample, events)
 	if err != nil {
+		if a.network != nil {
+			a.network.apply(ctx, reply{}, false)
+			a.policy.Network = false
+		}
 		return err
 	}
 	return a.applyPolicy(ctx, payload, r)
@@ -232,7 +260,11 @@ func (a *agent) tick(ctx context.Context, sample func(counters, net.IP) (*snapsh
 
 func (a *agent) applyPolicy(ctx context.Context, payload object, r reply) error {
 	p := *r.Policy
-	p.Network = false
+	p.Inventory = p.Host && p.Inventory
+	p.Network = p.Network && a.network != nil
+	if a.network != nil {
+		a.network.apply(ctx, r, p.Network)
+	}
 	p.Security = p.Host && p.Security && a.cfg.Events
 	p.Discovery = p.Discovery && len(a.cfg.IIS) > 0
 	p.Logs = p.Logs && len(a.cfg.IIS) > 0

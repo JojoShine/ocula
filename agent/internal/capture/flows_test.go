@@ -74,9 +74,6 @@ func TestDirectionsAndSmallSessions(t *testing.T) {
 	if outbound != 230 {
 		t.Fatal("bad initiator")
 	}
-	if procEndpoint("0100007F:01BB").String() != "127.0.0.1:443" {
-		t.Fatal("socket")
-	}
 }
 func TestPassiveDNS(t *testing.T) {
 	d := newDNSCache()

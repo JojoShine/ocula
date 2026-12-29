@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -234,4 +236,38 @@ func (a *agent) inspect(task probe) object {
 	r["candidates"] = files
 	r["services"] = []object{{"service": "iis"}}
 	return r
+}
+
+// Only include standard, local IIS directories. Retain explicit aliases and
+// require normal source verification before a discovered site can be tailed.
+func discoverIIS(root string, sites map[string]string) map[string]string {
+	if sites == nil {
+		sites = map[string]string{}
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		log.Print("IIS discovery directory unavailable")
+		return sites
+	}
+	for _, e := range entries {
+		if len(sites) >= 8 {
+			break
+		}
+		name := strings.ToUpper(e.Name())
+		if !e.IsDir() || e.Type()&os.ModeSymlink != 0 || !strings.HasPrefix(name, "W3SVC") || !numeric.MatchString(name[5:]) || len(name) > 16 {
+			continue
+		}
+		path := filepath.Join(root, e.Name())
+		exists := false
+		for alias, dir := range sites {
+			if strings.EqualFold(alias, name) || strings.EqualFold(filepath.Clean(dir), path) {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			sites[name] = path
+		}
+	}
+	return sites
 }

@@ -236,7 +236,7 @@ function ComponentList({ audit }: { audit: HostSoftwareAudit }) {
         {biosInfo && <span>BIOS/UEFI：<b>{biosInfo}</b></span>}
         {audit.microcode && <span>CPU 微码：<b>{audit.microcode}</b></span>}
         {audit.kernelBuiltAt && <span>内核构建日：<b>{audit.kernelBuiltAt}</b></span>}
-        {audit.osUpdateSource && <span>系统安全源：<b>{audit.osUpdateSource === "unavailable" ? "未获取系统更新清单" : `${audit.osUpdateSource}（待装 ${audit.osUpdates?.length ?? 0} 项）`}</b></span>}
+        {audit.osUpdateSource && <span>系统安全源：<b>{audit.osUpdateSource === "unavailable" ? "未获取系统更新清单" : audit.osUpdateSource.startsWith("windows-update") ? `Windows Update 离线缓存${audit.osUpdateSource.endsWith("partial")?"（部分）":""} · ${new Set(audit.osUpdates.map(u=>u.advisoryId)).size} 项待核实` : `${audit.osUpdateSource}（待装 ${audit.osUpdates?.length ?? 0} 项）`}</b></span>}
       </div>
       {audit.cpuVulnerabilities.length > 0 && <p className="text-amber-700 dark:text-amber-300">
         未缓解 CPU 漏洞：{audit.cpuVulnerabilities.join("；")}

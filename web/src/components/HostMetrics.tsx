@@ -196,6 +196,7 @@ function HostReview({agent}:{agent:string}){
 export function HostMetrics({ item, onSelect }: { item: Item; onSelect?: () => void }) {
   const {id, name, source, status, received, host, fresh} = item;
   const win=host.osId==="windows";
+  const inv="windowsInventory" in host ? host.windowsInventory : undefined;
   const channels="windowsEvents" in host ? host.windowsEvents : undefined;
   const logs="serviceLogs" in host?host.serviceLogs:undefined;
   const security="security" in host?host.security:undefined;
@@ -277,14 +278,29 @@ export function HostMetrics({ item, onSelect }: { item: Item; onSelect?: () => v
       {evidence&&<ArchivedLogs key={"archive-"+id} agentId={id.slice(6)} archive="service"/>}
       {evidence&&<LogEvidence key={id} agentId={id.slice(6)} metrics={Object.keys({...logs.nginx,...logs.docker})}/>}
     </section>}
+    {win&&inv&&<section className={panel+" space-y-3 text-sm"}>
+      <h3 className="font-medium">Windows 进程与 TCP 连接 · {fresh?"当前快照":"上次快照"}</h3>
+      <p>{inv.tcpReadable?`IPv4 监听 ${inv.listening} · 已建立 ${inv.established}`:"TCP 表不可读"}{inv.partial?" · 进程采样不完整":""}</p>
+      <p>远程桌面配置 · {inv.rdp===undefined?"未知":inv.rdp?"允许":"禁用"}　SMBv1 显式配置 · {inv.smb1===undefined?"未核实":inv.smb1?"启用":"禁用"}　Defender 实时保护 · {item.softwareAudit?.defenderRealtime===undefined?"未知":item.softwareAudit.defenderRealtime?"启用":"关闭"}</p>
+      {inv.startupChanged!==undefined&&<p className={inv.startupChanged?"text-amber-600":muted}>系统启动项 · {inv.startupChanged?"与上次采样相比有变更，请复核":"与上次采样一致"}</p>}
+      {!!item.softwareAudit?.windowsKB?.length&&<details><summary className="cursor-pointer">已安装 KB（WMI 可见，最多 128 项）</summary><p className="break-all">{item.softwareAudit.windowsKB.join(" · ")}</p></details>}
+      <details><summary className="cursor-pointer">进程工作集前 12 名</summary>
+        {inv.top?.map(p=><p key={p.pid} className="mt-2 break-all">{p.name} · PID {p.pid} · CPU {value(p.cpu,"%")} · 内存 {p.rss?shortCapacity(p.rss):"—"}</p>)}
+      </details>
+      {!!inv.sockets?.length&&<details><summary className="cursor-pointer">监听与连接明细（各最多 64 条）</summary>
+        <div className="max-h-64 overflow-auto">{inv.sockets.map((s,i)=><p className="mt-2 break-all" key={i}>{s.name} · PID {s.pid} · {s.local} {s.remote?"→ "+s.remote:"监听"}</p>)}</div>
+      </details>}
+      <p className={muted}>补丁核验 · {item.softwareAudit?.osUpdateSource==="windows-update-cache"?"本机 Windows Update 缓存":item.softwareAudit?.osUpdateSource==="windows-update-partial"?"本机缓存仅部分可读":"尚未取得本机更新缓存"}。离线缓存可能过期，请核对 WSUS 或 Windows Update。</p>
+    </section>}
     {win&&<section className={panel+" space-y-3 text-sm"}>
       <h3 className="font-medium">Windows 事件日志 · {fresh?"近 5 分钟":"上次快照前 5 分钟"}</h3>
       {!channels?<p className={muted}>未启用或暂无采样。请核对本机授权和节点采集设置。</p>:
         <div className="grid gap-4 lg:grid-cols-3">
-          {(["failedLogons","systemErrors","applicationErrors"] as const).map(k=>{
+          {(["failedLogons","systemErrors","applicationErrors","rdpAuth","accountChanges","groupChanges","tasks","services","defender","powershell","auditCleared"] as const).map(k=>{
             const entry=channels[k];
+            if(entry===undefined)return null;
             return <div key={k} className="space-y-2">
-              <p>{{failedLogons:"安全 · 登录失败 (4625)",systemErrors:"系统 · 严重和错误",applicationErrors:"应用 · 严重和错误"}[k]}</p>
+              <p>{{failedLogons:"安全 · 登录失败 (4625)",systemErrors:"系统 · 严重和错误",applicationErrors:"应用 · 严重和错误",rdpAuth:"RDP 认证事件 (1149)",accountChanges:"账号变更",groupChanges:"安全组新增成员",tasks:"计划任务新增或修改",services:"服务安装",defender:"Defender 检测或保护异常",powershell:"PowerShell 严重和错误",auditCleared:"安全日志清除"}[k]}</p>
               <strong className={entry?.count===0?"":"text-amber-600"}>{entry?(entry.count===256?"≥ 256":entry.count)+" 次":"不可读，请检查权限"}</strong>
               {entry?.recent?.map((e,i)=><p className={muted+" break-all"} key={i}>{new Date(e.at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai"})} · {e.provider} · ID {e.id}</p>)}
             </div>;

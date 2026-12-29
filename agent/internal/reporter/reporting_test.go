@@ -14,16 +14,16 @@ func TestReportingRevocation(t *testing.T) {
 	var current atomic.Pointer[protocol.ReportingPolicy]
 	r := New(Config{Reporting: &current, ServerURL: "https://test.example", Token: "test", Mode: protocol.ModeUnified})
 	e := []protocol.IngestEvent{{ReportingRevision: "one", PassiveHTTP: &protocol.PassiveHTTP{}}}
-	r.applyReporting(&protocol.ReportingPolicy{Revision: "one", Passive: true}, true)
+	r.ApplyReporting(&protocol.ReportingPolicy{Revision: "one", Passive: true}, true)
 	if r.authorizedEvents(e)[0].PassiveHTTP == nil {
 		t.Fatal("missing authorized pair")
 	}
-	r.applyReporting(&protocol.ReportingPolicy{Revision: "two", Passive: true}, true)
+	r.ApplyReporting(&protocol.ReportingPolicy{Revision: "two", Passive: true}, true)
 	if r.authorizedEvents(e)[0].PassiveHTTP != nil {
 		t.Fatal("stale retry")
 	}
 	r.cfg.ServerURL = "http://test.example"
-	r.applyReporting(&protocol.ReportingPolicy{Revision: "one", Passive: true}, true)
+	r.ApplyReporting(&protocol.ReportingPolicy{Revision: "one", Passive: true}, true)
 	if r.authorizedEvents(e)[0].PassiveHTTP != nil || r.reportingStats().HTTPS {
 		t.Fatal("insecure transport")
 	}
@@ -68,11 +68,11 @@ func TestProxyPacketRevocationBeforeRetry(t *testing.T) {
 	var current atomic.Pointer[protocol.ReportingPolicy]
 	r := New(Config{Reporting: &current, ServerURL: "https://test.example", Token: "test", Mode: protocol.ModeUnified})
 	e := []protocol.IngestEvent{{ReportingRevision: "one", PacketRouteID: "a", CapturePort: 6002, HasPacket: true, Packet: &protocol.RiskPacket{}, PasswordCheck: "short", SampleReady: true}}
-	r.applyReporting(&protocol.ReportingPolicy{Revision: "one", Packets: true, ProxyScopes: []protocol.ProxyScope{{ID: "a"}}}, true)
+	r.ApplyReporting(&protocol.ReportingPolicy{Revision: "one", Packets: true, ProxyScopes: []protocol.ProxyScope{{ID: "a"}}}, true)
 	if !r.authorizedEvents(e)[0].HasPacket {
 		t.Fatal("missing approved route")
 	}
-	r.applyReporting(&protocol.ReportingPolicy{Revision: "one", Packets: true, ProxyScopes: []protocol.ProxyScope{{ID: "b"}}}, true)
+	r.ApplyReporting(&protocol.ReportingPolicy{Revision: "one", Packets: true, ProxyScopes: []protocol.ProxyScope{{ID: "b"}}}, true)
 	got := r.authorizedEvents(e)[0]
 	if got.CapturePort != 6002 || got.PacketRouteID != "" || got.HasPacket || got.Packet != nil || got.PasswordCheck != "" || got.SampleReady {
 		t.Fatal("route revocation did not reduce retry to metadata")

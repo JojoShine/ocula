@@ -1,3 +1,4 @@
+import {z} from "zod";
 import { Prisma } from "@prisma/client";
 import { reportingConfig } from "@/lib/agent-reporting";
 import { collectionPolicy, portPolicy } from "@/lib/agent-policy";
@@ -59,9 +60,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const body = await parseJsonBody(req);
   if (!body.ok) return body.response;
   const policy = collectionPolicy.safeParse(body.data);
-  if (!policy.success || (policy.data.security || policy.data.nginxErrors || policy.data.dockerLogs) && !policy.data.host) return jsonError("采集设置无效",400);
+  if (!policy.success || (policy.data.windowsInventory || policy.data.security || policy.data.nginxErrors || policy.data.dockerLogs) && !policy.data.host) return jsonError("采集设置无效",400);
   const { id } = await context.params;
-  const current=await prisma.agentNode.findUnique({where:{id},select:{collectionPolicy:true}});
+  const current=await prisma.agentNode.findUnique({where:{id},select:{collectionPolicy:true,statsJson:true}});
+  const capabilities=z.object({platform:z.literal("windows"),inventoryCapable:z.boolean().optional(),flowActive:z.boolean().optional()}).safeParse(current?.statsJson).data;
+  if(policy.data.windowsInventory&&!capabilities?.inventoryCapable)return jsonError("请先升级 Windows 探针",409);
+  if(capabilities&&policy.data.network&&capabilities.flowActive===undefined)return jsonError("请先在 Windows 主机授权网卡和端口",409);
   const reporting=reportingConfig(current?.collectionPolicy);
   const saved = await prisma.agentNode.updateMany({
     where: { id, mode:"unified", status:"active", collectionPolicy:{equals:current?.collectionPolicy??Prisma.DbNull} },

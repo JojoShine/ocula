@@ -291,7 +291,7 @@ export function AgentPackagesCard({ serverUrl, token, unified=true, windows=fals
               </div>
               {pkg.os === "windows" && (
                 <p className="text-xs leading-5 text-slate-600 dark:text-slate-300">
-                  未签名试用版，尚未实机验证。默认采集主机指标，可选 IIS W3C 访问日志和 Windows 事件摘要。
+                  未签名试用版，尚未实机验证。默认采集主机指标，可选深度盘点、IIS 访问日志、Windows 事件和进程哈希。旁路需另配 Npcap。
                   请在「部署与维护」为本机生成 Windows 安装码，按下方指引安装。
                 </p>
               )}
@@ -389,7 +389,7 @@ export function AgentPackagesCard({ serverUrl, token, unified=true, windows=fals
                   onClick={() => setGuideMode("windows")}
                   className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${isWindows ? "bg-cyan-600 text-white shadow-sm hover:bg-cyan-500" : "text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"}`}
                 >
-                  Windows 只读探针
+                  Windows 统一探针
                 </button>
                 <button
                   type="button"
@@ -472,7 +472,7 @@ export function AgentPackagesCard({ serverUrl, token, unified=true, windows=fals
                 <p>EXE 会自动验证首次心跳。已安装的机器选择「更新并验证心跳」，保留原配置。上线后到「主机设备」查看指标。CPU 和网速需等第二次采样。安装后的 config.json 含明文 Token，请勿分享。</p>
                 <p>按需为服务账号 <code>NT SERVICE\OculaWindows</code> 授予所选日志的读取权限，在「节点与健康 → 采集设置」启用对应模块并保存。</p>
                 <p>IIS 访问日志需开启「发现 IIS 站点」和「IIS 访问日志」。在「日志源 → 发现日志」选择 <code>/iis/site1</code>，验证通过后点「开始采集」。默认只采新增记录。</p>
-                <p>如需事件摘要，保留「主机指标」并开启「Windows 事件日志」。主机详情会显示近 5 分钟的登录失败、系统和应用错误摘要。</p>
+                <p>如需事件摘要，保留「主机指标」并开启「Windows 事件日志」。主机详情显示近 5 分钟的事件摘要。深度盘点包含软件、固件、补丁、进程和 TCP 对端。网络旁路、防火墙与在线升级需要本机单独授权，见安装包 README.md。</p>
               </section>
             </div> : guideMode==="unified" ? <div className="space-y-3 text-xs leading-6">
               <p>1. 在「部署与维护」创建统一 Agent 凭据，校验并上传与 Linux 架构匹配的 0.4.0 或更新版本。</p>
