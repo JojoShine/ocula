@@ -34,13 +34,14 @@ export function normalize(kind:z.infer<typeof item>["kind"],input:string,label:s
   return {kind,value,label:label.replace(/[\x00-\x1f]/g," ").trim().slice(0,100)||"未分类"};
 }
 export type Indicator=ReturnType<typeof normalize>|{kind:"urlset";value:string;label:string};
-export function urlIndicators(url:string){
+export function urlIndicators(url:string,allowWebSocket=false){
   const u=new URL(url);
-  if(!["http:","https:"].includes(u.protocol))throw Error("invalid URL");
+  const socket=allowWebSocket&&(u.protocol==="ws:"||u.protocol==="wss:");
+  if(!socket&&u.protocol!=="http:"&&u.protocol!=="https:")throw Error("invalid URL");
   const name=u.hostname.replace(/^\[|\]$/g,"");
   u.hash="";
-  return [normalize(isIP(name)?"ip":"domain",name,"恶意下载地址关联主机"),
-    normalize("urlsha",createHash("sha256").update(u.href).digest("hex"),"恶意下载链接")];
+  return [normalize(isIP(name)?"ip":"domain",name,socket?"可疑 WebSocket 关联主机":"恶意下载地址关联主机"),
+    normalize("urlsha",createHash("sha256").update(u.href).digest("hex"),socket?"可疑 WebSocket 链接":"恶意下载链接")];
 }
 
 export function parsePack(feed:Feed,raw:string){
@@ -125,7 +126,7 @@ export function parseExport(feed:Exclude<Feed,"urlhaus">,text:string){
       const type=x.ioc_type,label=String(x.malware_printable??x.malware??"");
       if(type==="ip:port"&&isIP(String(x.ioc).split(":")[0])===4)add(normalize("endpoint",x.ioc,label));
       if(type==="domain"||type==="sha256_hash")add(normalize(type==="domain"?"domain":"sha256",x.ioc,label));
-      if(type==="url")urlIndicators(x.ioc).forEach(add);
+      if(type==="url")urlIndicators(x.ioc,true).forEach(add);
     }
   }else{
     for(const raw of text.split(/\r?\n/)){

@@ -97,17 +97,17 @@ export function requestLinks(raw:{queryString?:string;requestBody?:string}){
   const body=raw.requestBody?.slice(0,32768)??"";
   const query=raw.queryString?.slice(0,16384)??"";
   for(const part of [query,body]){
-    if(!/https?(?:%3a|:)/i.test(part))continue;
+    if(!/(?:http|ws)s?(?:%3a|:)/i.test(part))continue;
     const text=part.replace(/\\\//g,"/");
     const values=part===query||(/^[^{}\s&=]+=/.test(text))?[...new URLSearchParams(text).values()]:[text];
     for(const value of values){
-      for(const [url] of value.matchAll(/https?:\/\/[^\s<>"'\\]+/gi)){
+      for(const [url] of value.matchAll(/(?:http|\bws)s?:\/\/[^\s<>"'\\]+/gi)){
         if(url.length>4096)continue;
         try{
-          const [host,hash]=urlIndicators(url);
+          const [host,hash]=urlIndicators(url,true);
           links.set(hash.value,host.value);
           if(links.size>=8)return links;
-        }catch{ /* Not an HTTP URL with a valid host. */ }
+        }catch{ /* Ignore malformed links in request data. */ }
       }
     }
   }

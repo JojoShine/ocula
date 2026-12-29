@@ -39,6 +39,20 @@ describe("threat intelligence",()=>{
     expect(()=>parsePack("bazaar",JSON.stringify({source:"bazaar",indicators:[{kind:"domain",value:"ok.example"}]}))).toThrow();
     expect(()=>upstreamVersion("sigma","{}")).toThrow();
   });
+  it("keeps WebSocket indicators in mixed ThreatFox batches without treating them as HTTP downloads",async()=>{
+    const urls=["wss://relay.example/ws","ws://relay.example/ws","https://relay.example/ws"];
+    const data=urls.map(ioc=>({ioc_type:"url",ioc,confidence_level:90}));
+    const rows=parseExport("threatfox",JSON.stringify({query_status:"ok",data}));
+    const hashes=rows.filter(i=>i.kind==="urlsha").map(i=>i.value);
+    expect(new Set(hashes).size).toBe(3);
+    expect(rows.filter(i=>i.kind==="domain").map(i=>i.value)).toEqual(["relay.example"]);
+    expect([...requestLinks({requestBody:JSON.stringify(urls)}).keys()]).toEqual(hashes);
+    expect(requestLinks({queryString:"next=wss%3A%2F%2Frelay.example%2Fws"}).get(hashes[0])).toBe("relay.example");
+    expect(requestLinks({requestBody:"news://relay.example/ws"}).size).toBe(0);
+    expect(JSON.stringify(rows)).not.toContain("/ws");
+    await expect(readUrlhaus(new Response('"1","ts","wss://relay.example/ws","online"').body!)).rejects.toThrow("invalid URL");
+    expect(()=>parseExport("threatfox",JSON.stringify({query_status:"ok",data:[{...data[0],ioc:"file:///local"}]}))).toThrow("invalid URL");
+  });
 });
 
 it("rejects a stalled URLhaus stream even if valid rows arrived before cancellation",async()=>{
