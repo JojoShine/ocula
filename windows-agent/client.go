@@ -202,7 +202,7 @@ func (a *agent) post(ctx context.Context, path string, payload any) (reply, erro
 
 type object = map[string]any
 
-const version = "win-0.6.0"
+const version = "win-0.6.1"
 
 func (a *agent) heartbeat(ctx context.Context, sample func(counters, net.IP) (*snapshot, counters), events func() summary) (object, reply, error) {
 	p := a.policy

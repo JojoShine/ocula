@@ -6,7 +6,7 @@ import {securitySignal} from "../review";
 it("compares Windows nodes against their own release and keeps old collection settings",()=>{
   const node={mode:"unified",online:true,status:"active",statsJson:{platform:"windows"}};
   expect(nodeStatus({...node,version:"win-0.2.0"},"0.1.0",1).tags).toContain("可升级");
-  expect(nodeStatus({...node,version:"win-0.6.0"},"1.0.0",1).version).toBe("已是当前版本");
+  expect(nodeStatus({...node,version:"win-0.6.1"},"1.0.0",1).version).toBe("已是当前版本");
   expect(securitySignal({kind:"host",fingerprint:"host:node:failedLogons"})).toBe(true);
 });
 it("separates pending cached Windows updates from installed KBs and CVEs",()=>{

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { moduleStatus } from "./agent-policy";
 import type { AgentNodeDTO } from "./ui-types";
 
-export const windowsRelease="0.6.0";
+export const windowsRelease="0.6.1";
 
 export function versionState(installed?:string|null,release?:string|null) {
   const parts=(v?:string|null)=>v && /^v?\d{1,8}\.\d{1,8}\.\d{1,8}$/.test(v)?v.replace(/^v/,"").split(".").map(Number):null;

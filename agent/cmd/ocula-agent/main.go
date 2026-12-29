@@ -27,7 +27,7 @@ import (
 	"ocula/agent/internal/reporter"
 )
 
-const agentVersion = "0.5.38"
+const agentVersion = "0.5.39"
 
 type AgentConfig struct {
 	Trust              *enroll.Trust `json:"trust,omitempty"`

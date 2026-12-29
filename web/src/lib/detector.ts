@@ -94,6 +94,7 @@ const AWS_AK_GLOBAL = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
 const CHINA_ID_GLOBAL =
   /(?<![0-9A-Za-z])[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?![0-9A-Za-z])/g;
 const BANK_CARD_GLOBAL = /(?<!\d)[3-6]\d{14,18}(?!\d)/g;
+const COORDINATE_KEY = /^(?:(?:sta|station|bus)[_-]?)?(lat(?:itude)?|lng|lon(?:gitude)?)$/i;
 const CN_PHONE_GLOBAL = /(?<!\d)1[3-9]\d{9}(?!\d)/g;
 const EMAIL_GLOBAL =
   /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
@@ -330,6 +331,50 @@ export function isMirroredCacheBuster(host: string, values: string[], origins: s
   }
 }
 
+// Compare whole degrees without rounding a non-zero fraction at the poles or date line.
+function coordinateCardFraction(raw: string, key?: string): string | undefined {
+  const axis = key && COORDINATE_KEY.exec(key)?.[1];
+  if (!axis) return;
+  const parts = /^[+-]?(\d{1,3})\.([3-6]\d{14,18})$/.exec(raw.trim());
+  if (parts && Number(parts[1]) < (/^lat/i.test(axis) ? 90 : 180)) return parts[2];
+}
+
+// Older probes aggregate array entries by path. Keep the finding unless
+// coordinates explain every hit and no other card is present at that path.
+export function filterLegacyCoordinateHits(findings: IngestFinding[], raw: IngestEvent["ephemeralRaw"]) {
+  if (!raw?.responseBody || raw.truncated) return findings;
+  const candidate = (f: IngestFinding) => f.direction === "response_body" && f.dataType === "bank_card" &&
+    f.jsonPath.startsWith("$.") && COORDINATE_KEY.test(f.jsonPath.slice(f.jsonPath.lastIndexOf(".") + 1));
+  if (!findings.some(candidate)) return findings;
+  let body: unknown;
+  try {
+    body = JSON.parse(raw.responseBody);
+  } catch {
+    return findings;
+  }
+  return findings.filter(f => {
+    if (!candidate(f)) return true;
+    const parts = f.jsonPath.replaceAll("[*]", ".[*]").split(".").slice(1);
+    let values: unknown[] = [body];
+    for (const part of parts) {
+      values = values.flatMap(value => {
+        if (part === "[*]") return Array.isArray(value) ? value : [];
+        if (!value || typeof value !== "object" || !Object.hasOwn(value, part)) return [];
+        return [(value as Record<string, unknown>)[part]];
+      });
+    }
+    let hits = 0;
+    for (const value of values) {
+      if (typeof value === "number" && Math.abs(value) >= 1e14) return true;
+      if (typeof value !== "string" || !value.match(BANK_CARD_GLOBAL)) continue;
+      const fraction = coordinateCardFraction(value, parts.at(-1));
+      if (!fraction) return true;
+      if (isValidBankCardLuhn(fraction) && !isValidChinaIdCard(fraction)) hits++;
+    }
+    return hits !== f.matchedCount;
+  });
+}
+
 export interface DetectedMatch {
   dataType: SensitiveDataType;
   level: SensitivityLevel;
@@ -408,7 +453,7 @@ export function detectSensitiveInString(
   }
 
   for (const m of raw.matchAll(BANK_CARD_GLOBAL)) {
-    if (!validIdCards.has(m[0]) && isValidBankCardLuhn(m[0])) {
+    if (!validIdCards.has(m[0]) && isValidBankCardLuhn(m[0]) && !coordinateCardFraction(raw, fieldKey)) {
       matches.push({
         dataType: "bank_card",
         level: SENSITIVE_LEVEL_MAP.bank_card,

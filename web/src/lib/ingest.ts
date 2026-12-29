@@ -29,6 +29,7 @@ import type {
 } from "./protocol";
 import {
   extractPathIdTokenSample,
+  filterLegacyCoordinateHits,
   inspectBodyText,
   isMirroredCacheBuster,
   isPasswordPolicyFinding,
@@ -1294,6 +1295,7 @@ export async function ingestEvents(
       (f.direction==="request_body" || f.direction==="response_body") && businessIdentifier(f.jsonPath)
     ));
     const raw = event.ephemeralRaw;
+    findings = filterLegacyCoordinateHits(findings, raw);
     // Older agents can report digits from a trace ID. Require the original, complete header.
     if (raw?.requestHeaders && !raw.truncated && findings.some(f => f.direction === "header" && f.dataType === "cn_phone")) {
       const headers = Object.entries(raw.requestHeaders);

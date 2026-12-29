@@ -33,6 +33,20 @@ const SAMPLE_PASSWORD = "SuperSecret!Pass#2026";
 const SAMPLE_SECRET_KEY = "sk_live_9876543210abcdef_secret";
 
 describe("detector.ts", () => {
+  it("distinguishes high precision station coordinates from card numbers without weakening masking", () => {
+    const body = JSON.stringify({ data: [{
+      staLat: "32." + VALID_BANK_CARD, staLng: "120." + VALID_BANK_CARD, cardNumber: VALID_BANK_CARD,
+    }] });
+    const { findings, maskedSnippet } = inspectBodyText(body, "response_body");
+    expect(findings).toMatchObject([{ jsonPath: "$.data[*].cardNumber", dataType: "bank_card" }]);
+    expect(maskedSnippet).not.toContain(VALID_BANK_CARD);
+    expect(detectSensitiveInString("-89." + VALID_BANK_CARD, "latitude")).toEqual([]);
+    for (const value of [VALID_BANK_CARD, "90." + VALID_BANK_CARD, "32." + VALID_BANK_CARD + " text"]) {
+      expect(detectSensitiveInString(value, "staLat")).toMatchObject([{ dataType: "bank_card" }]);
+    }
+    expect(detectSensitiveInString("32." + VALID_BANK_CARD, "cardNumber")).toHaveLength(1);
+  });
+
   it("excludes UUID and trace digits without losing separate phone hits in HAR", () => {
     const id = "e0c43961-cdef-41ca-b35c-a13812345678";
     const request = { method: "GET", url: "https://fixture.example/projects/1", headers: [

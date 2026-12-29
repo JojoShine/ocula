@@ -56,6 +56,8 @@ var (
 	chinaIDCandidate        = regexp.MustCompile(`[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]`)
 	businessIDKey           = regexp.MustCompile(`(?i)^(?:(?:active|parent|owner)?(?:dept|department|org|organization|tenant|menu|role|region|district|area|company|project|workflow|process|task|form|order|trace|request|transaction|record|serial|batch)(?:ids?|no|number)|timestamp)$`)
 	bankCardCandidate       = regexp.MustCompile(`[3-6]\d{14,18}`)
+	coordinateKey           = regexp.MustCompile(`(?i)^(?:(?:sta|station|bus)[_-]?)?(lat(?:itude)?|lng|lon(?:gitude)?)$`)
+	coordinateDecimal       = regexp.MustCompile(`^[+-]?(\d{1,3})\.\d{15,19}$`)
 	cnPhoneCandidate        = regexp.MustCompile(`1[3-9]\d{9}`)
 	uuidToken               = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b`)
 	traceIDHeader           = regexp.MustCompile(`(?i)^(?:x-)?(?:request|trace|correlation)-id$`)
@@ -340,6 +342,24 @@ func DetectSensitiveInString(raw string, fieldKey string) []DetectedMatch {
 	return detectSensitiveInString(raw, fieldKey, nil)
 }
 
+// A long fractional part can independently pass Luhn. Never exempt whole numbers.
+func isCardLikeCoordinate(raw, fieldKey string) bool {
+	key := coordinateKey.FindStringSubmatch(fieldKey)
+	if key == nil {
+		return false
+	}
+	parts := coordinateDecimal.FindStringSubmatch(strings.TrimSpace(raw))
+	if parts == nil {
+		return false
+	}
+	limit := 180
+	if strings.EqualFold(key[1][:3], "lat") {
+		limit = 90
+	}
+	degrees, err := strconv.Atoi(parts[1])
+	return err == nil && degrees < limit
+}
+
 func detectSensitiveInString(raw, fieldKey string, stats *responseStats) []DetectedMatch {
 	var matches []DetectedMatch
 	for _, span := range pemKeyMaterialRegex.FindAllStringIndex(raw, -1) {
@@ -415,7 +435,7 @@ func detectSensitiveInString(raw, fieldKey string, stats *responseStats) []Detec
 
 	businessID := len(raw) >= 11 && businessIDKey.MatchString(strings.ReplaceAll(strings.ReplaceAll(fieldKey, "_", ""), "-", "")) && strings.Trim(raw, "0123456789,;| []\t") == ""
 	for _, m := range findBoundedMatches(raw, bankCardCandidate, isDigitByte) {
-		if businessID {
+		if businessID || isCardLikeCoordinate(raw, fieldKey) {
 			continue
 		}
 		if _, isID := validIDCards[m]; isID {

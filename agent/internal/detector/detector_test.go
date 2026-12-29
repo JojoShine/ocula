@@ -612,6 +612,20 @@ func TestResponseMediaTypeExcludesParameters(t *testing.T) {
 	}
 }
 
+func TestStationCoordinatesNotPaymentCards(t *testing.T) {
+	const n = "4532015112830366"
+	body := `{"data":[{"staLat":"32.` + n + `","staLng":"120.` + n + `","cardNumber":"` + n + `"}]}`
+	hits, _, preview := InspectBodyText(body, "response_body", 1024)
+	if len(hits) != 1 || hits[0].JSONPath != "$.data[*].cardNumber" || hits[0].DataType != protocol.DataTypeBankCard || strings.Contains(preview, n) {
+		t.Fatalf("unexpected station findings or unmasked sample: %v", hits)
+	}
+	for _, value := range []string{n, "90." + n, "32." + n + " text"} {
+		if len(DetectSensitiveInString(value, "staLat")) != 1 {
+			t.Fatal("only complete, in-range coordinates should be excluded")
+		}
+	}
+}
+
 func TestBusinessIDsNotPaymentCards(t *testing.T) {
 	const n = "4111111111111111"
 	for _, key := range []string{"activeDeptIds", "dept_id", "orgId", "orderNo", "requestId"} {

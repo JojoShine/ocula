@@ -498,6 +498,28 @@ describe("ingest.ts", () => {
     expect(store.factEvidences.some(e=>JSON.stringify(e.maskedRequestJson).includes("UNAUTH_SENSITIVE_PLAINTEXT"))).toBe(true);
   });
 
+  it("rechecks legacy station latitude hits against complete responses before scoring", async () => {
+    const path = "/third-server/busInfo/getStationList.do";
+    const card = "4532015112830366";
+    const lat = { ...phones, level: "L4", dataType: "bank_card", matchedCount: 1, jsonPath: "$.data[*].staLat" } as const;
+    const body = (values: string[]) => JSON.stringify({ data: values.map(staLat => ({ staLat })) });
+    const responseBody = body(["32." + card, "32.123456789123456"]);
+    const event = makeEvent({ rawPath: path, normalizedPath: path, authType: "none", findings: [lat],
+      responseBytes: responseBody.length, ephemeralRaw: { responseBody } });
+    await ingestEvents([event], { db, windowStore });
+    expect(store.sensitiveFields).toHaveLength(0);
+    expect(store.riskFacts).toHaveLength(0);
+    const mixed = body(["32." + card, card]);
+    await ingestEvents([
+      { ...event, responseBytes: mixed.length, ephemeralRaw: { responseBody: mixed } },
+      { ...event, ephemeralRaw: undefined },
+      { ...event, ephemeralRaw: { responseBody, truncated: true } },
+      { ...event, ephemeralRaw: { responseBody: "{" } },
+      { ...event, findings: [{ ...lat, matchedCount: 2 }] },
+    ], { db, windowStore });
+    expect(store.sensitiveFields).toMatchObject([{ jsonPath: lat.jsonPath, hitCount: 5 }]);
+  });
+
   it("treats passive PII as a review, excludes department numbers and preserves real payment data",async()=>{
     const card={...phones,level:"L4",dataType:"bank_card",matchedCount:1,jsonPath:"$.data.activeDeptIds"} as const;
     await ingestEvents([makeEvent({authType:"none",findings:[phones,card,{...card,jsonPath:"$.paymentCard"}]})],{db,windowStore});
