@@ -434,6 +434,16 @@ export function codeLoginPath(path:string) {
   return /\/(?:(?:silent|passwordless|wx|wechat|weixin)[-_]?login|(?:wx|wechat|weixin)\/login|login\/(?:silent|passwordless|wx|wechat|weixin)|(?:auth|oauth2?)\/(?:silent|passwordless|wx|wechat|weixin))\/?$/i.test(path);
 }
 
+function loginInputMatches(mode:string, keys:string[]) {
+  if(keys.length>=500 || keys.some(k=>k.includes("[")))return false;
+  const phone=keys.some(k=>/^\$\.(?:phone|mobile|phone_?number)$/i.test(k));
+  if(mode==="password"){
+    const account=phone || keys.some(k=>/^\$\.(?:user_?name|account|email|login_?name)$/i.test(k));
+    return account && keys.some(k=>/^\$\.(?:password|passwd|pwd)$/i.test(k));
+  }
+  return phone && keys.some(k=>/^\$\.(?:code|sms_?code|otp|verification_?code|verify_?code)$/i.test(k));
+}
+
 export function observedCredentialContext(event:Pick<IngestEvent,"rawPath"|"method"|"statusCode"|"responseKeys"|"maskedResponseSnippet"|"requestKeys"|"responseValuesIncomplete"|"securitySignals"|"ephemeralRaw">,
   path:string,fields:CredentialField[],findings:IngestFinding[]):RiskReview|null {
   if (!fields.length || event.responseValuesIncomplete) return null;
@@ -443,15 +453,19 @@ export function observedCredentialContext(event:Pick<IngestEvent,"rawPath"|"meth
       : null;
   }
   const exchange = /\/(?:session\/(?:create|renew|refresh)|oauth2\/token|auth\/(?:exchange|refresh-session))\/?$/i.test(path);
-  const login = codeLoginPath(path);
+  const mode = /\/login\/(sms|phone|mobile|password)\/?$/i.exec(path)?.[1].toLowerCase();
+  const login = !!mode || codeLoginPath(path);
+  if(mode && (event.rawPath!==path || /(?:bulk|batch|dump|debug|config)/i.test(path)))return null;
   // A provider name alone is not evidence of successful code exchange.
   if(login || exchange || /\/(?:auth|oauth2?|oidc)\/(?:(?:wechat|weixin|wx|google|github|apple|sso|oidc)(?:\/callback)?|callback)\/?$/i.test(path)){
     if(login && (event.ephemeralRaw?.truncated || event.securitySignals.length ||
       event.responseKeys.some(k=>/^(password|passwd|pwd|privatekey|clientsecret|accesskeysecret|secretkey)$/.test(leaf(k)))))return null;
-    if(event.method!=="POST" || ![200,201].includes(event.statusCode) ||
-      /(?:unbind|export|list)/i.test(path) || !event.requestKeys.some(k=>/^\$\.(?:code|authorization_?code|id_?token)$/i.test(k) ||
+    const hasInput=mode ? loginInputMatches(mode,event.requestKeys) :
+      event.requestKeys.some(k=>/^\$\.(?:code|authorization_?code|id_?token)$/i.test(k) ||
         (login && /^\$\.(?:wx_?(?:login_?)?code|js_?code|login_?code|otp|sms_?code|verification_?code)$/i.test(k)) ||
-        (exchange && /^\$\.refresh_?token$/i.test(k))) ||
+        (exchange && /^\$\.refresh_?token$/i.test(k)));
+    if(!hasInput || event.method!=="POST" || ![200,201].includes(event.statusCode) ||
+      /(?:unbind|export|list)/i.test(path) ||
       fields.some(f=>f.dataType!=="jwt" || f.matchedCount!==1) || fields.length>2)return null;
     const access=fields.find(f=>/^\$(?:\.data)?\.access_?token$/i.test(f.jsonPath) ||
       (login && /^\$(?:\.data)?\.session\.access_?token$/i.test(f.jsonPath)));

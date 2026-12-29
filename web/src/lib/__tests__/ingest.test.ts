@@ -635,6 +635,43 @@ describe("ingest.ts", () => {
     statusCode:201, requestKeys:["$.code"],responseKeys:["$.accessToken","$.expiresIn","$.refreshToken"],
     findings:[{...access,jsonPath:"$.accessToken"}]});
 
+  const smsPath="/ha_smart_city/app/api/v1/auth/login/sms";
+  const sms=makeEvent({...wechat,rawPath:smsPath,normalizedPath:smsPath,statusCode:200,
+    requestKeys:["$.challengeId","$.code","$.deviceId","$.deviceName","$.phone"],
+    responseKeys:["$.accessToken","$.expiresIn","$.refreshToken","$.user","$.user.id","$.user.level","$.user.phone"]});
+  it.each([
+    {path:smsPath,requestKeys:sms.requestKeys},
+    {path:"/auth/login/phone",requestKeys:["$.phone","$.smsCode"]},
+    {path:"/auth/login/mobile/",requestKeys:["$.mobile","$.otp"]},
+    {path:"/auth/login/password",requestKeys:["$.username","$.password"]},
+  ])("keeps a single segmented login session in inventory on $path",async({path,requestKeys})=>{
+    await ingestEvents([{...sms,rawPath:path,normalizedPath:path,requestKeys}],{db,windowStore});
+    expect(store.riskFacts).toHaveLength(0);
+    expect(store.sensitiveFields).toContainEqual(expect.objectContaining({jsonPath:"$.accessToken",dataType:"jwt"}));
+  });
+  it("keeps unrelated PII evidence when an SMS login issues both session tokens",async()=>{
+    await ingestEvents([{...sms,findings:[...sms.findings,{...access,jsonPath:"$.refreshToken"},
+      {...phones,matchedCount:1,jsonPath:"$.user.phone"}]}],{db,windowStore});
+    expect(store.factEvidences.length).toBeGreaterThan(0);
+    for(const evidence of store.factEvidences)expect(evidence.matchedDataTypes).toEqual(["cn_phone"]);
+  });
+  it.each([
+    {requestKeys:["$.phone","$.challengeId"]},{requestKeys:["$.code"]},
+    {rawPath:"/auth/login/password",normalizedPath:"/auth/login/password"},
+    {rawPath:"/bulk/login/sms",normalizedPath:"/bulk/login/sms"},
+    {method:"GET" as const},{statusCode:403},{responseValuesIncomplete:true},
+    {responseKeys:["$.accessToken","$.refreshToken"]},
+    {responseKeys:[...sms.responseKeys,"$.users[*].accessToken"]},
+    {responseKeys:[...sms.responseKeys,"$.user.privateKey"]},
+    {findings:[{...sms.findings[0],matchedCount:2}]},
+    {findings:[...sms.findings,{...access,jsonPath:"$.password",dataType:"password"}]},
+    {findings:[...sms.findings,{...access,jsonPath:"$.privateKey",dataType:"private_key"}]},
+  ])("retains unexpected segmented login responses %#",async overrides=>{
+    await ingestEvents([{...sms,...overrides}],{db,windowStore});
+    const rule=store.riskRules.find(r=>r.code==="SECRET_KEY_RESPONSE_LEAK");
+    expect(store.riskFacts.find(f=>f.ruleId===rule?.id)).toMatchObject({status:"open"});
+  });
+
   const silentPath="/wx/api/v1/auth/silent-login";
   const refresh={...access,jsonPath:"$.data.refreshToken"};
   const silent=makeEvent({method:"POST",authType:"none",rawPath:silentPath,normalizedPath:silentPath,
