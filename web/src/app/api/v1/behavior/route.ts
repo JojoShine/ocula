@@ -24,26 +24,36 @@ export async function GET(req: Request) {
   const days = Number(params.get("days") || 1);
   const page = Number(params.get("page") || 1);
   if (![1, 7, 30].includes(days) || !Number.isInteger(page) || page < 1 || page > 100000) return jsonError("无效的时间范围或页码");
+  const focus=params.get("focus")??"all";
+  if(!["all","anomalies","sensitive"].includes(focus))return jsonError("无效的行为筛选");
   const now = new Date();
   const since = new Date(+now - days * DAY);
   const pairs=health?new Map<string,string>():await serverErrorPairs(prisma,since,now);
   if (!endpointId) {
     const { take, skip } = parsePaginationParams(params, { defaultPageSize: 12, maxPageSize: 50 });
     const search = (params.get("q") || "").trim().slice(0, 128);
-    const endpoints = await prisma.$queryRaw`
+    const condition=focus==="anomalies"?Prisma.sql`anomalies>0`:focus==="sensitive"?Prisma.sql`sensitive>0`:Prisma.sql`true`;
+    const [list] = await prisma.$queryRaw<{endpoints:unknown[];summary:{all:number;anomalies:number;sensitive:number}}[]>`
       WITH visits AS MATERIALIZED (
-        SELECT "endpointId",count(*) AS requests,sum(jsonb_array_length(alerts)) AS anomalies
+        SELECT "endpointId",count(*) AS requests,sum(jsonb_array_length(alerts)) AS anomalies, count(*) FILTER(WHERE sensitive>0) AS sensitive
         FROM "ApiVisit" v WHERE ${health?healthVisit:businessVisit} AND "occurredAt" > ${since} ${countedErrors(pairs)} AND "occurredAt" <= ${now}
         GROUP BY "endpointId"
-      )
+      ), grouped AS (
       SELECT i."logicalId" AS id,i.method,i."normalizedPath",CASE WHEN i.scope=-1 THEN 0 ELSE i.scope END AS "observedPort",
-        a.host,sum(v.requests)::int AS requests,sum(v.anomalies)::int AS anomalies,count(*) OVER()::int AS total
+        a.host,sum(v.requests)::int AS requests,sum(v.anomalies)::int AS anomalies,sum(v.sensitive)::int AS sensitive
       FROM visits v JOIN "ApiIdentity" i ON i.id=v."endpointId" JOIN "Asset" a ON a.id=i."assetId"
       WHERE NOT a."inventoryExcluded" AND a.exposure <> 'internal'
         ${search?Prisma.sql`AND strpos(lower(i.method || ' ' || a.host || i."normalizedPath"), lower(${search})) > 0`:Prisma.empty}
       GROUP BY i."logicalId",i.method,i."normalizedPath",i.scope,a.host
-      ORDER BY anomalies DESC, requests DESC, i."logicalId" LIMIT ${take} OFFSET ${skip}`;
-    return NextResponse.json({ endpoints });
+      ), paged AS (
+        SELECT *, count(*) OVER()::int AS total FROM grouped WHERE ${condition}
+        ORDER BY ${focus==="sensitive"?Prisma.sql`sensitive DESC,`:Prisma.empty} anomalies DESC, requests DESC, id
+        LIMIT ${take} OFFSET ${skip}
+      )
+      SELECT json_build_object('all',count(*),'anomalies',count(*) FILTER(WHERE anomalies>0),
+        'sensitive',count(*) FILTER(WHERE sensitive>0)) summary,
+        coalesce((SELECT json_agg(paged) FROM paged),'[]'::json) endpoints FROM grouped`;
+    return NextResponse.json(list??{endpoints:[]});
   }
   const endpoint = await prisma.apiEndpoint.findFirst({ where: { id: endpointId, resourceKind: "api",
     asset: { inventoryExcluded: false, exposure: { not: "internal" } } },
@@ -72,7 +82,7 @@ export async function GET(req: Request) {
     prisma.apiVisit.groupBy({ by: ["ip"], where: { ...where, ip: { not: null } }, _count: { ip: true }, orderBy: { _count: { ip: "desc" } }, take: 10 }),
     prisma.apiVisit.groupBy({ by: ["actor"], where: { ...where, actor: { not: null } }, _count: { actor: true }, orderBy: { _count: { actor: "desc" } }, take: 10 }),
     prisma.apiVisit.findMany({ where: { ...where, alerts: { not: [] } }, orderBy: { occurredAt: "desc" }, take: 20,
-      select: { endpointId:true, occurredAt: true, alerts: true } }),
+      select: { endpointId:true, occurredAt: true, alerts: true,ip:true,actor:true } }),
     prisma.riskFact.findMany({ where: { ...ELIGIBLE_FACT_WHERE, endpointId:{in:ids}, rule: { category: "behavior_anomaly" } },
       select: { id: true, endpointId:true, rule: { select: { code: true } } } }),
     health||!ids.length?null:windowReference(prisma, ids, now),
@@ -100,7 +110,7 @@ export async function GET(req: Request) {
     ips: await Promise.all(ips.map(async x => ({ name: x.ip, count: x._count.ip, location: await ipLocation(x.ip) }))),
     actors: actors.map(x => ({ name: x.actor, count: x._count.actor })),
     events: events.flatMap(e => (e.alerts as {code:string;reason:string}[]).map(a => ({
-      time: e.occurredAt, reason: a.reason, code: a.code, factId: facts.find(f => f.endpointId===e.endpointId && f.rule.code === a.code)?.id,
+      time: e.occurredAt, ip:e.ip,actor:e.actor, reason: a.reason, code: a.code, factId: facts.find(f => f.endpointId===e.endpointId && f.rule.code === a.code)?.id,
     }))),
   });
 }

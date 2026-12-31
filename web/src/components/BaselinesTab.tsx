@@ -4,7 +4,7 @@ import { useEffect,useState } from "react";
 import { Activity,ChevronRight,RefreshCw,Search } from "lucide-react";
 import { apiFetch,formatTraffic } from "@/lib/ui-types";
 import { trafficNames } from "@/lib/traffic-class";
-import { blockerHelp,learningProgress,nextStage,metricReady,activeMode,decisions,dimensions,metrics,stages,type Control,type Dimension,type Reference,type Values } from "@/lib/baseline-rules";
+import { sparseErrors,blockerHelp,learningProgress,nextStage,metricReady,activeMode,decisions,dimensions,metrics,stages,type Control,type Dimension,type Reference,type Values } from "@/lib/baseline-rules";
 import { Input } from "./ui/Input";
 import { Select } from "./ui/Select";
 import { Pagination, PageViewport, usePageData } from "./ui/Pagination";
@@ -22,7 +22,7 @@ const states:Record<string,string>={
   frozen:"已暂停学习",watch:"持续观察",confirmed:"已转业务事件",recovered:"已恢复正常",
 };
 const stateFilterOptions:Record<string,string>={
-  "":"全部状态",pending:"偏离待核实",stable:"稳定监测",learning:"样本学习中",
+  "":"全部状态",recent:"近 24 小时偏离",pending:"偏离待核实",stable:"稳定监测",learning:"样本学习中",
   blocked:"异常样本已隔离",watch:"持续观察",frozen:"已暂停学习",confirmed:"已转业务事件",recovered:"已恢复正常",
 };
 const actions:Record<string,string>={normal:"确认正常并纳入学习",exclude:"排除此样本",incident:"确认风险并转事件",known:"标记已知业务依赖",
@@ -43,8 +43,8 @@ function display(key:string,n:number){
 }
 type Named={id:string;name:string};
 type Obj={id:string;kind:Dimension;cohort:string;label:string;zone:string;latest:string;businessId:string|null;revision:number;control:Control};
-type Row=Obj&Pick<Reference,"eligible"|"elapsed"|"observationOnly">&{state:string;status:string;pending:number;peak:number;node:string;days:number;windows:number;period:string;blockers:string[]};
-type List={agents:Named[];rows:Row[];counts:{rechecking:number;objects:number;covered:number;stable:number;pending:number;learning:number;blocked:number;total:number;latest:string|null}[]};
+type Row=Obj&{recentCount:number;lastPending:string|null;pendingReason:string|null}&Pick<Reference,"eligible"|"elapsed"|"observationOnly">&{state:string;status:string;pending:number;peak:number;node:string;days:number;windows:number;period:string;blockers:string[]};
+type List={agents:Named[];rows:Row[];counts:{recent:number;rechecking:number;objects:number;covered:number;stable:number;pending:number;learning:number;blocked:number;total:number;latest:string|null}[]};
 type Sample={at:string;period:string;decision:string;priority:number;features:string[];values:Values;reference:Reference;reasons:string[];blockers:string[];revision:number;incidentId:string|null};
 type Detail={obj:Obj;businesses:Named[];samples:Sample[];total:number;audit:{createdAt:string;actor:string;action:string;detailJson:{note:string;at?:string}}[]};
 const err=(e:unknown)=>e instanceof Error?e.message:"加载失败";
@@ -128,24 +128,26 @@ function Manage({data,sample,refresh}:{data:Detail;sample:Sample;refresh:()=>voi
   </div>;
 }
 
-function Inspector({row,refresh}:{row:Row;refresh:()=>void}){
+function Inspector({row,refresh,recent}:{row:Row;recent:boolean;refresh:()=>void}){
   const [pending,only]=useState(row.pending>0),[page,turn]=useState(1),[index,select]=useState(0);
   const [data,show,paging]=usePageData<Detail>(page,row.id,pending),[error,fail]=useState(""),[metric,pick]=useState("");
   useEffect(()=>{
     const c=new AbortController();
     fail("");select(0);
-    apiFetch<Detail>(url+"?id="+row.id+"&page="+page+(pending?"&pending=1":""),{signal:c.signal})
+    apiFetch<Detail>(url+"?id="+row.id+"&page="+page+(pending?recent?"&state=recent":"&pending=1":""),{signal:c.signal})
       .then(v=>{if(!c.signal.aborted)show(v);}).catch(e=>{if(!c.signal.aborted)fail(err(e));});
     return ()=>c.abort();
-  },[row.id,page,pending]);
+  },[row.id,page,pending,recent]);
   const s=data?.samples[index];
   const keys=Object.keys(s?.values??{}).filter(k=>metrics[k]);
-  const selected=keys.includes(metric)?metric:keys[0];
+  const trigger=keys.find(k=>s?.reasons.some(reason=>reason.startsWith(metrics[k][0])));
+  const selected=keys.includes(metric)?metric:trigger??keys[0];
+  const compared=s&&keys.some(k=>s.reference.metrics[k]&&metricReady(s.reference.metrics[k],s.reference));
   return <section className={panel+" space-y-5 p-4 sm:p-5"}>
     <div className="space-y-2"><p className={muted}>{row.node} · {dimensions[row.kind]} · {category(row)||"资源指标"}</p>
       <h3 className="break-all text-base font-semibold">{row.label}</h3></div>
     {row.pending>0&&<div className="flex gap-2">{[true,false].map(v=><button key={String(v)} aria-pressed={pending===v}
-      className={button+(pending===v?" "+accent+" bg-cyan-500/10":"")} onClick={()=>{only(v);turn(1);}}>{v?"待核实 "+row.pending:"全部窗口"}</button>)}</div>}
+      className={button+(pending===v?" "+accent+" bg-cyan-500/10":"")} onClick={()=>{only(v);turn(1);}}>{v?(recent?"近 24 小时待核实 "+row.recentCount:"待核实 "+row.pending):"全部窗口"}</button>)}</div>}
     {error?<p role="alert">{error}</p>:!data?<p>正在读取样本…</p>:!s?<p>本页没有记录，请刷新。</p>:<>
       {data.total>12&&<Pagination compact total={data.total} page={page} pageSize={12} onPageChange={turn}/>}
       <Select disabled={paging} ariaLabel="查看历史样本" value={String(index)} onChange={v=>select(Number(v))}
@@ -154,25 +156,28 @@ function Inspector({row,refresh}:{row:Row;refresh:()=>void}){
       <div className={"space-y-2 rounded-lg p-3.5 text-xs leading-5 "+(s.priority?"border border-amber-200 bg-amber-50/70 dark:border-amber-500/30 dark:bg-amber-500/10":"bg-slate-400/5")}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <b className={"text-sm "+(s.priority?warn:accent)}>
-            {s.priority>0?"发现异常偏离 · "+["","一般关注","重点核实","优先调查"][s.priority]:s.decision==="blocked"?"当前窗口存在异常因素，暂不纳入常态基线":"当前窗口处于常态范围"}
+            {s.priority>0?"发现异常偏离 · "+["","一般关注","重点核实","优先调查"][s.priority]:s.decision==="blocked"?"当前窗口不参与学习":!compared?"参考样本不足，暂不判断常态":"未触发偏离规则"}
           </b>
           <span className={muted}>{decisions[s.decision]} · {s.period}</span>
         </div>
         {s.reasons.length>0?<ul className="list-disc space-y-1 pl-4 text-slate-800 dark:text-slate-100">
           {s.reasons.map(v=><li key={v}>{v}</li>)}
-        </ul>:<p className={muted}>{s.blockers.length?"原因："+s.blockers.join("、")+"（"+blockerHelp(s.blockers)+"）":"各项核心指标与历史同期对比未见明显异常偏离。"}</p>}
+        </ul>:<p className={muted}>{s.blockers.length?"原因："+s.blockers.join("、")+"（"+blockerHelp(s.blockers)+"）":compared?"已对比具备参考样本的指标。":"等待积累可比窗口。"}</p>}
+        {sparseErrors(s.values)&&<p>本窗口仅 {s.values.requests} 次请求，失败不足 3 次，错误率仅供参考。</p>}
         {s.incidentId&&<a className={"inline-block font-medium "+accent} href={"#incident="+s.incidentId}>查看关联业务事件 →</a>}
+        <div className="mt-2 space-y-1 border-t border-slate-400/25 pt-2">
+            <p>学习阶段 · {stages[s.reference.state]} · {learningProgress(s.reference)}{!row.control.frozen&&" · "+nextStage(s.reference)}</p>
+            {s.reference.basis&&s.reference.confidence&&s.reference.windows>0&&<p>
+              对比参考 · {{hour:"同类日期同一小时",band:"同类日期相同时段",recent:"近期历史"}[s.reference.basis]}
+              （{{high:"高",medium:"中",low:"低"}[s.reference.confidence]}置信度） · 已积累 {s.reference.days} 天 / {s.reference.windows} 个有效窗口
+              {s.reference.observationOnly&&" · 仅参考用途待核实的流量"}</p>}
+        </div>
         <details className="pt-1">
-          <summary className="cursor-pointer text-slate-500 hover:text-cyan-700 dark:text-slate-400 dark:hover:text-cyan-300">查看学习阶段与算法参考依据</summary>
+          <summary className="cursor-pointer text-slate-500 hover:text-cyan-700 dark:text-slate-400 dark:hover:text-cyan-300">查看分类与隔离依据</summary>
           <div className="mt-2 space-y-1 border-t border-slate-200/80 pt-2 text-slate-600 dark:border-slate-700/80 dark:text-slate-300">
             {s.reference.classification?.length?<p>分类依据：{s.reference.classification.join("、")}</p>:
               row.cohort==="unknown"&&<p>该历史窗口未保存分类依据，可在「行为分析 → 流量分类」查看访问记录。</p>}
             {!!s.blockers.length&&<p className={warn}>不纳入正常基线：{s.blockers.join("、")}（{blockerHelp(s.blockers)}）</p>}
-            <p>学习阶段：{stages[s.reference.state]} · {learningProgress(s.reference)}{!row.control.frozen&&" · "+nextStage(s.reference)}</p>
-            {s.reference.basis&&s.reference.confidence&&s.reference.windows>0&&<p>
-              对比参考：{{hour:"同类日期同一小时",band:"同类日期相同时段",recent:"近期历史"}[s.reference.basis]}
-              （{{high:"高",medium:"中",low:"低"}[s.reference.confidence]}置信度） · 已积累 {s.reference.days} 天 / {s.reference.windows} 个有效窗口
-              {s.reference.observationOnly&&" · 仅参考用途待核实的流量"}</p>}
           </div>
         </details>
       </div>
@@ -209,9 +214,9 @@ function Inspector({row,refresh}:{row:Row;refresh:()=>void}){
   </section>;
 }
 
-export default function BaselinesTab(){
+export default function BaselinesTab({initialRecent=false}:{initialRecent?:boolean}){
   const [data,show]=useState<List>(),[error,fail]=useState(""),[loading,busy]=useState(true);
-  const [filters,set]=useState({agent:"",state:"",kind:"",q:""});
+  const [filters,set]=useState({agent:"",state:initialRecent?"recent":"",kind:"",q:""});
   const [page,turn]=useState(1),[rev,update]=useState(0),[id,select]=useState("");
   const changes=(values:Partial<typeof filters>)=>{set({...filters,...values});turn(1);select("");};
   const params=new URLSearchParams({page:String(page)});
@@ -235,12 +240,13 @@ export default function BaselinesTab(){
           <span className={muted}>{stats?.latest?"更新至 "+stamp(stats.latest):"等待首个完整窗口"}</span></div>
         <button className={button+" inline-flex items-center gap-2"} onClick={()=>update(v=>v+1)}><RefreshCw size={14}/>刷新</button>
       </div>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
         {([
-          ["偏离待核实",stats?.pending,"需要人工核对是否异常","pending",stats?.pending?warn:""],
-          ["稳定监测中",stats?.stable,"已形成可靠常态基线","stable",accent],
+          ["近 24 小时偏离",stats?.recent,"待核实对象 · 按最高优先级排序","recent",stats?.recent?warn:""],
+          ["全部待核实",stats?.pending,"包含历史未处理偏离","pending",stats?.pending?warn:""],
+          ["稳定监测中",stats?.stable,"含稳定及成熟阶段","stable",accent],
           ["样本学习中",stats?.learning,"正在积累历史窗口","learning",""],
-          ["监测对象总数",stats?.objects,"有效覆盖率 "+(stats?.objects?num(stats.covered*100/stats.objects)+"%":"—"),"",""],
+          ["监测对象总数",stats?.objects,"基础及以上占比 "+(stats?.objects?num(stats.covered*100/stats.objects)+"%":"—"),"",""],
         ] as const).map(([k,v,hint,targetState,tone])=>{
           const activeCard=filters.state===targetState&&targetState!=="";
           return <button type="button" key={k} onClick={()=>changes({state:filters.state===targetState?"":targetState})}
@@ -276,8 +282,11 @@ export default function BaselinesTab(){
               return <button key={r.id} aria-pressed={active} onClick={()=>select(r.id)}
                 className={"block w-full space-y-2 rounded-lg border p-3 text-left hover:border-cyan-600 "+(active?"border-cyan-600 bg-cyan-500/5":"border-slate-200 dark:border-slate-800")}>
                 <span className={"flex items-center justify-between gap-2 "+muted}><span>{dimensions[r.kind]} · {category(r)||"资源指标"}</span>
-                  <span className={r.peak?warn:accent}>{states[r.status]}{r.pending>0&&" · "+r.pending}</span></span>
+                  <span className={r.peak?warn:accent}>{states[r.status]}{r.pending>0&&" · "+(filters.state==="recent"?r.recentCount:r.pending)+" 窗口"}</span></span>
                 <strong className="flex items-center justify-between gap-2"><span className="line-clamp-2 break-all">{r.label}</span><ChevronRight className="shrink-0" size={16}/></strong>
+                {!!r.lastPending&&<span className={"block text-xs leading-5 "+(r.peak>=2?"font-semibold text-rose-700 dark:text-rose-300":warn)}>
+                  {r.peak>0&&"最高等级 · "+["","一般关注","重点核实","优先调查"][r.peak]+" · "}最近偏离 {stamp(r.lastPending)} · {r.pendingReason||"核对样本"}
+                </span>}
                 <span className={"block "+muted}>{r.node} · {stamp(r.latest)}</span>
                 <span className={"block "+muted}>{r.state==="waiting"?(r.blockers[0]??"等待新的完整窗口"):r.state==="frozen"?"暂停积累，继续检测":learningProgress(r)}</span>
               </button>;
@@ -285,7 +294,7 @@ export default function BaselinesTab(){
           </PageViewport>
           <Pagination compact page={page} pageSize={12} total={stats.total} onPageChange={p=>{turn(p);select("");}}/>
         </div>
-        {!loading&&<Inspector key={current.id+":"+rev} row={current} refresh={()=>update(v=>v+1)}/>}
+        {!loading&&<Inspector recent={filters.state==="recent"} key={current.id+":"+rev+":"+filters.state} row={current} refresh={()=>update(v=>v+1)}/>}
       </div>}
   </div>;
 }

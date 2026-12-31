@@ -1,8 +1,9 @@
 "use client";
 
-import React,{useState} from "react";
+import React,{useEffect,useState} from "react";
 import dynamic from "next/dynamic";
-import { ArrowLeft, Settings2 } from "lucide-react";
+import { ArrowLeft, Settings2, Activity, ArrowRight } from "lucide-react";
+import {apiFetch,formatDateTime} from "@/lib/ui-types";
 import type { ObservationView } from "./ObservationsTab";
 
 const loading=()=> <p role="status" className="p-4 text-sm text-slate-500">正在加载分析…</p>;
@@ -18,6 +19,29 @@ const behavior={api:"API 行为",profiles:"用户画像",reading:"敏感数据�
 const outbound={network:"流量概览",peers:"外联记录",links:"通信拓扑",egress:"异常外联"};
 const tools={allows:"外联白名单",marks:"标记规则",suggest:"待标记",identity:"身份与权限"};
 const action="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs hover:border-cyan-600 dark:border-slate-700";
+
+type Pulse={objects:number;urgent:number;windows:number;latest:string|null};
+function BaselineNotice({open}:{open:()=>void}){
+  const [data,set]=useState<Pulse|null>();
+  useEffect(()=>{
+    const controller=new AbortController();
+    const load=()=>apiFetch<Pulse>("/api/v1/baselines?summary=1",{signal:controller.signal})
+      .then(v=>{if(!controller.signal.aborted)set(v);})
+      .catch(()=>{if(!controller.signal.aborted)set(null);});
+    void load();
+    const timer=setInterval(load,300000);
+    return ()=>{clearInterval(timer);controller.abort();};
+  },[]);
+  if(data===undefined)return null;
+  const tone=data?.urgent?"border-rose-400/50 bg-rose-500/5 text-rose-700 dark:text-rose-300":
+    data?.objects?"border-amber-400/50 bg-amber-500/5 text-amber-800 dark:text-amber-300":"border-slate-400/30 text-slate-600 dark:text-slate-300";
+  return <button type="button" onClick={open} className={"flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border px-4 py-3 text-left text-sm "+tone}>
+    <Activity size={16}/><strong>近 24 小时基线偏离</strong>
+    <span role="status">{data?data.objects?`${data.objects} 个对象待核实 · ${data.urgent} 个重点及以上`:"暂无待核实偏离":"摘要暂不可用"}</span>
+    {!!data?.latest&&<span className="text-xs text-slate-600 dark:text-slate-400">{data.windows} 个窗口 · 最近 {formatDateTime(data.latest)}</span>}
+    <span className="ml-auto inline-flex items-center gap-1 text-xs font-medium">查看基线<ArrowRight size={14}/></span>
+  </button>;
+}
 
 export function AnalysisWorkspace({tab,username,navigate,onFact,onConfigure,onGuard}:{
   tab:Tab;username:string;navigate:(tab:Tab)=>void;onFact:(id:string)=>void;onConfigure:(id?:string)=>void;onGuard?:()=>void;
@@ -44,12 +68,13 @@ export function AnalysisWorkspace({tab,username,navigate,onFact,onConfigure,onGu
       </div>
       {tool&&view!==tool&&<button className={action} onClick={()=>explore(tool)}><Settings2 size={14}/>{tools[tool]}</button>}
     </div>
+    {!external&&view!=="baselines"&&<BaselineNotice open={()=>open("baselines","recent")}/>}
     {origin&&<div className="flex shrink-0 items-center gap-3">
       <button className={action} onClick={()=>open(origin.view,origin.query,origin.agent)}><ArrowLeft size={14}/>返回{{...behavior,...outbound,...tools}[origin.view]}</button>
       {view in tools&&<strong>{tools[view as keyof typeof tools]}</strong>}
     </div>}
     <div key={view} className="min-h-0 flex-1 lg:overflow-y-auto">
-      {view==="network"?<Network username={username} agent={agent} setAgent={setAgent} onConfigure={onConfigure}/>:view==="api"?<ApiBehavior onSelectFact={onFact}/>:view==="baselines"?<Baselines/>:view==="identity"?<UserBehavior/>:
+      {view==="network"?<Network username={username} agent={agent} setAgent={setAgent} onConfigure={onConfigure}/>:view==="api"?<ApiBehavior onSelectFact={onFact}/>:view==="baselines"?<Baselines initialRecent={query==="recent"}/>:view==="identity"?<UserBehavior/>:
         <Observations view={view} agent={agent} setAgent={setAgent} initialQuery={query} onExplore={explore} onConfigure={onConfigure} onGuard={onGuard}/>}
     </div>
   </section>;

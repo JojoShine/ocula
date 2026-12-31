@@ -66,3 +66,11 @@ it("explains sparse, observation-only and historical samples without inventing p
   expect(nextStage(reference(prior(at-day*9,6),at,{},30))).toContain("3 个有效日");
   expect(learningProgress({windows:2,days:1})).toContain("历史同期");
 });
+
+it("does not escalate one or two failures on tiny traffic alone, without hiding other deviations",()=>{
+  const ref=reference(history,at,{},30);
+  expect(deviations({requests:1,errors:100},ref)).toEqual([]);
+  expect(deviations({requests:4,errors:50,tx:6000000},ref)).toHaveLength(1);
+  expect(deviations({requests:3,errors:100},ref)).toHaveLength(1);
+  expect(deviations({requests:10,errors:20},ref)).toHaveLength(1);
+});

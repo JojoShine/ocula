@@ -3,7 +3,33 @@ import { expect,it,vi } from "vitest";
 import prisma from "../prisma";
 import * as collector from "../baseline-collect";
 import { analyzeBaselineWindow,runBaselines } from "../baseline-engine";
-import { step } from "../baseline-rules";
+import { day,step } from "../baseline-rules";
+
+it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("compares process destinations against all admitted windows, excluding unreviewed sightings",async()=>{
+  const db=new URL(process.env.DATABASE_URL!);
+  expect([db.hostname,db.pathname]).toEqual(["127.0.0.1","/unified"]);
+  const uid=randomUUID(),start=Date.parse("2026-12-18T10:00:00+08:00");
+  const agentId=(await prisma.agentNode.create({data:{name:uid,mode:"unified",tokenHash:uid,tokenPrefix:"test"}})).id;
+  const id=collector.objectId("process",agentId,"worker","公网");
+  try{
+    const history=Array.from({length:30},(_,i)=>({
+      at:new Date(start-(3-Math.floor(i/10))*day+(i%10)*step),period:"工作日",values:{tx:12},priority:i===1?1:0,
+      features:["TCP / 192.0.2."+(i===0?1:i===1?2:3)+" / 443"],reference:{},decision:i===1?"pending":"ready",
+    }));
+    await prisma.baselineObject.create({data:{id,agentId,kind:"process",cohort:"公网",zone:"公网",subject:"worker",label:"worker",
+      latest:history[29].at,samples:{create:history}}});
+    const rows=[1,2].map(i=>({local:"10.0.0.1",remote:"192.0.2."+i,localPort:5000+i,remotePort:443,protocol:"TCP",
+      tx:6,rx:5,direction:"out",first:start+1000,since:start+1000,last:start+2000,process:"worker"}));
+    await prisma.flowWindow.create({data:{agentId,at:new Date(start+30000),start:new Date(start),batchId:uid.replaceAll("-",""),rows,tx:12,rx:10,skipped:0,omitted:0}});
+    await prisma.$transaction(tx=>analyzeBaselineWindow(tx,start));
+    const sample=await prisma.baselineSample.findFirstOrThrow({where:{objectId:id,at:new Date(start)}});
+    expect(sample.reference).toMatchObject({basis:"hour",windows:29});
+    expect(sample.reasons).toEqual(["该进程同期新增公网目标 1 个"]);
+  }finally{
+    await prisma.baselineObject.deleteMany({where:{agentId}});
+    await prisma.agentNode.delete({where:{id:agentId}});
+  }
+});
 
 it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("keeps completed windows on failure and excludes only matching rechecks",async()=>{
   const db=new URL(process.env.DATABASE_URL!);

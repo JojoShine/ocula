@@ -8,8 +8,8 @@ import prisma from "@/lib/prisma";
 
 const id=z.string().regex(/^[a-f0-9]{64}$/);
 const page=z.coerce.number().int().min(1).max(100000).default(1);
-const filters=z.object({id:id.optional(),page,kind:z.enum(["api","business","actor","ip","process","host","network"]).optional(),
-  state:z.enum(["waiting","learning","mature","stable","initial","basic","observe","pending","frozen","blocked","watch","confirmed","recovered"]).optional(),
+const filters=z.object({id:id.optional(),page,summary:z.literal("1").optional(),kind:z.enum(["api","business","actor","ip","process","host","network"]).optional(),
+  state:z.enum(["waiting","learning","mature","stable","initial","basic","observe","pending","recent","frozen","blocked","watch","confirmed","recovered"]).optional(),
   agent:z.string().max(128).optional(),q:z.string().trim().max(100).default(""),pending:z.literal("1").optional()});
 const send=(data:unknown)=>Response.json(data,{headers:{"Cache-Control":"private, no-store"}});
 export async function GET(req:Request){
@@ -17,11 +17,21 @@ export async function GET(req:Request){
   if(!auth.ok)return auth.response;
   const q=filters.safeParse(Object.fromEntries(new URL(req.url).searchParams)).data;
   if(!q)return jsonError("请检查筛选条件");
+  const since=new Date(Date.now()-day);
+  if(q.summary){
+    const [summary]=await prisma.$queryRaw<{objects:number;urgent:number;windows:number;latest:Date|null}[]>`
+      SELECT count(DISTINCT "objectId")::int objects,
+        count(DISTINCT "objectId") FILTER(WHERE priority>=2)::int urgent,
+        count(*)::int windows, max(at) latest
+      FROM "BaselineSample" WHERE decision='pending' AND at>=${since}
+        ${q.agent?Prisma.sql`AND "objectId" IN (SELECT id FROM "BaselineObject" WHERE "agentId"=${q.agent})`:Prisma.empty}`;
+    return send(summary);
+  }
   const take=12,skip=(q.page-1)*take;
   if(q.id){
     const obj=await prisma.baselineObject.findUnique({where:{id:q.id}});
     if(!obj)return jsonError("基线已过期",404);
-    const where={objectId:q.id,...(q.pending&&{decision:"pending"})};
+    const where={objectId:q.id,...(q.pending&&{decision:"pending"}),...(q.state==="recent"&&{decision:"pending",at:{gte:since}})};
     const [samples,total,audit,businesses]=await Promise.all([
       prisma.baselineSample.findMany({where,orderBy:{at:"desc"},skip,take}),
       prisma.baselineSample.count({where}),
@@ -34,11 +44,18 @@ export async function GET(req:Request){
   const kindFilter=q.kind?Prisma.sql`AND o.kind=${q.kind}`:Prisma.empty;
   const agentFilter=q.agent?Prisma.sql`AND o."agentId"=${q.agent}`:Prisma.empty;
   const searchFilter=q.q?Prisma.sql`AND strpos(lower(o.label||' '||o.cohort||' '||o.zone),lower(${q.q}))>0`:Prisma.empty;
-  const condition=q.state?Prisma.sql`WHERE ${["mature","stable","initial","basic","observe","learning","waiting","frozen"].includes(q.state)?Prisma.sql`state`:Prisma.sql`status`}=${q.state}`:Prisma.empty;
+  const condition=q.state==="recent"?Prisma.sql`WHERE "recentCount">0`:
+    q.state==="stable"?Prisma.sql`WHERE state IN ('stable','mature')`:
+    q.state==="learning"?Prisma.sql`WHERE state IN ('learning','observe')`:
+    q.state?Prisma.sql`WHERE ${["mature","initial","basic","observe","waiting","frozen"].includes(q.state)?Prisma.sql`state`:Prisma.sql`status`}=${q.state}`:Prisma.empty;
   const [bundle,agents]=await Promise.all([
     prisma.$queryRaw<{counts:unknown[];rows:unknown[]}[]>`
       WITH pending_agg AS (
-        SELECT "objectId",count(*)::int pending,coalesce(max(priority),0) peak
+        SELECT "objectId",count(*)::int pending, max(priority) peak,
+          max(priority) FILTER(WHERE at>=${since}) AS "recentPeak",
+          count(*) FILTER(WHERE at>=${since})::int AS "recentCount",
+          max(at) AT TIME ZONE 'UTC' AS "lastPending",
+          (array_agg(reasons[1] ORDER BY at DESC))[1] AS "pendingReason"
         FROM "BaselineSample" WHERE decision='pending' GROUP BY 1
       ),
       entries AS (
@@ -46,7 +63,8 @@ export async function GET(req:Request){
           (s.reference->>'days')::int days,(s.reference->>'windows')::int windows,
           (s.reference->>'elapsed')::float8 elapsed,(s.reference->>'eligible')::int eligible,
           (s.reference->>'observationOnly')::boolean "observationOnly",s.reference->>'basis' basis,s.reference->>'confidence' confidence,
-          coalesce(p.pending,0) pending,coalesce(p.peak,0) peak,coalesce(n.name,d.name,'历史节点') AS node,
+          coalesce(p.pending,0) pending,coalesce(${q.state==="recent"?Prisma.sql`p."recentPeak"`:Prisma.sql`p.peak`},0) peak,
+          coalesce(p."recentCount",0) AS "recentCount",p."lastPending",p."pendingReason",coalesce(n.name,d.name,'历史节点') AS node,
           CASE WHEN o.control ? 'frozen' THEN 'frozen'
             WHEN (o.control->>'since')::bigint>extract(epoch from o.latest)*1000 THEN 'waiting'
             WHEN o.latest<${new Date(now-86400000)} THEN 'waiting'
@@ -73,15 +91,16 @@ export async function GET(req:Request){
         SELECT (SELECT count(*)::int FROM "BaselineRecheck" WHERE (${q.agent??""}='' OR "agentId"=${q.agent??""})) rechecking,
           count(*)::int objects,count(*) FILTER(WHERE state IN ('mature','stable','initial','basic'))::int covered,
           count(*) FILTER(WHERE state IN ('stable','mature'))::int stable,count(*) FILTER(WHERE state IN ('learning','observe'))::int learning,
+          count(*) FILTER(WHERE "recentCount">0)::int recent,
           count(*) FILTER(WHERE status='pending')::int pending,count(*) FILTER(WHERE status='blocked')::int blocked,
-          count(*) FILTER(${q.state?condition:Prisma.sql`WHERE true`})::int total,max(latest) latest
+          count(*) FILTER(${q.state?condition:Prisma.sql`WHERE true`})::int total,max(latest) AT TIME ZONE 'UTC' latest
         FROM summary
       ),
       paged AS (
-        SELECT * FROM summary ${condition} ORDER BY peak DESC,latest DESC,id LIMIT ${take} OFFSET ${skip}
+        SELECT * FROM summary ${condition} ORDER BY peak DESC,"lastPending" DESC NULLS LAST,latest DESC,id LIMIT ${take} OFFSET ${skip}
       )
       SELECT coalesce((SELECT json_agg(stats) FROM stats),'[]'::json) AS counts,
-        coalesce((SELECT json_agg(paged) FROM paged),'[]'::json) AS rows`,
+        coalesce((SELECT json_agg(to_jsonb(paged) || jsonb_build_object('latest',latest AT TIME ZONE 'UTC')) FROM paged),'[]'::json) AS rows`,
     prisma.$queryRaw`SELECT id,name FROM "AgentNode" WHERE status='active' UNION ALL SELECT 'ssh:'||id,name FROM "SshDevice" WHERE NOT paused ORDER BY name`]);
   const counts=bundle[0]?.counts??[];
   const rows=bundle[0]?.rows??[];

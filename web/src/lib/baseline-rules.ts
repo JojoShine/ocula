@@ -111,10 +111,17 @@ export function metricReady(b:Reference["metrics"][string],ref:Reference){
   return b.n>=6&&(ref.basis==="recent"||b.days>=3);
 }
 
+export function sparseErrors(values:Values){
+  return values.requests>0 && values.requests<10 && values.errors>0 &&
+    Math.round(values.requests*values.errors/100)<3;
+}
+
 export function deviations(values:Values,ref:Reference){
   const reasons:string[]=[];
   const recent=ref.basis==="recent",early=ref.state==="observe";
   for(const [key,n] of Object.entries(values)){
+    // A single missed request can otherwise look like a 100-point outage.
+    if(key==="errors"&&sparseErrors(values))continue;
     const b=ref.metrics[key],spec=metrics[key];
     if(!b||!spec||!metricReady(b,ref)||n<spec[2]||n<=b.high)continue;
     const factor=early?8:recent?6:key==="requests"?5:4;

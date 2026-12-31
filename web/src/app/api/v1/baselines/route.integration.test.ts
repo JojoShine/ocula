@@ -48,6 +48,8 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("builds seven dimensions, isolate
   const list=await get();
   expect(list.counts[0].objects).toBe(7);
   const obj=(await get("&kind=api&state=pending")).rows[0];
+  expect(obj.pendingReason).toContain("请求");
+  expect(new Date(obj.lastPending).toISOString()).toBe(new Date(start).toISOString());
   const detail=await get("&id="+obj.id);
   expect(detail.total).toBe(7);
   expect(detail.samples[0]).toMatchObject({decision:"pending",reference:{windows:6,days:3}});
@@ -198,3 +200,21 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("compares completed windows on da
       observationOnly:cohort==="unknown",windows:6,metrics:{requests:{median:cohort==="user"?1:2}}}});
   }
 },30000);
+
+it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("counts recent deviations by object and keeps the detail in the same time range",async()=>{
+  const db=new URL(process.env.DATABASE_URL!);
+  expect([db.hostname,db.pathname]).toEqual(["127.0.0.1","/unified"]);
+  const agentId=randomUUID(),id=agentId.replaceAll("-","").repeat(2),now=Date.now();
+  const cookie=SESSION_COOKIE_NAME+"="+createSessionToken(getAdminCredentials().username);
+  const get=async(q:string)=>(await GET(new Request("http://localhost/api/v1/baselines?agent="+agentId+q,{headers:{cookie}}))).json();
+  const sample={period:"工作日",values:{requests:1000},features:[],reference:{state:"stable"},blockers:[],decision:"pending"};
+  await prisma.baselineObject.create({data:{agentId,id,kind:"api",subject:id,label:"test",cohort:"user",zone:"",
+    latest:new Date(now-step),samples:{create:[1,2,300].map((i,n)=>({...sample,priority:n+1,reasons:["reason "+n],at:new Date(now-step*i)}))}}});
+  try{
+    expect(await get("&summary=1")).toMatchObject({objects:1,urgent:1,windows:2});
+    const result=await get("&state=recent");
+    expect(result.rows[0]).toMatchObject({peak:2,recentCount:2,pending:3,pendingReason:"reason 0"});
+    expect((await get("&state=recent&id="+id)).total).toBe(2);
+    expect((await get("&state=pending&id="+id+"&pending=1")).total).toBe(3);
+  }finally{await prisma.baselineObject.delete({where:{id}});}
+});

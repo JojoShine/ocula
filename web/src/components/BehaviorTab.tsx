@@ -10,14 +10,14 @@ import { Pagination, PageViewport, usePageData } from "@/components/ui/Paginatio
 import { apiFetch, formatDateTime, formatTraffic } from "@/lib/ui-types";
 import { BEHAVIOR_RULES } from "@/lib/behavior-rules";
 
-type Endpoint = { id: string; host: string; method: string; normalizedPath: string; observedPort: number; requests: number; anomalies: number; total: number };
+type Endpoint = { id: string; host: string; method: string; normalizedPath: string; observedPort: number; requests: number; anomalies: number; sensitive?:number; total: number };
 type Rank = { name: string; count: number; location?: string };
 type Detail = {
   nodes?:{name:string;port:number;backendPorts?:number[];mappedPort?:number;requests:number;bytes:number;errors:number;anomalies:number}[];
   requests: number; actorCount: number; bytes: number; sensitive: number; distinct: number; incomplete: boolean;
   mature: boolean; current: number; ref: { median: number; days: number; samples: number } | null;
   trend: { time: number; requests: number; median: number | null; abnormal: boolean }[];
-  events: { time: string; reason: string; code: string; factId?: string }[];
+  events: { time: string;ip?:string|null;actor?:string|null; reason: string; code: string; factId?: string }[];
   ips: Rank[]; actors: Rank[];
 };
 
@@ -88,6 +88,8 @@ export function BehaviorDetail({ endpointId, endpoint, range, onSelectFact, samp
   const state = useBehavior<Detail>(`endpointId=${encodeURIComponent(endpointId)}&days=${days}&usage=${usage}`, sample?.detail);
   const d = state?.data;
   if (!d) return <p role="status" className={panel + " flex-1 p-5 " + muted}>{state?.error || "读取访问统计中…"}</p>;
+  const latest=d.events[0];
+  const rule=BEHAVIOR_RULES.find(r=>r.code===latest?.code);
   const max = Math.max(1, ...d.trend.flatMap(t => [t.requests, t.median || 0]));
   const stamp = (ms: number) => new Date(ms).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
   return <section className={panel + " min-w-0 space-y-4 p-4 text-sm sm:p-5"}>
@@ -100,6 +102,16 @@ export function BehaviorDetail({ endpointId, endpoint, range, onSelectFact, samp
         <div className={muted + " break-all font-mono"}>{address(endpoint)}</div>
       </header>
     )}
+    {latest&&<section className="space-y-1.5 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm leading-6">
+      <div className="flex flex-wrap items-center gap-x-3">
+        <strong className="text-amber-800 dark:text-amber-300">{rule?.name??latest.code}</strong>
+        <span className={muted}>最近触发 {formatDateTime(latest.time)}</span>
+        {latest.factId&&onSelectFact&&<button className={"ml-auto font-medium "+accent} onClick={()=>onSelectFact(latest.factId!)}>查看风险事实 →</button>}
+      </div>
+      {(latest.ip||latest.actor)&&<p className="break-all font-mono text-xs">触发请求 · {[latest.ip,latest.actor].filter(Boolean).join(" · ")}</p>}
+      <p>{latest.reason}</p>
+      {rule&&<p className={muted+" leading-5"}>建议 · {rule.remediation}</p>}
+    </section>}
     {!!d.nodes?.length && <details className="rounded-lg border border-slate-200 p-3 dark:border-slate-800" open={d.nodes.length>1}>
       <summary className="cursor-pointer font-medium">节点对比 · 当前时间范围</summary>
       {d.nodes.map((n,i)=><div key={i} className={"mt-3 flex flex-wrap gap-x-4 gap-y-1 "+muted}>
@@ -141,10 +153,11 @@ export function BehaviorDetail({ endpointId, endpoint, range, onSelectFact, samp
       <div className="flex justify-between"><span>{stamp(d.trend[0].time)}</span><span>北京时间 · 至今</span></div>
     </div>
     <p className={muted}>高敏值按成功响应中的 L3/L4 数据统计，每个探针独立去重。{d.incomplete && "部分响应采集不完整或超过 256 个值，显示可确认的下限。"}</p>
-    <div className="space-y-2 border-t border-slate-200 pt-4 dark:border-slate-800"><h4 className="font-semibold">异常记录</h4>
+    <div className="space-y-2 border-t border-slate-200 pt-4 dark:border-slate-800"><h4 className="font-semibold">异常记录 · 最近 20 条触发请求</h4>
       {!d.events.length && <p className={muted}>所选时段内未触发行为规则</p>}
-      {d.events.map(e => <div className="flex flex-wrap gap-2 text-xs" key={e.time+e.code}>
+      {d.events.map((e,i) => <div className="flex flex-wrap gap-2 text-xs" key={e.time+e.code+i}>
         <time className={muted}>{formatDateTime(e.time)}</time>
+        {e.ip&&<span className="font-mono">{e.ip}</span>}
         <b className="text-rose-600 dark:text-rose-300">{BEHAVIOR_RULES.find(r => r.code === e.code)?.name}</b>{e.reason}
         {e.factId && onSelectFact && <button className={accent} onClick={() => onSelectFact(e.factId!)}>查看风险事实 →</button>}
       </div>)}
@@ -159,13 +172,14 @@ export function BehaviorTab({ onSelectFact, sample, initialEndpoint }: { initial
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
+  const [focus,setFocus]=useState("all");
   const [usage,setUsage]=useState("business");
   const [selected, setSelected] = useState(initialEndpoint ?? "");
-  const query = `days=${days}&usage=${usage}&page=${page}&pageSize=${pageSize}&q=${encodeURIComponent(search)}`;
-  const state = useBehavior<{ endpoints: Endpoint[] }>(query, sample?.list);
+  const query = `days=${days}&usage=${usage}&focus=${focus}&page=${page}&pageSize=${pageSize}&q=${encodeURIComponent(search)}`;
+  const state = useBehavior<{ endpoints: Endpoint[];summary?:{all:number;anomalies:number;sensitive:number} }>(query, sample?.list);
   const rows = state?.data?.endpoints;
   useEffect(() => { if (page > 1 && rows?.length === 0) setPage(1); }, [page, rows]);
-  const current = rows?.find(x => x.id === selected) ?? (sample ? rows?.[0] : undefined);
+  const current = rows?.find(x => x.id === selected) ?? rows?.[0];
   return (
     <section className="flex w-full flex-col gap-3.5 text-sm lg:h-full lg:min-h-0 lg:overflow-y-auto">
       <div className={panel + " flex shrink-0 flex-wrap items-center justify-between gap-3 p-3.5 shadow-sm"}>
@@ -174,10 +188,19 @@ export function BehaviorTab({ onSelectFact, sample, initialEndpoint }: { initial
           onChange={e => { setSearch(e.target.value); setPage(1); }} />
         {!sample && <Select size="sm" ariaLabel="访问类型" className="w-36" value={usage}
           options={[{value:"business",label:"业务访问"},{value:"health",label:"健康检查"}]}
-          onChange={value=>{setUsage(value);setSelected("");setPage(1);toggle(false);}}/>}
+          onChange={value=>{setUsage(value);setFocus("all");setSelected("");setPage(1);toggle(false);}}/>}
         {!sample && usage==="business" && <button aria-expanded={reads} className={"rounded-lg border px-3 py-2 text-xs "+accent} onClick={()=>toggle(!reads)}>{reads?"收起":"查看"}集中读取、分批读取与下载</button>}
         <Range days={days} change={n => { setDays(n); setPage(1); }} />
       </div>
+      {!sample&&usage==="business"&&<div role="group" aria-label="筛选行为接口" className="flex shrink-0 flex-wrap items-center gap-2">
+        {([["all","全部接口"],["anomalies","行为异常"],["sensitive","返回过高敏数据"]] as const).map(([key,label])=>
+          <button key={key} type="button" aria-pressed={focus===key}
+            onClick={()=>{setFocus(key);setSelected("");setPage(1);}}
+            className="rounded-lg border border-slate-300 px-3 py-2 text-xs aria-pressed:border-cyan-600 aria-pressed:bg-cyan-500/10 dark:border-slate-700">
+            {label} <strong className={key==="anomalies"&&state?.data?.summary?.anomalies?"text-rose-600 dark:text-rose-300":accent}>{state?.data?.summary?.[key]?.toLocaleString()??"—"}</strong>
+          </button>)}
+        <span className={muted}>按接口去重 · 高敏响应需结合授权判断</span>
+      </div>}
       {reads && !sample && <Reads key={days} days={days} select={q=>{setSearch(q);setSelected("");setPage(1);toggle(false);}}/>}
       <p className={muted + " shrink-0 px-1 leading-5"}>{usage==="health"?"包含专用健康检查接口及共用页面上已识别的探测请求。":"业务访问不含健康检查。"}统计公网及暴露范围未知接口，包含统一 Agent 合并的访问日志，排除回放。按工作日、周末分组，优先比较近 7 天同时段，样本不足时扩至 30 天。匿名主体按 IP 统计。</p>
       {!rows?.length ? (
@@ -188,7 +211,7 @@ export function BehaviorTab({ onSelectFact, sample, initialEndpoint }: { initial
         <div className="flex min-h-0 flex-1 flex-col gap-4 lg:min-h-64 lg:flex-row">
           <div className="risk-list">
             <div className={muted + " flex items-center justify-between px-1 font-medium"}>
-              <span>接口列表（按异常次数、请求量排序）</span>
+              <span>接口列表 · {focus==="sensitive"?"高敏响应优先":"异常优先"}</span>
               <span>共 {rows[0].total.toLocaleString()} 条</span>
             </div>
             <div key={page+"-"+pageSize} aria-busy={state?.query!==query} inert={state?.query!==query} className="risk-list-scroll aria-busy:opacity-50" aria-label="接口列表" role="group">
@@ -202,6 +225,7 @@ export function BehaviorTab({ onSelectFact, sample, initialEndpoint }: { initial
                         {e.anomalies.toLocaleString()} 次异常
                       </span>
                     ) : <span className={muted}>无异常</span>}
+                    {!!e.sensitive&&<span className={muted}>高敏响应 {e.sensitive.toLocaleString()} 次</span>}
                     <span className={muted + " ml-auto tabular-nums"}>
                       <strong className="text-slate-800 dark:text-slate-200">{e.requests.toLocaleString()}</strong> 次请求
                     </span>

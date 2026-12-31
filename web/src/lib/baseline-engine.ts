@@ -95,8 +95,8 @@ export async function analyzeBaselineWindow(db:DB,start:number,replay?:Replay){
       const reasons=deviations(g.values,ref);
       const features=[...g.features];
       if(g.kind==="process"&&g.zone==="公网"&&ref.basis!=="recent"&&ref.days>=3&&ref.windows>=6&&mode!=="known"){
-        const accepted=new Set(ref.recent);
-        const seen=new Set(history.filter(h=>accepted.has(+h.at)).flatMap(h=>h.features));
+        // The query already restricts history to the admitted comparison windows.
+        const seen=new Set(history.flatMap(h=>h.features));
         const fresh=features.filter(f=>!f.startsWith("域名 ")&&!seen.has(f));
         if(fresh.length)reasons.push("该进程同期新增公网目标 "+fresh.length+" 个");
       }

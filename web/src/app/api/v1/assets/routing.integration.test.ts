@@ -90,6 +90,9 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("groups only configured API route
     const visits=await(await behavior(request("behavior?q="+host))).json();
     expect(visits.endpoints).toHaveLength(2);
     expect(visits.endpoints[0].requests).toBe(3);
+    expect(visits.summary).toEqual({all:2,anomalies:0,sensitive:0});
+    const filtered=await(await behavior(request("behavior?q="+host+"&focus=anomalies"))).json();
+    expect(filtered).toEqual({endpoints:[],summary:visits.summary});
     expect(await(await behavior(request("behavior?endpointId="+ids[1]))).json()).toMatchObject({requests:3,bytes:60});
     expect((await overview(request("overview"))).status).toBe(200);
     await prisma.attackObservation.createMany({data:["blocked","attempt","impact"].map((outcome,index)=>({
