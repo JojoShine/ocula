@@ -5,10 +5,10 @@ import { assignEndpoint,businessRule } from "./business";
 import { activeMarks,markExpression,peerInfo } from "./traffic-marks";
 import { egressSubject,flowRow } from "./flow-window";
 import { sessionHost } from "./session-host";
-import { type Dimension,type Values,step } from "./baseline-rules";
+import { type Dimension,type Values,type Traffic,step } from "./baseline-rules";
 
 type DB=Prisma.TransactionClient;
-type Visit={agentId:string;at:Date;actor:string|null;ip:string|null;sourceBasis:string;status:number|null;endpoint:string;api:string;
+type Visit={observedBy:string[];agentId:string;at:Date;actor:string|null;ip:string|null;sourceBasis:string;status:number|null;endpoint:string;api:string;
   host:string;observedPort:number;normalizedPath:string;businessId:string|null;trafficClass:string;classConfidence:string;classReason:string;
   incomplete:boolean;anonymous:boolean;download:boolean;sensitive:number;hashes:string[];bytes:number;rule:string|null;
   learningIssue:string|null;manual:boolean;uaSeen:boolean|null;clientType:string;reviewed:boolean;learnable:boolean;alerted:boolean;identitySeen:boolean|null;resumed:boolean;unsafe:boolean};
@@ -17,6 +17,8 @@ export function objectId(kind:Dimension,agent:string,subject:string,cohort:strin
 }
 function group(id:string,kind:Dimension,agentId:string,subject:string,cohort:string,label:string,businessId:string|null,zone:string){
   return {id,kind,agentId,subject,cohort,label,businessId,zone,
+    traffic:undefined as Traffic|undefined,
+    accepted:undefined as {apis:Set<string>;systems:Set<string>;sources:Set<string>;actors:Set<string>}|undefined,
     values:{} as Values,features:new Set<string>(),classification:new Set<string>(),blocks:new Set<string>(),sources:new Set<string>(),actors:new Set<string>(),
     apis:new Set<string>(),systems:new Set<string>(),hashes:new Set<string>(),peers:new Set<string>(),errors:0,linked:false};
 }
@@ -85,7 +87,7 @@ export async function collect(db:DB,start:number,replay?:{agentId:string;scope:s
   const visits=replay?.scope==="network"?[]:await db.$queryRaw<Visit[]>`
     SELECT v."agentId",v."occurredAt" at,v.actor,v.ip,v."sourceBasis",v."httpStatus" status,coalesce(i."logicalId",e.id) endpoint,
       e.method||' '||a.host||e."normalizedPath" api,a.host,e."observedPort",e."normalizedPath",e."businessId",v."trafficClass",
-      v."classConfidence",v."classReason",v."learningIssue",v."uaSeen",v."clientType",o.category IS NOT NULL AS manual,v.learnable,v.incomplete,v.anonymous,v.download,v.sensitive,v.hashes,v.bytes,v."identitySeen",v.resumed,
+      v."observedBy",v."classConfidence",v."classReason",v."learningIssue",v."uaSeen",v."clientType",o.category IS NOT NULL AS manual,v.learnable,v.incomplete,v.anonymous,v.download,v.sensitive,v.hashes,v.bytes,v."identitySeen",v.resumed,
       EXISTS(SELECT FROM jsonb_array_elements(v.alerts) x WHERE NOT EXISTS(
         SELECT FROM "FactEvidence" f JOIN "RiskFact" r ON r.id=f."factId" JOIN "RiskRule" rr ON rr.id=r."ruleId"
         WHERE f."occurredAt"=v."occurredAt" AND f."agentId"=v."agentId" AND r."endpointId"=v."endpointId"
@@ -115,6 +117,11 @@ export async function collect(db:DB,start:number,replay?:{agentId:string;scope:s
     if(business)ids.push(entry(groups,"business",v.agentId,business,cohort,names.get(business)??business,business));
     if(actor)ids.push(entry(groups,"actor",v.agentId,actor,cohort,actor));
     if(ip)ids.push(entry(groups,"ip",v.agentId,ip,cohort,ip));
+    const incomplete=v.incomplete||!v.status||v.resumed||!!v.sensitive&&!v.hashes.length;
+    const risk=v.unsafe||v.alerted||v.anonymous||v.status===401||v.status===403||unresolved.has(v.agentId+"/reading/"+actor);
+    const issue=v.learningIssue==="signal"||v.learningIssue==="field"||v.learningIssue==="finding"&&!v.reviewed;
+    const logOnly=v.observedBy.some(k=>k.startsWith("log:"))&&!v.observedBy.includes("network");
+    const legacy=!v.learningIssue&&!v.learnable&&!v.sensitive&&!v.download&&!manual&&!supported&&!v.reviewed&&!!v.status&&v.status<400;
     for(const g of ids){
       if(visits.length>20000)g.blocks.add("窗口超过处理上限，统计不完整");
       if(cohort==="unknown"||cohort==="health"){
@@ -122,18 +129,41 @@ export async function collect(db:DB,start:number,replay?:{agentId:string;scope:s
         g.classification.add(reason==="客户端与调用关系不足"?"未采集到客户端标识，缺少可匹配的调用特征":reason);
       }
       if(!classified)g.blocks.add("流量用途待核实");
-      if(v.incomplete||!v.status||v.resumed||v.sensitive&&!v.hashes.length)g.blocks.add("缺少响应、状态或完整观测");
-      if(v.unsafe||v.alerted||v.anonymous||v.status===401||v.status===403||unresolved.has(v.agentId+"/reading/"+actor))
+      if(incomplete)g.blocks.add("缺少响应、状态或完整观测");
+      if(risk)
         g.blocks.add("风险或异常访问");
-      if(v.learningIssue==="signal"||v.learningIssue==="field"||v.learningIssue==="finding"&&!v.reviewed)
+      if(issue)
         g.blocks.add("存在其他安全信号或未核实字段");
       if(cohort==="user"&&classified){
         if(!ip)g.blocks.add("缺少可信来源 IP");
         if(!v.uaSeen)g.blocks.add("缺少客户端信息");
-        if(!v.learningIssue&&!v.learnable&&!v.sensitive&&!v.download&&!manual&&!supported&&!v.reviewed&&v.status&&v.status<400)
+        if(legacy)
           g.blocks.add("历史记录缺少准入依据");
       }
       if(mark?.trust==="watch")g.blocks.add("标记为持续关注");
+      if(cohort==="user"){
+        const t=g.traffic??={values:{requests:0,bytes:0},logs:0,trusted:0,risk:0,incomplete:0,uncertain:0};
+        const trusted=classified&&ip&&v.uaSeen&&!legacy&&!logOnly;
+        const aggregate=g.kind==="business"||g.kind==="api";
+        if(logOnly){
+          t.logs++;
+          if(!aggregate)g.blocks.add("日志缺少可信身份依据");
+        }
+        if(incomplete)t.incomplete++;
+        else if(risk||issue||mark?.trust==="watch")t.risk++;
+        else if(!trusted&&(!aggregate||legacy||(!classified&&!logOnly)||(!logOnly&&(!ip||!v.uaSeen))))t.uncertain++;
+        else {
+          const sets=g.accepted??={apis:new Set<string>(),systems:new Set<string>(),sources:new Set<string>(),actors:new Set<string>()};
+          t.values.requests++;t.values.bytes+=v.bytes;
+          sets.apis.add(v.endpoint);
+          if(business)sets.systems.add(business);
+          if(trusted){
+            t.trusted++;
+            sets.sources.add(ip);
+            if(actor)sets.actors.add(actor);
+          }
+        }
+      }
       if(ip)g.sources.add(ip);
       if(actor)g.actors.add(actor);
       if(business)g.systems.add(business);
@@ -184,6 +214,12 @@ export async function collect(db:DB,start:number,replay?:{agentId:string;scope:s
       if(incomplete.has(g.agentId)||!continuous(flowTimes.get(g.agentId)??[],start))g.blocks.add("会话窗口缺失或有丢弃");
     }
     if(g.values.requests){
+      if(g.traffic&&g.accepted){
+        const t=g.traffic,sets=g.accepted;
+        t.values.apis=sets.apis.size;t.values.systems=sets.systems.size;
+        if(t.trusted){t.values.sources=sets.sources.size;t.values.actors=sets.actors.size;}
+      }
+      if(gaps.has(g.agentId)||visits.length>20000||g.blocks.has("标记为持续关注"))g.traffic=undefined;
       Object.assign(g.values,{sources:g.sources.size,actors:g.actors.size,apis:g.apis.size,systems:g.systems.size,
         sensitive:g.hashes.size,errors:g.errors*100/g.values.requests});
     }

@@ -18,12 +18,12 @@ const warn="text-amber-700 dark:text-amber-400";
 const button="rounded-lg border border-slate-200 px-3 py-2 text-xs hover:border-cyan-600 disabled:opacity-40 dark:border-slate-700";
 const states:Record<string,string>={
   waiting:"待采集",learning:"样本学习中",observe:"初期观察",basic:"正常监测",initial:"正常监测",
-  stable:"稳定监测",mature:"稳定监测",pending:"偏离待核实",blocked:"异常样本已隔离",
+  stable:"稳定监测",mature:"稳定监测",pending:"偏离待核实",blocked:"含隔离样本",
   frozen:"已暂停学习",watch:"持续观察",confirmed:"已转业务事件",recovered:"已恢复正常",
 };
 const stateFilterOptions:Record<string,string>={
   "":"全部状态",recent:"近 24 小时偏离",pending:"偏离待核实",stable:"稳定监测",learning:"样本学习中",
-  blocked:"异常样本已隔离",watch:"持续观察",frozen:"已暂停学习",confirmed:"已转业务事件",recovered:"已恢复正常",
+  blocked:"含隔离样本",watch:"持续观察",frozen:"已暂停学习",confirmed:"已转业务事件",recovered:"已恢复正常",
 };
 const actions:Record<string,string>={normal:"确认正常并纳入学习",exclude:"排除此样本",incident:"确认风险并转事件",known:"标记已知业务依赖",
   activity:"临时业务活动",watch:"持续观察，暂停学习",clear:"解除标记或活动",hours:"设置业务时段",freeze:"冻结学习",resume:"恢复学习",rebuild:"重新建立基线"};
@@ -43,7 +43,7 @@ function display(key:string,n:number){
 }
 type Named={id:string;name:string};
 type Obj={id:string;kind:Dimension;cohort:string;label:string;zone:string;latest:string;businessId:string|null;revision:number;control:Control};
-type Row=Obj&{pendingCoverage?:Reference["coverage"];recentCount:number;lastPending:string|null;pendingReason:string|null}&Pick<Reference,"eligible"|"elapsed"|"observationOnly">&{state:string;status:string;pending:number;peak:number;node:string;days:number;windows:number;period:string;blockers:string[]};
+type Row=Obj&{partial?:boolean;pendingCoverage?:Reference["coverage"];recentCount:number;lastPending:string|null;pendingReason:string|null}&Pick<Reference,"eligible"|"elapsed"|"observationOnly">&{state:string;status:string;pending:number;peak:number;node:string;days:number;windows:number;period:string;blockers:string[]};
 type List={agents:Named[];rows:Row[];counts:{recent:number;rechecking:number;objects:number;covered:number;stable:number;pending:number;learning:number;blocked:number;total:number;latest:string|null}[]};
 type Sample={observed?:NonNullable<Reference["coverage"]>&{requests:number;apis:number;bytes:number};at:string;period:string;decision:string;priority:number;features:string[];values:Values;reference:Reference;reasons:string[];blockers:string[];revision:number;incidentId:string|null};
 type Detail={obj:Obj;businesses:Named[];samples:Sample[];total:number;audit:{createdAt:string;actor:string;action:string;detailJson:{note:string;at?:string}}[]};
@@ -153,6 +153,9 @@ function Inspector({row,refresh,recent}:{row:Row;recent:boolean;refresh:()=>void
   const compared=s&&keys.some(k=>usable(s,k));
   const limited=s&&biased(s);
   const history=s?.observed;
+  const traffic=s?.reference.traffic;
+  const partial=s?.decision==="blocked"&&!!traffic?.values.requests;
+  const learning=partial||s?.decision==="ready"||s?.decision==="normal";
   const historicalOnly=limited&&s.priority>0&&s.reasons.length>0&&s.reasons.every(reason=>
     keys.some(k=>volumeMetric(k)&&reason.startsWith(metrics[k][0])));
   return <section className={panel+" space-y-5 p-4 sm:p-5"}>
@@ -163,15 +166,24 @@ function Inspector({row,refresh,recent}:{row:Row;recent:boolean;refresh:()=>void
     {error?<p role="alert">{error}</p>:!data?<p>正在读取样本…</p>:!s?<p>本页没有记录，请刷新。</p>:<>
       {data.total>12&&<Pagination compact total={data.total} page={page} pageSize={12} onPageChange={turn}/>}
       <Select disabled={paging} ariaLabel="查看历史样本" value={String(index)} onChange={v=>select(Number(v))}
-        options={data.samples.map((r,i)=>({value:String(i),label:stamp(r.at)+" 起 · "+decisions[r.decision]+" · "+r.period}))}/>
+        options={data.samples.map((r,i)=>({value:String(i),label:stamp(r.at)+" 起 · "+(r.decision==="blocked"&&r.reference.traffic?.values.requests?"部分参与学习":decisions[r.decision])+" · "+r.period}))}/>
       {paging?<p role="status">正在读取样本…</p>:<>
       <div className={"space-y-2 rounded-lg p-3.5 text-xs leading-5 "+(s.priority?"border border-amber-200 bg-amber-50/70 dark:border-amber-500/30 dark:bg-amber-500/10":"bg-slate-400/5")}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <b className={"text-sm "+(s.priority?warn:accent)}>
-            {historicalOnly?"历史偏离 · 当时的参考样本有偏差":s.priority>0?"发现异常偏离 · "+["","一般关注","重点核实","优先调查"][s.priority]:s.decision==="blocked"?"当前窗口不参与学习":!compared?"参考样本不足，暂不判断常态":"未触发偏离规则"}
+            {historicalOnly?"历史偏离 · 当时的参考样本有偏差":s.priority>0?"发现异常偏离 · "+["","一般关注","重点核实","优先调查"][s.priority]:partial?"部分请求参与流量学习":s.decision==="blocked"?"当前窗口不参与学习":!compared?"参考样本不足，暂不判断常态":"未触发偏离规则"}
           </b>
-          <span className={muted}>{decisions[s.decision]} · {s.period}</span>
+          <span className={muted}>{partial?"安全样本隔离":decisions[s.decision]} · {s.period}</span>
         </div>
+        {traffic&&<div className="space-y-1 border-t border-slate-400/25 pt-2">
+          <p>流量学习覆盖率 <strong className={accent}>{num(100*(learning?traffic.values.requests:0)/s.values.requests)}%</strong>
+            {" · "}{learning?traffic.values.requests:0} / {s.values.requests} 次请求 · 其中可信行为 {learning?traffic.trusted:0} 次</p>
+          <p className={muted}>仅日志观测 {traffic.logs} 次，缺少可信身份时仅用于业务和 API 流量统计。</p>
+          <p className={muted}>按请求排除 · 风险或字段待核实 {traffic.risk} 次 · 观测不完整 {traffic.incomplete} 次 · 依据不足 {traffic.uncertain} 次</p>
+          {!learning&&<p className={warn}>当前处置状态下，整个窗口暂不参与学习。</p>}
+          {partial&&<p>流量样本采用 {display("bytes",traffic.values.bytes)}，下表当前值保留完整观测。安全指标和行为特征仍隔离。</p>}
+          {s.reference.strict&&<p className={muted}>安全指标单独参考 {s.reference.strict.windows} 个完整准入窗口。</p>}
+        </div>}
         {limited&&<p className={warn}>同期多数窗口被隔离，少量合格样本无法代表常规流量。请求量、接口数、响应量等暂停倍数比较。</p>}
         {historicalOnly?<details><summary className="cursor-pointer">查看原始触发依据（保留历史记录）</summary>
           <p>{s.reasons.join("、")}</p></details>:s.reasons.length>0?<ul className="list-disc space-y-1 pl-4 text-slate-800 dark:text-slate-100">
@@ -181,7 +193,7 @@ function Inspector({row,refresh,recent}:{row:Row;recent:boolean;refresh:()=>void
         {s.incidentId&&<a className={"inline-block font-medium "+accent} href={"#incident="+s.incidentId}>查看关联业务事件 →</a>}
         <div className="mt-2 space-y-1 border-t border-slate-400/25 pt-2">
             <p>学习阶段 · {limited?"流量样本不足":stages[s.reference.state]} · {learningProgress(s.reference)}{!limited&&!row.control.frozen&&" · "+nextStage(s.reference)}</p>
-            {history&&<p>同类日期同期 · {history.days} 天，共 {history.total} 个有流量的完整窗口，{history.admitted} 个合格，{history.isolated} 个受隔离条件影响。</p>}
+            {history&&<p>同类日期同期 · {history.days} 天，共 {history.total} 个有流量的完整窗口，{history.admitted} 个可用于流量学习，{history.isolated} 个因隔离无法使用。</p>}
             {limited&&history&&<p>同期实测中位数包含待核实和隔离窗口，仅供对照，不作为正常基线。</p>}
             {limited&&s.blockers.length>0&&<p>{blockerHelp(s.blockers)}</p>}
             {!limited&&s.reference.basis&&s.reference.confidence&&s.reference.windows>0&&<p>
@@ -194,7 +206,7 @@ function Inspector({row,refresh,recent}:{row:Row;recent:boolean;refresh:()=>void
           <div className="mt-2 space-y-1 border-t border-slate-200/80 pt-2 text-slate-600 dark:border-slate-700/80 dark:text-slate-300">
             {s.reference.classification?.length?<p>分类依据：{s.reference.classification.join("、")}</p>:
               row.cohort==="unknown"&&<p>该历史窗口未保存分类依据，可在「行为分析 → 流量分类」查看访问记录。</p>}
-            {!!s.blockers.length&&<p className={warn}>不纳入正常基线：{s.blockers.join("、")}（{blockerHelp(s.blockers)}）</p>}
+            {!!s.blockers.length&&<p className={warn}>{partial?"部分隔离":"隔离原因"} · {s.blockers.join("、")}（{blockerHelp(s.blockers)}）</p>}
           </div>
         </details>
       </div>
@@ -280,7 +292,7 @@ export default function BaselinesTab({initialRecent=false}:{initialRecent?:boole
           系统每 5 分钟自动对比当前与历史同期波动，发现异常偏离时置顶提示（点此展开计算规则）
           {!!stats?.rechecking&&<span className={accent}> · 正在重评 {stats.rechecking} 个历史窗口</span>}
         </summary>
-        <p className="mt-1.5">学习节奏：30 分钟初期观察 → 24 小时基础监测 → 3 天初步基线 → 7 天稳定基线 → 30 个有效日成熟基线。优先对比同类日期同一小时，其次对比相同时段，样本不足时参考近期历史。同期多数流量窗口被隔离时，暂停流量倍数比较。</p>
+        <p className="mt-1.5">学习节奏：30 分钟初期观察 → 24 小时基础监测 → 3 天初步基线 → 7 天稳定基线 → 30 个有效日成熟基线。优先对比同类日期同一小时，其次对比相同时段，样本不足时参考近期历史。用户访问按请求筛选，流量按中位数、分位数和中位绝对偏差估算，安全指标只使用完整准入窗口。同期多数流量窗口被隔离时，暂停流量倍数比较。</p>
       </details>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Select ariaLabel="基线维度" value={filters.kind} onChange={kind=>changes({kind})} options={options({"":"全部维度",...dimensions})}/>
@@ -302,7 +314,7 @@ export default function BaselinesTab({initialRecent=false}:{initialRecent?:boole
               return <button key={r.id} aria-pressed={active} onClick={()=>select(r.id)}
                 className={"block w-full space-y-2 rounded-lg border p-3 text-left hover:border-cyan-600 "+(active?"border-cyan-600 bg-cyan-500/5":"border-slate-200 dark:border-slate-800")}>
                 <span className={"flex items-center justify-between gap-2 "+muted}><span>{dimensions[r.kind]} · {category(r)||"资源指标"}</span>
-                  <span className={r.peak?warn:accent}>{states[r.status]}{r.pending>0&&" · "+(filters.state==="recent"?r.recentCount:r.pending)+" 窗口"}</span></span>
+                  <span className={r.peak?warn:accent}>{r.status==="blocked"&&r.partial?"部分参与学习":states[r.status]}{r.pending>0&&" · "+(filters.state==="recent"?r.recentCount:r.pending)+" 窗口"}</span></span>
                 <strong className="flex items-center justify-between gap-2"><span className="line-clamp-2 break-all">{r.label}</span><ChevronRight className="shrink-0" size={16}/></strong>
                 {!!r.lastPending&&<span className={"block text-xs leading-5 "+(r.peak>=2?"font-semibold text-rose-700 dark:text-rose-300":warn)}>
                   {r.peak>0&&"最高等级 · "+["","一般关注","重点核实","优先调查"][r.peak]+" · "}最近偏离 {stamp(r.lastPending)} · {limited&&r.pendingCoverage?`同期仅 ${r.pendingCoverage.admitted}/${r.pendingCoverage.total} 个窗口合格，原判断需复核`:r.pendingReason||"核对样本"}

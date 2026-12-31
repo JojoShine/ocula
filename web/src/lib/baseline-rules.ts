@@ -12,7 +12,13 @@ export const controlSchema=z.object({
 export type Control=z.infer<typeof controlSchema>;
 export const valuesSchema=z.record(z.number().finite());
 export type Values=z.infer<typeof valuesSchema>;
+export const trafficSchema=z.object({
+  values:valuesSchema,logs:z.number(),trusted:z.number(),risk:z.number(),incomplete:z.number(),uncertain:z.number(),
+});
+export type Traffic=z.infer<typeof trafficSchema>;
 export const referenceSchema=z.object({
+  traffic:trafficSchema.optional(),
+  strict:z.object({basis:z.enum(["hour","band","recent"]),windows:z.number(),early:z.boolean()}).optional(),
   coverage:z.object({total:z.number(),days:z.number(),admitted:z.number(),isolated:z.number()}).optional(),
   days:z.number(),windows:z.number(),state:z.enum(["waiting","learning","observe","basic","initial","stable","mature"]),
   classification:z.array(z.string()).optional(),
@@ -51,7 +57,7 @@ export function periodAt(ms:number,c:Control){
   const prefix=activeMode(c,ms)==="activity"?"活动 · "+c.name:calendar(ms);
   return prefix+" · "+(band?"业务时段":hour<6||hour>=22?"夜间":"非工作时段")+(c.start===undefined?" · "+hour+" 时":" · 自定义");
 }
-export type History={at:Date;decision:string;values:Values;features:string[]};
+export type History={at:Date;decision:string;values:Values;features:string[];traffic?:Traffic};
 function quantile(v:number[],q:number){
   const offset=(v.length-1)*q,i=Math.floor(offset);
   return v[i]+((v[i+1]??v[i])-v[i])*(offset-i);
@@ -93,6 +99,21 @@ export function reference(history:History[],at:number,control:Control,span:numbe
   return summarize(rows.filter(h=>selected.has(+h.at)),plan.info);
 }
 
+// Only the volume metrics use filtered requests. Keep security statistics and
+// feature history on the fully admitted plan, even when it covers a different period.
+export function trafficReference(strict:Reference,rows:History[],plan:ReturnType<typeof referencePlan>){
+  const selected=new Set(plan.times);
+  const volumes=rows.filter(h=>selected.has(+h.at)).map(h=>({
+    ...h,features:[],values:h.traffic?.values??h.values,
+  }));
+  const ref=summarize(volumes,plan.info);
+  ref.usual=strict.usual;
+  ref.strict={basis:strict.basis??"recent",windows:strict.windows,early:strict.state==="observe"};
+  for(const k of Object.keys(ref.metrics))if(!volumeMetric(k))delete ref.metrics[k];
+  for(const [k,v] of Object.entries(strict.metrics))if(!volumeMetric(k))ref.metrics[k]=v;
+  return ref;
+}
+
 export function summarize(rows:History[],info:ReturnType<typeof referencePlan>["info"]):Reference{
   const stats:Reference["metrics"]={};
   const popularity=new Map<string,number>();
@@ -101,7 +122,15 @@ export function summarize(rows:History[],info:ReturnType<typeof referencePlan>["
     if(!Object.hasOwn(metrics,k))continue;
     const valid=rows.filter(h=>h.values[k]!==undefined);
     const v=valid.map(h=>h.values[k]).sort((a,b)=>a-b);
-    stats[k]={low:quantile(v,.1),median:quantile(v,.5),high:quantile(v,.9),n:v.length,days:new Set(valid.map(h=>localDay(+h.at))).size};
+    const median=quantile(v,.5);
+    let high=quantile(v,.9);
+    if(volumeMetric(k)&&v.length>=6){
+      const mad=quantile(v.map(n=>Math.abs(n-median)).sort((a,b)=>a-b),.5);
+      // Bound the influence of a single burst on P90 in small samples.
+      if(mad>0)high=Math.min(high,median+4.5*mad);
+      else if(v.filter(n=>n>median).length===1)high=median;
+    }
+    stats[k]={low:quantile(v,.1),median,high,n:v.length,days:new Set(valid.map(h=>localDay(+h.at))).size};
   }
   return {...info,
     metrics:stats,usual:[...popularity].sort((a,b)=>b[1]-a[1]).slice(0,16).map(([k])=>k),
@@ -118,7 +147,8 @@ export function volumeMetric(key:string){
 }
 export function metricReady(b:Reference["metrics"][string],ref:Reference,key:string){
   if(volumeMetric(key)&&biasedTraffic(ref.coverage))return false;
-  return b.n>=6&&(ref.basis==="recent"||b.days>=3);
+  const basis=!volumeMetric(key)&&ref.strict?ref.strict.basis:ref.basis;
+  return b.n>=6&&(basis==="recent"||b.days>=3);
 }
 
 export function sparseErrors(values:Values){
@@ -128,12 +158,14 @@ export function sparseErrors(values:Values){
 
 export function deviations(values:Values,ref:Reference){
   const reasons:string[]=[];
-  const recent=ref.basis==="recent",early=ref.state==="observe";
+
   for(const [key,n] of Object.entries(values)){
     // A single missed request can otherwise look like a 100-point outage.
     if(key==="errors"&&sparseErrors(values))continue;
     const b=ref.metrics[key],spec=metrics[key];
     if(!b||!spec||!metricReady(b,ref,key)||n<spec[2]||n<=b.high)continue;
+    const strict=!volumeMetric(key)?ref.strict:undefined;
+    const recent=(strict?.basis??ref.basis)==="recent",early=strict?.early??(ref.state==="observe");
     const factor=early?8:recent?6:key==="requests"?5:4;
     if(spec[1]==="%"?n-b.median<(early?25:recent?15:10):n<Math.max(1,b.median)*factor)continue;
     reasons.push(spec[0]+(b.median>0?"达到参考中位数的 "+(n/b.median).toFixed(1)+" 倍":"从参考中位数 0 升高"));

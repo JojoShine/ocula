@@ -65,7 +65,7 @@ export async function GET(req:Request){
         FROM "BaselineSample" WHERE decision='pending' GROUP BY 1
       ),
       entries AS (
-        SELECT o.*,s.decision,s.reasons,s.blockers,s.priority,s.period,s.reference->>'state' stage,
+        SELECT o.*,s.decision,coalesce((s.reference#>>'{traffic,values,requests}')::int,0)>0 AS partial,s.reasons,s.blockers,s.priority,s.period,s.reference->>'state' stage,
           (s.reference->>'days')::int days,(s.reference->>'windows')::int windows,
           (s.reference->>'elapsed')::float8 elapsed,(s.reference->>'eligible')::int eligible,
           (s.reference->>'observationOnly')::boolean "observationOnly",s.reference->>'basis' basis,s.reference->>'confidence' confidence,

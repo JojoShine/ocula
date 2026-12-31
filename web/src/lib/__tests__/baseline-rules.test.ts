@@ -85,3 +85,11 @@ it("separates quarantined volume bias from independent signals and normal pendin
   expect(deviations(current,{...ref,coverage:{...coverage,isolated:0}})).toHaveLength(3);
   expect(deviations(current,{...ref,coverage:{...coverage,admitted:35,isolated:35}})).toHaveLength(3);
 });
+
+it("bounds a single volume outlier even when the median absolute deviation is zero",()=>{
+  for(const counts of [[10,10,10,10,10,5000],[9,10,10,11,12,5000]]){
+    const r=reference(prior(at,6).map((h,i)=>({...h,values:{requests:counts[i]}})),at,{},30);
+    expect(r.metrics.requests.high).toBeLessThan(20);
+    expect(deviations({requests:400},r)).toHaveLength(1);
+  }
+});
