@@ -1,5 +1,6 @@
 "use client";
 
+import {RequestPath} from "./RequestPath";
 import { samePageScope } from "@/lib/pagination";
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, ChevronRight, History, RefreshCw } from "lucide-react";
@@ -78,6 +79,7 @@ function Timeline({item,onFact,refresh}:{item:IncidentDetail;onFact:Props["onFac
               {s.endpoints.map(path=><code key={path} className="block break-all text-xs">{path}</code>)}
             </div>
           </details>}
+          {onFact&&(s.kind==="traffic"||s.kind==="risk")&&<RequestPath signal={s.id}/>}
           {onFact && (s.kind==="external"||s.kind==="gateway") && !s.endedAt && <PendingExternal group={s.sourceId} refresh={refresh}/>}
           {onFact && s.kind==="risk" && (s.review?.canOpen??!s.endedAt) && <button className={link} onClick={()=>onFact(s.sourceId)}>查看风险事实<ArrowRight size={14}/></button>}
         </>}

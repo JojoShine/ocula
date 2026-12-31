@@ -91,7 +91,17 @@ export const EphemeralRawSchema = z.object({
 });
 export type EphemeralRaw = z.infer<typeof EphemeralRawSchema>;
 
+const duration=z.number().int().min(0).max(86400000);
+const correlation=z.string().regex(/^[0-9a-f]{64}$/);
+const target=z.object({ip:z.string().ip(),port:z.number().int().min(1).max(65535)}).strict();
+export const requestPathSchema=z.object({
+  requestKey:correlation.optional(),traceKey:correlation.optional(),durationMs:duration.optional(),
+  target:target.optional(),attempts:z.array(target.extend({durationMs:duration.optional(),
+    status:z.number().int().min(100).max(599).optional()})).max(8).optional(),partial:z.boolean().optional(),
+}).strict();
+
 export const IngestEventSchema = z.object({
+  requestPath:requestPathSchema.optional(),
   capturePort:z.number().int().min(1).max(65535).optional(),
   packetRouteId:z.string().min(1).max(100).optional(),
   hasBusiness: z.boolean().optional(),

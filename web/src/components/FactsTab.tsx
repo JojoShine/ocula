@@ -1,5 +1,6 @@
 "use client";
 
+import {RequestPath} from "./RequestPath";
 import {SourceBlock} from "./SourceBlock";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -1106,6 +1107,7 @@ export function FactsTab({
                               </span>
                             )}
                             {(ev.webSource||ev.sourceIp)&&<span className="break-all font-mono">来源 IP {ev.webSource?.ip??ev.sourceIp}</span>}
+                            {ev.visitId&&<RequestPath visit={ev.visitId}/>}
                             {ev.webSource?.mode==="unverified"&&<span>来源待核实</span>}
                             {ev.webSource&&<SourceBlock key={ev.id} source={ev.webSource} reason={detail.rule.name+" · "+detail.asset.host}/>}
                             {ev.actorHash && (

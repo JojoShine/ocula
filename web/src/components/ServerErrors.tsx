@@ -1,5 +1,6 @@
 "use client";
 
+import {RequestPath} from "./RequestPath";
 import {useEffect,useRef,useState} from "react";
 import {ChevronDown,CircleAlert,X} from "lucide-react";
 import type {ErrorReport,ErrorVisits} from "@/app/api/v1/workbench/errors/route";
@@ -43,6 +44,7 @@ function Records({ep,query}:{ep:ErrorReport["items"][number];query:string}){
         <span className={muted}>{v.network?(v.log?"网络与日志已合并":"网络采集"):v.log?"访问日志":"访问摘要"} · {v.bytes.toLocaleString()} B</span>
         {v.folded&&<span className={muted}>双源配对 · 请求统计已剔除本条日志</span>}
         {v.paired&&<span className={muted}>双源配对 · 按本条网络记录计数</span>}
+        <RequestPath visit={v.id}/>
         {v.packet?<button className={"ml-auto "+link} aria-expanded={opened===v.id} onClick={()=>open(opened===v.id?"":v.id)}>{opened===v.id?"收起报文":v.packet.fullRaw?"查看完整报文":"查看本次报文"}</button>
           :<span className={"ml-auto "+muted}>{v.log&&!v.network?"日志未提供正文":"本次未留存报文或已过期"}</span>}
       </div>

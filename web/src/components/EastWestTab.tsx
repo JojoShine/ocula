@@ -1,5 +1,6 @@
 "use client";
 
+import {RequestPath} from "./RequestPath";
 import {useEffect,useRef,useState} from "react";
 import dynamic from "next/dynamic";
 import {ArrowRight,RefreshCw} from "lucide-react";
@@ -148,6 +149,7 @@ export default function EastWestTab({onConfigure}:{onConfigure:(id:string)=>void
               <p>近 7 天首次观察 {stamp(r.first)} · {r.groups} 个会话分组 · 5 分钟发送峰值 {bytes(r.peak)} · 可学习窗口 {r.learned} 个 {r.domain&&" · "+r.domain}</p>
               {r.note&&<p>{stamp(r.updated)} · {r.note}</p>}
             </details>
+            {r.protocol==="TCP"&&<RequestPath relation={r} days={days}/>}
             {!readOnly&&<div className="flex flex-wrap items-center gap-2">
               <MarkButton target={r} label="标记归属" refresh={reload}/><Policy r={r} done={reload}/>
             </div>}

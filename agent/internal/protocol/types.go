@@ -159,6 +159,7 @@ type PassiveHTTP struct {
 
 // IngestEvent aligns 1:1 with web/src/lib/protocol.ts IngestEventSchema.
 type IngestEvent struct {
+	RequestPath           *RequestPath       `json:"requestPath,omitempty"`
 	CapturePort           uint16             `json:"capturePort,omitempty"`
 	PacketRouteID         string             `json:"packetRouteId,omitempty"`
 	Quality               *VisitQuality      `json:"quality,omitempty"`

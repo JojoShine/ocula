@@ -1,5 +1,6 @@
 "use client";
 
+import {RequestPath} from "./RequestPath";
 import {useEffect,useRef,useState} from "react";
 import {ArrowUpRight,X} from "lucide-react";
 import type {BusinessRecords} from "@/app/api/v1/workbench/business/route";
@@ -64,7 +65,7 @@ export function BusinessDrilldown({scope,close,onFact}:{scope:BusinessScope;clos
             <time>{stamp(v.occurredAt)}</time>
             <b className={(v.httpStatus??0)>=400?"text-rose-600 dark:text-rose-300":""}>HTTP {v.httpStatus??"—"}</b>
             <span className={muted}>{v.bytes.toLocaleString()} B</span>
-            <button className={link+" ml-auto"} onClick={()=>show(v.endpoint)}>接口全部访问记录<ArrowUpRight size={14}/></button>
+            <RequestPath visit={v.id}/><button className={link+" ml-auto"} onClick={()=>show(v.endpoint)}>接口全部访问记录<ArrowUpRight size={14}/></button>
           </div>
           <Path ep={v.endpoint}/>
           <button className={link} aria-expanded={opened===v.id} onClick={()=>expand(opened===v.id?"":v.id)}>

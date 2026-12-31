@@ -1,4 +1,4 @@
-# Ocula Windows 统一探针 0.6.1 · x64 试用版
+# Ocula Windows 统一探针 0.6.2 · x64 试用版
 
 这是独立的 Windows 服务。请先使用配套版本的 Ocula Web，旧版控制台无法识别 IIS 验证结果和 Windows 事件。每台主机单独生成安装码或统一 Agent Token。不要复用 Linux 节点的 Token。
 

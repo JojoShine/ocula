@@ -63,4 +63,4 @@ export function attackTrace(event:IngestEvent,agentId:string|null,trusted?:strin
   return {sourceIp,sourceBasis,trace};
 }
 
-export type Trace=Partial<ReturnType<typeof attackTrace>["trace"]>;
+export type Trace={visitId?:string}&Partial<ReturnType<typeof attackTrace>["trace"]>;

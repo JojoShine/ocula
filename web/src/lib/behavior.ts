@@ -1,3 +1,4 @@
+import {visitHop} from "./visit-hop";
 import { comparable,learningGate } from "./baseline-admission";
 import {fieldTypes} from "./field-threshold";
 import { apiPeers } from "./api-routing";
@@ -90,6 +91,7 @@ export async function recordVisit({ endpointId, agentId, event, findings, path, 
       downloadResponse(event.method,event.statusCode,path,event.responseContentType??"");
     const values = {
       ...unified?.backend,
+      hops:unified?visitHop(event,unified.source):undefined,
       download,
       passwordCheck:unified?.source==="network" && event.hasPacket ? event.passwordCheck : undefined,
       occurredAt: end, fingerprint, actor, ...quality,

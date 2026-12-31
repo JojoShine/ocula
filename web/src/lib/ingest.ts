@@ -1,3 +1,4 @@
+import {visitHop} from "./visit-hop";
 import reviewedSites from "./reviewed-sites.json";
 import { BULK_MIN, isBulkRule, responsePhones } from "./bulk-evidence";
 import { resolveProxyRoute } from "./proxy-routes";
@@ -1371,8 +1372,8 @@ export async function ingestEvents(
       const match = eligible
         ? await findOverlap(db, agentId, existingEndpoint?.id, event, source, host, observedPort, method, normalizedPath, scope,asset.id)
         : null;
-      if (match && source !== "network") {
-        await db.apiVisit.update({where:{id:match.id},data:{observedBy:{push:source},
+      if (match && source && source !== "network") {
+        await db.apiVisit.update({where:{id:match.id},data:{observedBy:{push:source},hops:visitHop(event,source),
           ...(!match.ip&&event.quality?.peerIp&&{ip:event.quality.peerIp,peerIp:event.quality.peerIp,sourceBasis:"peer"})}});
         return null;
       }

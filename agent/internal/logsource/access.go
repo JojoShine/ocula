@@ -69,6 +69,7 @@ func newAccessParser(source protocol.LogCollection) (accessParser, error) {
 }
 
 func (p accessParser) parse(line string) (protocol.IngestEvent, string) {
+	var trace *protocol.RequestPath
 	var timeText, method, target, request, host, status, size, format, ua, remote string
 	switch {
 	case strings.HasPrefix(line, "{"):
@@ -103,6 +104,8 @@ func (p accessParser) parse(line string) (protocol.IngestEvent, string) {
 		size = get("bytes", "body_bytes_sent", "bytes_sent", "response_bytes")
 		ua = get("userAgent", "http_user_agent", "user_agent")
 		_ = json.Unmarshal(fields["remote_addr"], &remote)
+		trace = nginxPath(get("requestId", "request_id", "http_x_request_id", "requestId"), get("traceparent", "http_traceparent", "traceparent"),
+			get("upstream", "upstream_addr", "upstream"), get("upstreamStatus", "upstream_status"), get("upstreamTime", "upstream_response_time"), get("requestTime", "request_time", "rt"))
 		format = "json"
 	case p.pattern != nil:
 		parts := p.pattern.FindStringSubmatch(line)
@@ -122,6 +125,7 @@ func (p accessParser) parse(line string) (protocol.IngestEvent, string) {
 		size = firstField(fields, "body_bytes_sent", "bytes_sent")
 		ua = fields["http_user_agent"]
 		remote = fields["remote_addr"]
+		trace = nginxPath(firstField(fields, "request_id", "http_x_request_id"), fields["http_traceparent"], fields["upstream_addr"], fields["upstream_status"], fields["upstream_response_time"], fields["request_time"])
 		format = "nginx"
 	default:
 		if parts := combinedAccess.FindStringSubmatch(line); parts != nil {
@@ -135,6 +139,7 @@ func (p accessParser) parse(line string) (protocol.IngestEvent, string) {
 			format = "combined"
 		} else if fields := strings.Fields(line); len(fields) == 6 && strings.HasPrefix(fields[4], "upstream=") && strings.HasPrefix(fields[5], "rt=") {
 			timeText, method, target, status = fields[0], fields[1], fields[2], fields[3]
+			trace = nginxPath("", "", strings.TrimPrefix(fields[4], "upstream="), "", "", strings.TrimPrefix(fields[5], "rt="))
 			format = "haian_dedicated"
 		}
 	}
@@ -183,8 +188,9 @@ func (p accessParser) parse(line string) (protocol.IngestEvent, string) {
 		}
 	}
 	return protocol.IngestEvent{
-		Quality:    quality,
-		OccurredAt: occurredAt.UTC().Format(time.RFC3339Nano), Host: authority,
+		RequestPath: trace,
+		Quality:     quality,
+		OccurredAt:  occurredAt.UTC().Format(time.RFC3339Nano), Host: authority,
 		Method: method, RawPath: path, NormalizedPath: path, StatusCode: code, ResponseBytes: int(count),
 		AuthType: protocol.AuthTypeNone, Findings: []protocol.IngestFinding{},
 		MaskedRequest: protocol.MaskedRequest{QueryKeys: []string{}, HeaderKeys: []string{}},

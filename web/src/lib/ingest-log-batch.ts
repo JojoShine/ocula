@@ -17,6 +17,7 @@ export async function ingestLogBatch(
     return { status: "invalid" } as const;
   }
   const metadata = events.map((event): IngestEvent => ({
+    ...(unified&&event.requestPath&&{requestPath:event.requestPath}),
     occurredAt: event.occurredAt,
     host: event.host === "unknown.invalid" ? `${agentId}.unattributed.invalid` : event.host,
     method: event.method, rawPath: event.normalizedPath, normalizedPath: event.normalizedPath,

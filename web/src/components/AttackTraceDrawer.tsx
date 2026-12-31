@@ -1,5 +1,6 @@
 "use client";
 
+import {RequestPath} from "./RequestPath";
 import {useEffect,useRef,useState,type ReactNode} from "react";
 import {ArrowRight, Globe2, Network, Server, ShieldCheck, X} from "lucide-react";
 import {apiFetch,formatDateTime} from "@/lib/ui-types";
@@ -99,6 +100,7 @@ export function AttackTraceDrawer(p:Props) {
               <Field name="证据覆盖">{p.coverage}</Field>
               <Field name="命中规则">{p.rule}</Field>
               <Field name="命中位置">{t.locations?.join("、")||null}</Field>
+              {t.visitId&&<Field name="关联访问"><RequestPath visit={t.visitId}/></Field>}
               <Field name="Request ID">{t.requestId}</Field>
               <Field name="Trace ID">{t.traceId}</Field>
               {t.captureId && <Field name="采集请求 ID">{t.captureId}</Field>}

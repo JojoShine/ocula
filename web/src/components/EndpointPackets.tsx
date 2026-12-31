@@ -1,5 +1,6 @@
 "use client";
 
+import {RequestPath} from "./RequestPath";
 import {useEffect,useRef,useState} from "react";
 import {healthEndpoint} from "@/lib/endpoint-kind";
 import {missingLabels} from "@/lib/packet-state";
@@ -226,7 +227,7 @@ export function EndpointPackets({endpoint,close,compareFact,initialVisits}:Props
               {row.passwordCheck==="common"?"弱口令命中":"疑似过短"}</span>}
             <span className="ml-auto text-cyan-700 dark:text-cyan-400">{"state" in row?labels[row.state]:row.link?"有报文 · "+row.link.rule:row.observedBy.includes("network")?"旁路访问摘要":row.observedBy.length?"日志摘要":"访问摘要"} · {selected===row.id?"收起":"展开"}</span>
           </button>
-          {selected===row.id&&<div className="border-t border-slate-200 p-4 dark:border-slate-800"><PacketDetail row={row} url={url} endpoint={endpoint}/></div>}
+          {selected===row.id&&<div className="border-t border-slate-200 p-4 dark:border-slate-800">{"observedBy" in row&&<div className="mb-3"><RequestPath visit={row.id}/></div>}<PacketDetail row={row} url={url} endpoint={endpoint}/></div>}
         </div>)}
         </PageViewport>
         <Pagination compact label="接口报文分页" page={paging?page:data.page} total={data.filtered??data.counts[data.view]} pageSize={data.pageSize??pageSize} pageSizeOptions={[10,20,50]}

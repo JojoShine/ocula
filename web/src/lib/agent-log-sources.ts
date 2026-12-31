@@ -10,6 +10,8 @@ const logCollectionOptions = z.object({
   startAtEnd: z.boolean().default(true),
   nginxFormat: z.string().trim().min(1).max(2048).optional(),
   jsonFields: z.object({
+    requestId:fieldName.optional(),traceparent:fieldName.optional(),upstream:fieldName.optional(),
+    upstreamStatus:fieldName.optional(),upstreamTime:fieldName.optional(),requestTime:fieldName.optional(),
     timestamp: fieldName.optional(), method: fieldName.optional(), path: fieldName.optional(),
     request: fieldName.optional(), host: fieldName.optional(), status: fieldName.optional(), bytes: fieldName.optional(),
   }).strict().optional(),

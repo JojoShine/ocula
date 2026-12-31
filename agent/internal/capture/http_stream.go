@@ -458,6 +458,12 @@ func (r *HTTPStreamReassembler) tryParseFlowLocked(flow *tcpFlow, now time.Time)
 			IncludeEphemeralRaw: includeRaw,
 			Truncated:           headReq.truncated || resTruncated,
 		})
+		path := protocol.NewRequestPath(headReq.headers.Get("X-Request-Id"), headReq.headers.Get("Traceparent"))
+		path.Target = &protocol.PathTarget{IP: serverEP.ipString(), Port: serverEP.port}
+		if elapsed <= 86400000 {
+			path.DurationMS = &elapsed
+		}
+		ev.RequestPath = &path
 		passive, packets, revision, managed := reportingScope(r.cfg, headReq, serverEP.port)
 		// A forwarded Host alone cannot identify a backend route.
 		if r.cfg.Reporting != nil && !headReq.encodedPath && strings.EqualFold(headReq.authority, headReq.host) {

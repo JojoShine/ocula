@@ -83,7 +83,23 @@ model ApiEndpoint {
   @@index([lastSeenAt])
 }
 
+model VisitHop {
+  visitId String
+  visit ApiVisit @relation(fields:[visitId], references:[id], onDelete:Cascade)
+  source String
+  at DateTime
+  requestKey String?
+  traceKey String?
+  data Json
+
+  @@id([visitId,source])
+  @@index([requestKey,at])
+  @@index([traceKey,at])
+  @@index([at])
+}
+
 model ApiVisit {
+  hops VisitHop[]
   backendPath String?
   backendPort Int?
   proxyRouteId String?

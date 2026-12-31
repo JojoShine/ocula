@@ -105,6 +105,6 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1"&&process.env.OCULA_TEST_WINDOWS_PA
   expect(response.status).toBe(200);
   const {createHash}=await import("node:crypto");
   expect(createHash("sha256").update(new Uint8Array(await response.arrayBuffer())).digest("hex")).toBe(sha256);
-  await send("win-0.6.1");
+  await send("win-0.6.2");
   expect((await poll(sha256)).status).toBe(204);
 });

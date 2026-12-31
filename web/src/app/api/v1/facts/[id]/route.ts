@@ -177,7 +177,7 @@ export async function GET(
         ? ev.visitId?"uncollected":"external" : missingPacketState(meta, vault?.expiresAt,
         summaries.get(ev.id)?.hasSummary || ev.agent?.mode !== "unified");
       return {
-        id: ev.id, occurredAt: ev.occurredAt, httpStatus: ev.httpStatus, authType: ev.authType,
+        id: ev.id, visitId:ev.visitId, occurredAt: ev.occurredAt, httpStatus: ev.httpStatus, authType: ev.authType,
         actorHash: ev.actorHash, sourceIp: ev.sourceIp, webSource:sources.source(fact.asset.host,ev), agent: ev.agent,
         matchedDataTypes: ev.matchedDataTypes, matchedPaths: ev.matchedPaths, matchedCount: ev.matchedCount,
         ...(bulk && {bulk:{windowed:fact.rule.code==="BEHAVIOR_DISTINCT",

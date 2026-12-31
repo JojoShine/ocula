@@ -475,3 +475,19 @@ func TestHTTPStreamEphemeralRawIndependentOfPassiveHTTPHost(t *testing.T) {
 		t.Fatalf("expected unredacted Authorization header, got %+v", ev.EphemeralRaw.RequestHeaders)
 	}
 }
+
+func TestRequestPathOnOrdinaryVisit(t *testing.T) {
+	sink := newMemorySink()
+	r := NewHTTPStreamReassembler(StreamConfig{Ports: []uint16{3218}}, sink)
+	req := "GET /api/items HTTP/1.1\r\nHost: www.example.test\r\nX-Request-ID: 1234567890abcdef\r\nTraceparent: 00-1234567890abcdef1234567890abcdef-1234567890abcdef-01\r\n\r\n"
+	res := "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+	r.ProcessPacket(buildEthIPv4TCPFrame("192.0.2.11", "192.0.2.12", 55000, 3218, 1000, 0x18, []byte(req), 0))
+	r.ProcessPacket(buildEthIPv4TCPFrame("192.0.2.12", "192.0.2.11", 3218, 55000, 5000, 0x18, []byte(res), 0))
+	if len(sink.events) != 1 {
+		t.Fatalf("got %d events", len(sink.events))
+	}
+	p := sink.events[0].RequestPath
+	if p == nil || p.Target == nil || p.Target.IP != "192.0.2.12" || p.Target.Port != 3218 || p.DurationMS == nil || len(p.RequestKey) != 64 || len(p.TraceKey) != 64 {
+		t.Fatalf("unexpected path: %+v", p)
+	}
+}

@@ -367,6 +367,9 @@ export function LogSourcesPanel({
                   <Input value={nginxFormat} maxLength={2048} placeholder="$time_iso8601 $request_method $uri $status"
                     onChange={(event) => { setNginxFormat(event.target.value); invalidateVerification(); }} />
                 </label>
+                <p className="text-xs leading-5 text-slate-500 dark:text-slate-400">
+                  链路溯源需要日志实际记录 $upstream_addr。可同时记录 $request_id、$upstream_status、$request_time 和 $upstream_response_time。模板须与网关格式一致，平台不会改写 Nginx 配置。
+                </p>
                 <label className="block space-y-1">
                   <span>JSON 字段映射（选填）</span>
                   <Textarea value={jsonFields} rows={2} maxLength={1000}

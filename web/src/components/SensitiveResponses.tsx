@@ -1,5 +1,6 @@
 "use client";
 
+import {RequestPath} from "./RequestPath";
 import {useEffect,useRef,useState} from "react";
 import {Fingerprint,X} from "lucide-react";
 import type {SensitivePage} from "@/app/api/v1/businesses/sensitive/route";
@@ -87,7 +88,8 @@ export default function SensitiveResponses({at,expected,demo,close,onFact}:Props
                 {v.sensitiveTypes.length?v.sensitiveTypes.map(t=><span key={t} className="rounded bg-violet-500/10 px-2 py-1 text-violet-700 dark:text-violet-300">{getDataTypeLabel(t)}</span>):<span className={muted}>本次未记录具体类型</span>}
                 {!v.risks.length&&<span className={muted}>无关联风险</span>}
                 {v.risks.map(r=><button key={r.id} className={action} onClick={()=>{close();onFact?.(r.id);}}>{r.name}{!demo && " · "+(FACT_STATUS_LABEL[r.status]??r.status)}</button>)}
-                {v.packet?<button className={"ml-auto "+action} aria-expanded={expanded===v.id}
+                {!demo&&<RequestPath visit={v.id}/>}
+              {v.packet?<button className={"ml-auto "+action} aria-expanded={expanded===v.id}
                   onClick={()=>expand(expanded===v.id?"":v.id)}>{expanded===v.id?"收起报文":"查看报文"}</button>:demo?<button className={"ml-auto "+action} onClick={()=>{close();onFact?.(ep.id);}}>查看模拟报文</button>:<span className={"ml-auto "+muted}>无可用报文</span>}
               </div>
               {expanded===v.id&&v.packet&&<div className="rounded-lg border border-slate-200 p-3 text-xs dark:border-slate-800">

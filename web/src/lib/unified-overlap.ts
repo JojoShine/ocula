@@ -43,7 +43,12 @@ export async function findOverlap(tx: Prisma.TransactionClient, agentId: string,
   scope?: CaptureScope,assetId?:string): Promise<Observation | null> {
   const second = Math.floor(Date.parse(event.occurredAt)/1000)*1000;
   const network = source === "network";
+  const {requestKey,traceKey}=event.requestPath??{};
+  const conflicts:Prisma.VisitHopWhereInput[]=[];
+  if(requestKey)conflicts.push({requestKey:{not:requestKey}});
+  if(traceKey)conflicts.push({traceKey:{not:traceKey}});
   const where: Prisma.ApiVisitWhereInput = {
+    ...(conflicts.length&&{hops:{none:{OR:conflicts}}}),
     ...(event.sourceIp&&{OR:[{ip:null},{ip:event.sourceIp}]}),
     agentId, httpStatus:event.statusCode, bytes:event.responseBytes,
     occurredAt:{gte:new Date(second),lt:new Date(second+1000)},
