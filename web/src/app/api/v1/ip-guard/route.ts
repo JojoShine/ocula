@@ -2,7 +2,7 @@ import {randomBytes} from "node:crypto";
 import {z} from "zod";
 import {requireAdminSession, requireReadSession,jsonError} from "@/lib/api-auth";
 import prisma from "@/lib/prisma";
-import {active,address,candidates,digest,eligible,guardBody,localEntry,online,policy,protectedIP} from "@/lib/ip-guard";
+import {active,address,candidates,digest,eligible,guardBody,localEntry,online,policyReceipts,protectedIP} from "@/lib/ip-guard";
 import {buildPaginationMeta} from "@/lib/pagination";
 
 const send=(body:unknown)=>Response.json(body,{headers:{"Cache-Control":"no-store"}});
@@ -69,7 +69,12 @@ export async function GET(req:Request){
     ?allSources.slice((sourcePagination.page-1)*sourcePagination.pageSize,sourcePagination.page*sourcePagination.pageSize)
     :allSources;
   const mappedSites=sites.map(({applied,bindings,...site})=>{
-    const {revision}=policy(site.entries,now);
+    const {current:{revision},lookup}=policyReceipts(site.entries,now);
+    const receipts=(bindings.length?bindings:[{applied,nginxApplied:null}]).map(b=>{
+      const full=lookup(b.applied);
+      const nginx=full??lookup(b.nginxApplied);
+      return {full:full&&new Set(full.map(e=>e.ip)),nginx:nginx&&new Set(nginx.map(e=>e.ip))};
+    });
     const nodes=bindings.map(b=>({id:b.agentId,windows:b.agent.version?.startsWith("win-")??false,name:b.agent.name,lastSync:b.lastSync,
       online:ready(b,now),firewall:b.firewall,firewallIssue:b.firewallIssue,
       nginxSynced:b.nginxApplied===revision||b.applied===revision,synced:b.applied===revision}));
@@ -80,7 +85,11 @@ export async function GET(req:Request){
     const entries=entryPagination
       ?site.entries.slice((entryPagination.page-1)*entryPagination.pageSize,entryPagination.page*entryPagination.pageSize)
       :isTarget?site.entries:[];
-    const base={...site,entries,entryCount,...(entryPagination&&{entryPagination})};
+    const base={...site,entries:entries.map(e=>({...e,
+      synced:receipts.every(r=>!!r.full?.has(e.ip)),
+      nginxSynced:receipts.every(r=>!!r.nginx?.has(e.ip)),
+    })),entryCount,...(entryPagination&&{entryPagination}),
+      canAppend:receipts.every(r=>!!r.full),canAppendNginx:receipts.every(r=>!!r.nginx)};
     if(!nodes.length)return {...base,nodes,online:online(site.lastSync,now),synced:applied===revision};
     return {...base,nodes,windows:nodes.some(n=>n.windows),online:nodes.every(n=>n.online),synced:nodes.every(n=>n.synced),
       nginxSynced:nodes.every(n=>n.nginxSynced),firewall:nodes.every(n=>n.firewall)};
@@ -173,8 +182,11 @@ export async function POST(req:Request){
         if(cmd.mode==="nginx"&&site.bindings.some(b=>b.agent.version?.startsWith("win-")))return jsonError("Windows 入口仅支持已授权的专用端口防火墙",409);
         if(site.bindings.length){
           const entries=await tx.guardEntry.findMany({where:{host,...active(now)}});
-          const {revision}=policy(entries,now);
-          if(site.bindings.some(b=>b.applied!==revision&&(cmd.mode==="both"||b.nginxApplied!==revision)))return jsonError("请等待所有节点确认当前策略",409);
+          const {current:{revision},lookup}=policyReceipts(entries,now);
+          const append=!entry||!!entry.until&&entry.until<=now;
+          const verified=(value:string|null)=>value===revision||append&&!!lookup(value);
+          if(site.bindings.some(b=>!verified(b.applied)&&(cmd.mode==="both"||!verified(b.nginxApplied))))
+            return jsonError("请等待所有节点确认当前策略",409);
         }
         const firewall=site.bindings.length?site.bindings.every(b=>b.firewall):site.firewall;
         if(cmd.action==="block"){

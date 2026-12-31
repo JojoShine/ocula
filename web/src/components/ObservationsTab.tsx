@@ -44,8 +44,8 @@ type Row={groupDecision?:string;mark?:MarkSpec;tags?:string[];ip?:string|null;so
   evidence:{reason:string;details:string[];confidence:string;related:string[]};remote:string;internal:boolean;tx:number;rx:number;localPort:number;
   protocol:string;process:string|null;domain:string|null;groups:number;until:string;reason:string};
 type Data={businesses?:{id:string;name:string}[];agents:{id:string;name:string}[];rows:Row[];total:number;summary:{category:string;requests:number;legacy:number;manual:number}[]};
-type GuardEntryLite={ip:string;mode:"allow"|"nginx"|"both";until:string|null};
-type GuardSiteLite={host:string;online:boolean;synced:boolean;nginxSynced?:boolean;firewall:boolean;nodes:{id:string}[];entries:GuardEntryLite[]};
+type GuardEntryLite={synced?:boolean;nginxSynced?:boolean;ip:string;mode:"allow"|"nginx"|"both";until:string|null};
+type GuardSiteLite={canAppend?:boolean;canAppendNginx?:boolean;host:string;online:boolean;synced:boolean;nginxSynced?:boolean;firewall:boolean;nodes:{id:string}[];entries:GuardEntryLite[]};
 const choices=categories.map(value=>({value,label:trafficNames[value]}));
 const banDurations=[{value:"15",label:"15 分钟"},{value:"60",label:"1 小时"},{value:"1440",label:"24 小时"},{value:"10080",label:"7 天"}];
 const guardModeNames={allow:"白名单",nginx:"Nginx",both:"Nginx + 防火墙"};
@@ -64,18 +64,20 @@ function QuickBan({row,site,onReloadGuard,onGuard}:{
   const host=row.host.toLowerCase();
   const existing=site?.entries.find(e=>e.ip===ip);
   const suspicious=row.trafficClass==="scanner"||["bot","scanner","script"].includes(row.clientType);
-  if(existing){
+  if(existing&&site){
+    const confirmed=existing.synced||existing.mode==="nginx"&&existing.nginxSynced;
+    const status=!site.online?"入口离线":confirmed?"已封禁":existing.nginxSynced?"防火墙待确认":"等待同步";
     return <span className={"inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium "+(existing.mode==="allow"?"bg-slate-500/10 text-slate-600 dark:text-slate-300":"bg-rose-500/10 text-rose-700 dark:text-rose-300")}>
-      <ShieldBan size={13}/>{existing.mode==="allow"?"站点白名单":"已封禁 · "+guardModeNames[existing.mode]}
+      <ShieldBan size={13}/>{existing.mode==="allow"?"站点白名单":status+" · "+guardModeNames[existing.mode]}
     </span>;
   }
-  const canNginx=!!site&&site.online&&(!site.nodes.length||!!site.nginxSynced);
-  const canBoth=canNginx&&!!site?.firewall&&row.sourceBasis==="peer"&&(!site.nodes.length||site.synced);
+  const canNginx=!!site&&site.online&&(!site.nodes.length||!!site.nginxSynced||!!site.canAppendNginx);
+  const canBoth=canNginx&&!!site?.firewall&&row.sourceBasis==="peer"&&(!site.nodes.length||site.synced||site.canAppend);
   async function block(mode:"nginx"|"both"){
     setBusy(true);setErr("");setNotice("");
     try{
       await apiFetch("/api/v1/ip-guard",{method:"POST",body:JSON.stringify({
-        action:"manualBlock",host,ip,mode,minutes:Number(minutes),reason:reason.trim(),
+        action:"manualBlock",host,ip,mode,ifAbsent:true,minutes:Number(minutes),reason:reason.trim(),
       })});
       setOpen(false);
       setNotice("已提交"+guardModeNames[mode]+"封禁");

@@ -5,7 +5,8 @@ import {internalHost} from "./internal-networks";
 
 export const digest=(value:string)=>createHash("sha256").update(value).digest("hex");
 export const active=(now:Date)=>({OR:[{until:null},{until:{gt:now}}]});
-export const online=(last:Date|null,now:Date)=>!!last&&+now-+last<18000;
+const syncWindow=18000;
+export const online=(last:Date|null,now:Date)=>!!last&&+now-+last<syncWindow;
 export const eligible={inventoryExcluded:false,status:{not:"ignored"},exposure:{not:"internal"}};
 
 export function address(value:string){
@@ -31,6 +32,29 @@ export function policy(entries:GuardEntry[],now:Date){
     address(e.ip)===e.ip&&!protectedIP(e.ip)?[{ip:e.ip,mode:e.mode,until:Math.floor(+e.until/1000)}]:[])
     .sort((a,b)=>a.ip.localeCompare(b.ip));
   return {blocks,revision:digest(JSON.stringify(blocks))};
+}
+
+// Agents acknowledge a whole policy. An older receipt can still prove an exact
+// subset when the only difference is newly appended blocks in this sync window.
+export function policyReceipts(entries:GuardEntry[],now:Date){
+  const current=policy(entries,now);
+  const created=new Map(entries.map(e=>[e.ip,+e.createdAt]));
+  const cutoff=+now-syncWindow;
+  const revisions=new Map([[current.revision,current.blocks]]);
+  let expanded=false;
+  function lookup(revision?:string|null){
+    if(!revision)return;
+    if(!expanded&&revision!==current.revision){
+      expanded=true;
+      const recent=new Set(current.blocks.map(b=>created.get(b.ip)!).filter(t=>t>cutoff));
+      for(const time of recent){
+        const previous=current.blocks.filter(b=>created.get(b.ip)!<time);
+        revisions.set(digest(JSON.stringify(previous)),previous);
+      }
+    }
+    return revisions.get(revision);
+  }
+  return {current,lookup};
 }
 
 type Source={host:string;ip:string;hits:number;direct:boolean;last:Date};

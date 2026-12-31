@@ -57,3 +57,13 @@ it("labels manual marks only for the matching unmanaged site and address",()=>{
   sites.mockReturnValue({sites:[{...site,entries:[]}],marks:[mark]});
   expect(html()).not.toContain("手动");
 });
+
+it("uses the entry receipt while an unrelated address awaits synchronization",()=>{
+  const confirmed={...entry,synced:true,nginxSynced:true};
+  const nginxOnly={...entry,synced:false,nginxSynced:true};
+  const pending={...entry,synced:false,nginxSynced:false};
+  expect(render({synced:false,nginxSynced:false},confirmed)).toContain("已封禁");
+  expect(render({synced:false,nginxSynced:false},nginxOnly)).toContain("防火墙待确认");
+  expect(render({synced:true},pending)).toContain("等待同步");
+  expect(render({online:false},confirmed)).toContain("入口离线");
+});

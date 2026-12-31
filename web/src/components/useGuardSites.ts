@@ -14,14 +14,21 @@ export function readGuardSites(signal:AbortSignal){
   return apiFetch<GuardState>("/api/v1/ip-guard?sitesOnly=1",{cache:"no-store",signal});
 }
 
-export async function refreshGuardSites(reset=false){
+// An IP target can be served by a named entry. Remember only this page's
+// explicitly confirmed mapping, never a global default for unrelated hosts.
+const chosenSites=new Map<string,string>();
+export function rememberGuardSite(target:string,site:string){
+  chosenSites.set(target.toLowerCase(),site);
+}
+export function preferredGuardSite(sites:Site[],target:string){
+  const key=target.toLowerCase();
+  return sites.find(s=>s.host===key)?.host??sites.find(s=>s.host===chosenSites.get(key))?.host??"";
+}
+
+export async function refreshGuardSites(){
   clearTimeout(timer);
   request?.abort();
   if(!listeners.size)return;
-  if(reset){
-    state=undefined;
-    listeners.forEach(fn=>fn());
-  }
   request=new AbortController();
   const {signal}=request;
   try{
@@ -59,6 +66,7 @@ function subscribe(fn:()=>void){
     window.removeEventListener("focus",resume);
     clearTimeout(timer);
     request?.abort();
+    chosenSites.clear();
     state=undefined;
   };
 }

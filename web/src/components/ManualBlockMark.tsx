@@ -43,7 +43,7 @@ function MarkDialog({host,ip,close}:{host:string;ip:string;close:()=>void}){
     lock(true);
     try{
       await apiFetch(url,{method:"POST",body:JSON.stringify({action:"mark",host,ip,blocked,note:note.trim(),previousId:last?.id??null})});
-      void refreshGuardSites(true);
+      void refreshGuardSites();
       close();
     }catch(e){fail(e instanceof Error?e.message:"保存失败");lock(false)}
   }

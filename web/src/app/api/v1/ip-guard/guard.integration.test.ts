@@ -1,7 +1,7 @@
 import {it,expect} from "vitest";
 import {randomUUID} from "node:crypto";
 import {createSessionToken,generateAgentToken,getAdminCredentials,SESSION_COOKIE_NAME} from "@/lib/auth";
-import {protectedIP,address} from "@/lib/ip-guard";
+import {protectedIP,address,policy,policyReceipts} from "@/lib/ip-guard";
 import prisma from "@/lib/prisma";
 import {GET,POST} from "./route";
 import {POST as sync} from "./sync/route";
@@ -13,6 +13,67 @@ it("rejects ranges and protects non-public and mapped addresses",()=>{
   expect(address("fe80::1%lo")).toBeNull();
   expect(address("2001:4860:4860:0:0:0:0:8888")).toBe("2001:4860:4860::8888");
 });
+
+it("requires an exact, recent addition and does not treat edits as confirmations",()=>{
+  const now=new Date();
+  const a={host:"test",ip:"9.9.9.9",createdAt:new Date(+now-60000),until:new Date(+now+60000),mode:"nginx",actor:"test"};
+  const b={...a,ip:"1.1.1.1",createdAt:now};
+  const {revision}=policy([a],now);
+  expect(policyReceipts([b,a],now).lookup(revision)).toMatchObject([{ip:a.ip}]);
+  expect(policyReceipts([a,b],new Date(+now+19000)).lookup(revision)).toBeUndefined();
+  expect(policyReceipts([{...a,mode:"both"},b],now).lookup(revision)).toBeUndefined();
+  expect(policyReceipts([b],now).lookup(revision)).toBeUndefined();
+  expect(policyReceipts([a,b],now).lookup(null)).toBeUndefined();
+});
+
+it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("queues new IPs while preserving per-entry acknowledgements across two nodes",async()=>{
+  const db=new URL(process.env.DATABASE_URL!);
+  expect([db.hostname,db.pathname]).toEqual(["127.0.0.1","/unified"]);
+  const host=randomUUID()+".test",url="https://example.test/api/v1/ip-guard";
+  const cookie=SESSION_COOKIE_NAME+"="+createSessionToken(getAdminCredentials().username);
+  const asset=await prisma.asset.create({data:{host,exposure:"public"}});
+  const nodes=[generateAgentToken(),generateAgentToken()].map(k=>({...k,id:randomUUID()}));
+  const request=(data:object,headers:Record<string,string>)=>new Request(url,{method:"POST",
+    headers:{"content-type":"application/json",...headers},body:JSON.stringify({host,...data})});
+  const add=(ip:string)=>POST(request({action:"manualBlock",mode:"both",minutes:60,reason:"test",ip,ifAbsent:true},{cookie}));
+  const pull=async(i:number,applied:string|null)=> (await sync(request({firewall:true,applied},{authorization:"Bearer "+nodes[i].token}))).json();
+  const view=async()=> (await (await GET(new Request(url+"?sitesOnly=1",{headers:{cookie}}))).json()).sites
+    .find((s:{host:string})=>s.host===host);
+  const [a,b,c]=["9.9.9.9","1.1.1.1","8.8.4.4"];
+  try{
+    for(const {id,tokenHash,tokenPrefix} of nodes){
+      await prisma.agentNode.create({data:{id,name:id,mode:"unified",tokenHash,tokenPrefix}});
+      expect((await POST(request({action:"bind",agentId:id},{cookie}))).status).toBe(200);
+    }
+    const empty=(await pull(0,null)).revision;
+    await pull(0,empty);await pull(1,empty);
+    expect((await add(a)).status).toBe(200);
+    const first=(await pull(0,empty)).revision;
+    await pull(0,first);await pull(1,first);
+    expect((await add(b)).status).toBe(200);
+    const second=(await pull(0,first)).revision;
+    expect((await add(c)).status).toBe(200);
+    expect((await add(c)).status).toBe(409);
+    const latest=await pull(0,second);
+    expect(latest.blocks).toHaveLength(3);
+    expect(await view()).toMatchObject({synced:false,canAppend:true,entries:expect.arrayContaining([
+      expect.objectContaining({ip:a,synced:true}),expect.objectContaining({ip:b,synced:false}),
+      expect.objectContaining({ip:c,synced:false}),
+    ])});
+    await pull(1,second);
+    expect((await view()).entries).toContainEqual(expect.objectContaining({ip:b,synced:true}));
+    await pull(0,null);
+    expect((await add("8.8.8.8")).status).toBe(409);
+    await pull(0,latest.revision);await pull(1,latest.revision);
+    expect(await view()).toMatchObject({synced:true});
+    await prisma.guardEntry.delete({where:{host_ip:{host,ip:a}}});
+    expect((await add("8.8.8.8")).status).toBe(409);
+  }finally{
+    await prisma.auditLog.deleteMany({where:{targetType:"guard_site",targetId:host}});
+    await prisma.asset.delete({where:{id:asset.id}});
+    await prisma.agentNode.deleteMany({where:{id:{in:nodes.map(n=>n.id)}}});
+  }
+},30000);
 
 it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("requires pairing, live trusted signals, explicit admin approval and a site-scoped receipt",async()=>{
   const db=new URL(process.env.DATABASE_URL!);

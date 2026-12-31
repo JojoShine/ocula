@@ -1,7 +1,7 @@
 import {z} from "zod";
 import {jsonError,requireAgentAuth} from "@/lib/api-auth";
 import {extractBearerToken} from "@/lib/auth";
-import {active,digest,eligible,guardBody,policy} from "@/lib/ip-guard";
+import {active,digest,eligible,guardBody,policyReceipts} from "@/lib/ip-guard";
 import prisma from "@/lib/prisma";
 
 const sync=z.object({host:z.string().min(1).max(253),firewall:z.boolean(),
@@ -27,13 +27,14 @@ export async function POST(req:Request){
   const where={host,asset:eligible,...(node?{bindings:{some:node}}:{tokenHash:digest(token),bindings:{none:{}}})};
   const site=await prisma.guardSite.findFirst({where,select:{entries:{where:active(now)}}});
   if(!site)return jsonError("入口未获本站授权",403);
-  const result=policy(site.entries,now);
+  const {current:result,lookup}=policyReceipts(site.entries,now);
+  const acknowledged=lookup(applied);
   const data={lastSync:now,firewall,
-    applied:applied===result.revision&&(firewall||!result.blocks.some(b=>b.mode==="both"))?applied:null};
+    applied:acknowledged&&(firewall||!acknowledged.some(b=>b.mode==="both"))?applied:null};
   const saved=node
     ?await prisma.guardBinding.updateMany({where:{host,...node,site:{asset:eligible}},data:{
       ...data,firewallIssue:firewallIssue??null,
-      nginxApplied:nginxApplied===result.revision?nginxApplied:null,
+      nginxApplied:lookup(nginxApplied)?nginxApplied:null,
     }})
     :await prisma.guardSite.updateMany({where,data});
   if(!saved.count)return jsonError("入口授权已撤销",403);

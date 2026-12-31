@@ -15,7 +15,7 @@ const row="flex flex-wrap items-center gap-3";
 const muted="text-xs leading-5 text-slate-500 dark:text-slate-400";
 const action="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-xs hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800";
 const names={allow:"白名单",nginx:"Nginx",both:"Nginx + 防火墙"};
-type Entry={ip:string;actor:string;mode:keyof typeof names;until:string|null;createdAt:string};
+type Entry={synced?:boolean;nginxSynced?:boolean;ip:string;actor:string;mode:keyof typeof names;until:string|null;createdAt:string};
 const issues={
   checking:"正在检查 nftables",
   helper:"防火墙执行组件不可用，请检查本机 socket 和权限",
@@ -24,7 +24,7 @@ const issues={
   apply:"防火墙写入失败，请检查本机规则及权限",
 };
 type SyncState={firewallIssue?:keyof typeof issues|null;nginxSynced?:boolean;lastSync:string|null;online:boolean;synced:boolean;firewall:boolean};
-export type Site=SyncState&{windows?:boolean;host:string;nodes:(SyncState&{windows?:boolean;id:string;name:string})[];entries:Entry[];entryCount?:number;entryPagination?:PaginationMeta};
+export type Site=SyncState&{canAppend?:boolean;canAppendNginx?:boolean;windows?:boolean;host:string;nodes:(SyncState&{windows?:boolean;id:string;name:string})[];entries:Entry[];entryCount?:number;entryPagination?:PaginationMeta};
 type Source={host:string;ip:string;hits:number;direct:boolean;last:string};
 type Data={sources:Source[];sourcePagination?:PaginationMeta;sites:Site[];agents:{id:string;name:string;version:string|null}[]};
 const durations=[{value:"15",label:"15 分钟"},{value:"60",label:"1 小时"},{value:"1440",label:"24 小时"}];
@@ -101,8 +101,8 @@ export default function IpGuardTab(){
           <div className="min-w-0 flex-1 basis-56 break-all"><strong className="font-mono">{s.ip}</strong> · {s.hits} 次
             <p className={muted}>{s.host} · {s.direct?"直连":"经代理或直连依据不足"} · 最近 {formatDateTime(s.last)}</p>
           </div>
-          {!readOnly && <button className={action} disabled={busy} onClick={()=>choose(s.host)}>{!site?"接入下方站点":existing?labels[existing.mode]+" · 管理":!site.online?"入口离线":site.nodes.length&&!site.nginxSynced?"等待节点确认":"管理站点"}</button>}
-          {!readOnly && !existing&&site?.online&&(!site.nodes.length||site.nginxSynced)&&(["nginx","both"] as const).map(mode=>mode==="nginx"&&site.windows?null:mode==="both"&&(!s.direct||!site.firewall||(site.nodes.length>0&&!site.synced))?null:
+          {!readOnly && <button className={action} disabled={busy} onClick={()=>choose(s.host)}>{!site?"接入下方站点":existing?labels[existing.mode]+" · 管理":!site.online?"入口离线":site.nodes.length&&!site.nginxSynced&&!site.canAppendNginx?"等待节点确认":"管理站点"}</button>}
+          {!readOnly && !existing&&site?.online&&(!site.nodes.length||site.nginxSynced||site.canAppendNginx)&&(["nginx","both"] as const).map(mode=>mode==="nginx"&&site.windows?null:mode==="both"&&(!s.direct||!site.firewall||(site.nodes.length>0&&!site.synced&&!site.canAppend))?null:
             <ConfirmButton compact key={mode} disabled={busy} title={"限时封禁 · "+labels[mode]} target={s.ip+" → "+s.host}
               description={"封禁 "+minutes+" 分钟。共享出口可能影响其他用户。"+(mode==="both"?"防火墙作用于专用目标 IP 和端口，请确认没有共用服务。":"仅在所选站点的 Nginx 入口生效。")}
               confirmLabel="确认封禁" onConfirm={()=>update({host:s.host,ip:s.ip,action:"block",mode,minutes:Number(minutes)})}>
@@ -155,9 +155,9 @@ export default function IpGuardTab(){
             {(["nginx","both"] as const).map(mode=>{
               if(selected.windows&&mode==="nginx")return null;
               const labels=selected.windows?{...names,both:"入口防火墙"}:names;
-              const canFirewall=selected.firewall&&(!selected.nodes.length||selected.synced);
+              const canFirewall=selected.firewall&&(!selected.nodes.length||selected.synced||selected.canAppend);
               if(mode==="both"&&!canFirewall)return null;
-              const disabled=busy||!blockIp.trim()||!blockReason.trim()||!selected.online||(selected.nodes.length>0&&!selected.nginxSynced);
+              const disabled=busy||!blockIp.trim()||!blockReason.trim()||!selected.online||(selected.nodes.length>0&&!selected.nginxSynced&&!selected.canAppendNginx);
               return <ConfirmButton compact key={mode} disabled={disabled} title={"手动限时封禁 · "+labels[mode]} target={blockIp.trim()+" → "+current}
                 description={"封禁 "+manualDurations.find(d=>d.value===manualMinutes)?.label+"，原因："+blockReason.trim()+"。"+(mode==="both"?"防火墙作用于专用目标 IP 和端口，若来源经共享出口或代理请优先使用仅 Nginx。":"仅在所选站点的 Nginx 入口生效，白名单与内网地址受保护。")}
                 confirmLabel="确认封禁" onConfirm={()=>update({action:"manualBlock",host:current,ip:blockIp.trim(),mode,minutes:Number(manualMinutes),reason:blockReason.trim()})}>
@@ -165,7 +165,7 @@ export default function IpGuardTab(){
               </ConfirmButton>;
             })}
           </div>
-          {(!selected.online||(selected.nodes.length>0&&!selected.nginxSynced))&&
+          {(!selected.online||(selected.nodes.length>0&&!selected.nginxSynced&&!selected.canAppendNginx))&&
             <p className={muted}>当前站点入口{!selected.online?"未连接":"正在等待节点确认策略"}，恢复在线同步后即可执行手动封禁。</p>}
         </div>}
         {!readOnly && <div className={row}>
@@ -175,6 +175,7 @@ export default function IpGuardTab(){
         </div>}
         {selected.entries.map(e=><div className={row+" border-t border-slate-200 pt-3 dark:border-slate-800"} key={e.ip}>
           <div className="min-w-0 flex-1 break-all"><strong className="font-mono">{e.ip}</strong> · {selected.windows&&e.mode==="both"?"入口防火墙":names[e.mode]}
+            {e.mode!=="allow"&&<span> · {!selected.online?"入口离线":e.synced||e.mode==="nginx"&&e.nginxSynced?"已封禁":e.nginxSynced?"防火墙待确认":"等待同步"}</span>}
             <p className={muted}>{e.actor} · {e.until?"到期 "+formatDateTime(e.until):"持续保护"}</p>
           </div>
           {!readOnly && <ConfirmButton compact disabled={busy} title={e.mode==="allow"?"移出白名单":"提前解封"} target={e.ip+" → "+current}
