@@ -214,6 +214,16 @@ services:
 - **本机网络流量** 复核 [采样服务和定时器](../deploy/network/)、实际网卡名、采样目录和本机 sniff 探针 ID。历史 JSONL 文件独立于数据库，换主机时区分新旧网卡。按域名清理证据的部署还需迁移 [清理脚本及定时器](../deploy/evidence/) 和实例名。
 - **Agent 也换主机时** 另存对应的 `/etc/ocula/agent*.json`、systemd 单元和自定义启动参数。日志模式还需保留 `logStateDir`（默认 `/var/lib/ocula-agent-logs`）和源日志。服务地址与 Token 参与检查点标识，换地址或重发 Token 后须核对日志续读位置。只迁移控制台且地址不变时通常无需重装 Agent。
 
+### VPN 下传输 Web 增量包
+
+在项目根目录运行 [分块上传脚本](../deploy/upload-release.sh)。目标应为 Linux 服务器上的新文件路径，使用已验证的 SSH 主机和密钥登录。若使用已登录的 SSH 复用会话，可将 `OCULA_SSH_SOCKET` 设为该会话的控制套接字路径。
+
+```bash
+bash deploy/upload-release.sh ./web.tgz deploy@server /opt/ocula/releases/VERSION/context/web.tgz
+```
+
+每块 128 KiB，单路限速 192 Kbit/s。中断后用原文件和相同路径重跑，脚本会跳过已通过 SHA-256 校验的块。整包校验通过后才生成目标文件，遇到同名不同内容会停止。脚本只负责上传，构建镜像和切换服务仍需单独执行。
+
 ### 访问路径和镜像
 
 使用外部 PostgreSQL 且入口固定在 `/ocula` 的 Compose 部署，可直接设置 `OCULA_IMAGE=ghcr.io/jojoshine/ocula:subpath-ocula`，也可用 `subpath-ocula-sha-<短提交号>` 固定版本。反向代理需保留路径前缀。此镜像的健康检查路径为 `/ocula/api/v1/health`。
