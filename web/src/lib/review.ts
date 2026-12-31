@@ -11,6 +11,7 @@ export function securitySignal(s:{kind:string;fingerprint:string}){
 export type WebSource={ip:string;host:string;mode:"unverified"|"protected"|"nginx"|"both"};
 export type Review={
   webSources?:WebSource[];
+  probeSummary?:string;
   id:string;domain:keyof typeof domains;state:keyof typeof stages;target:string;title:string;
   first:number;last:number;count:number;priority:number;verdict:string;details:string[];origins:string[];
   sources:string[];links:string[];facts:string[];alerts:{id:string;agentId:string}[];history:string[];

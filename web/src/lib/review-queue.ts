@@ -6,7 +6,8 @@ import {crowdSources} from "./external-alerts";
 import {sshDistribution} from "./log-archive";
 import {allowed} from "./log-evidence";
 import type {Prisma} from "@prisma/client";
-import {isGateway} from "./alert-providers";
+import {isGateway,probeRule} from "./alert-providers";
+import {guidance} from "./external-guidance";
 import {TRAVERSAL_RULE} from "./attack-outcome";
 import {pendingGroups} from "./external-triage";
 import {ACTIONABLE_FACT_WHERE,ELIGIBLE_FACT_WHERE,RISK_EVIDENCE_WHERE} from "./fact-eligibility";
@@ -260,8 +261,19 @@ export async function loadRows(tx:Tx,now:number,versions:boolean,admin=false,age
     }
     const r=group("external:"+g.key,g.provider==="sigma"?"api":"web",g.ruleKey,g.host??"入口待归属",+g.first,+g.last);
     const sample=crowd.get(g.id);
-    if(g.host&&sample)addSource(r,webSource(g.host,sample.sourceIp,sample.sourceBasis));
+    if(g.host&&sample&&!sample.relay)addSource(r,webSource(g.host,sample.sourceIp,sample.sourceBasis));
     r.count=hits;r.priority=Math.max(0,Math.min(2,g.rank));r.sources=[g.provider];r.details=[g.reason,g.path??"站点级告警"];
+    if(g.provider==="crowdsec"&&g.ruleKey===probeRule){
+      const info=guidance(g.provider,g.ruleKey);
+      r.title=info.title;
+      r.countLabel="条告警";
+      r.verdict=g.probeSignal===1?"重复探测达到频次门槛，未证实入侵":g.probeSignal?"探测伴随其他信号，需核实":
+        sample?.relay?"本站网关转发，客户端待核实":"路径探测，未证实入侵";
+      r.probeSummary=g.latestContext?"最近一批 · "+g.latestContext.replace(/^同批/,""):r.verdict;
+      r.recommendation=info.check;
+      r.details=[...(sample?.relay?["本站连接对端 "+sample.sourceIp+"，未还原客户端，不按频次升级"]:[]),g.reason,...(g.latestContext?[r.probeSummary]:[]),
+        "每条告警可以包含多次请求。"+info.signal,info.action,"CrowdSec · "+g.ruleKey];
+    }
     r.links=["external:"+g.key];r.state=watch.some(w=>w===g)?"watch":"pending";rows.push(r);
   }
   const cases=new Map<string,typeof signals>();

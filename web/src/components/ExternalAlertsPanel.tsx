@@ -25,8 +25,12 @@ const instructions:Record<Provider,string>={
 };
 const states={pending:"待研判",observing:"探测观察",linked:"已关联",dismissed:"已忽略",archived:"已归档"};
 type Endpoint={id:string;method:string;normalizedPath:string;observedPort:number;asset:{host:string};business:{name:string}|null};
-type Row={webSource?:import("@/lib/review").WebSource;probeSignal?:number|null;mutedUntil?:string|null;sourceIp?:string|null;sourceBasis?:"peer"|"proxy"|null;matchContext:string|null;provider:Provider;id:string;ruleKey:string;level:string;host:string|null;port:number|null;method:string|null;path:string|null;
+type Row={relay?:boolean;webSource?:import("@/lib/review").WebSource;probeSignal?:number|null;mutedUntil?:string|null;sourceIp?:string|null;sourceBasis?:"peer"|"proxy"|null;matchContext:string|null;provider:Provider;id:string;ruleKey:string;level:string;host:string|null;port:number|null;method:string|null;path:string|null;
   observedAt:string|null;receivedAt:string;httpStatus:number|null;factId:string|null;fact:{status:string;rule?:{code:string};endpoint:Endpoint}|null};
+function sourceLabelFor(row:Pick<Row,"relay"|"sourceBasis">){
+  if(row.relay)return "本站网关或本机地址，未还原客户端 · 不按频次升级";
+  return row.sourceBasis==="proxy"?"可信代理还原":"连接对端，可能是网关";
+}
 type Sources={pending:Record<string,number>;cards:Provider[]};
 type Page=Sources & {rows:Row[];counts:Record<string,number>;pagination:PaginationMeta;feed:{enabled:boolean;revision:number;lastPushAt:string|null}};
 type Choices={rows:Endpoint[];exact:boolean;pagination:PaginationMeta};
@@ -256,16 +260,16 @@ function AlertRow({r,busy,status,selected,select,update,onFact}:{r:Row;busy:bool
                 </p>
                 <p className={muted}><strong>平台初评 {SEVERITY_LABEL[watch?"low":score>=3?"high":score?"medium":platformLevel(r.provider,r.ruleKey,r.level)]}</strong>{status==="pending"&&" · 影响待核实"} · 来源等级 {sourceLabel(r.level)} · {r.observedAt?"发生":"接收"}于 {formatDateTime(r.observedAt??r.receivedAt)} {r.httpStatus&&" · HTTP "+r.httpStatus}</p>
                 {hostOnly&&<p className="flex flex-wrap items-baseline gap-x-2 text-xs">
-                  <span>来源 IP</span>
+                  <span>{r.relay?"连接对端":"来源 IP"}</span>
                   {r.sourceIp?<><strong className="break-all font-mono text-cyan-700 dark:text-cyan-300">{r.sourceIp}</strong>
-                    {r.webSource&&<SourceBlock source={r.webSource} reason={info.title+" · "+r.host}/>}
-                    <span className={muted}>{r.sourceBasis==="proxy"?"可信代理还原":"连接对端，可能是网关"}</span></>:
+                    {!r.relay&&r.webSource&&<SourceBlock source={r.webSource} reason={info.title+" · "+r.host}/>}
+                    <span className={muted}>{sourceLabelFor(r)}</span></>:
                     <span className={muted}>无法核实 · 缺少可验证的访问记录或来源依据</span>}
                 </p>}
                 <p className="break-all font-mono text-xs">{hostOnly&&"目标主机 "}{r.fact?describe(r.fact.endpoint):[r.method,r.host,r.port&&"端口 "+r.port,r.path].filter(Boolean).join(" ")||"待核对目标"}</p>
                 <p className={muted}>{r.matchContext??(hostOnly?"站点级告警":r.provider==="crs"?"未留存具体命中字段":"仅有来源摘要")} · 记录 {r.id.slice(0,12)} {!gateway&&r.fact&&" · "+FACT_STATUS_LABEL[r.fact.status]}</p>
                 {probe&&score>0&&<p className="text-xs font-medium">{probeReasons[score]} · 关联线索需核实</p>}
-                {probe&&(r.sourceIp||r.mutedUntil)&&<div className="flex flex-wrap items-center gap-2 py-1">
+                {probe&&((r.sourceIp&&!r.relay)||r.mutedUntil)&&<div className="flex flex-wrap items-center gap-2 py-1">
                   {r.mutedUntil?<><span className={muted}>频次静默至 {formatDateTime(r.mutedUntil)}</span>
                     <button className={action} disabled={busy} onClick={()=>update("mute",{id:r.id,hours:0})}>解除静默</button></>:
                     <><Select ariaLabel="静默时长" className="w-28" value={duration} onChange={setDuration} disabled={busy}
@@ -287,7 +291,7 @@ function AlertRow({r,busy,status,selected,select,update,onFact}:{r:Row;busy:bool
           </article>;
 }
 
-type Group=Pick<Row,"sourceIp"|"sourceBasis"|"mutedUntil"|"probeSignal"|"provider"|"method"|"host"|"port"|"path"|"ruleKey">&{key:string;reason:string;severity:string;sourceLevel:string;hits:number;last:string};
+type Group=Pick<Row,"relay"|"sourceIp"|"sourceBasis"|"mutedUntil"|"probeSignal"|"provider"|"method"|"host"|"port"|"path"|"ruleKey">&{key:string;reason:string;severity:string;sourceLevel:string;hits:number;last:string};
 export function PendingExternal({group="",refresh,observing=false}:{group?:string;refresh?:()=>void;observing?:boolean}){
   const [search,setSearch]=useState("");
   const [severity,setSeverity]=useState("");
@@ -339,18 +343,18 @@ export function PendingExternal({group="",refresh,observing=false}:{group?:strin
       </>}
       <button className={action+" ml-auto"} disabled={busy} onClick={()=>reload(v=>v+1)}>刷新告警</button>
     </div>
-    <p className={muted}>{observing?"同源同站按告警条数统计。24 小时内第 2 条进入关注，1 小时内达 3 条或 24 小时内达 5 条升级预警。观察记录满 24 小时未升级即归档。来源不明时逐条展示。":chosen?"忽略仅作用于单条记录。若事件只包含已忽略的第三方告警，将自动结案。":"平台初评用于排序，来源等级保留原值。命中不代表漏洞已确认。"}</p>
+    <p className={muted}>{observing?"同源同站按告警条数统计。已登记的网关对端不按频次升级。其他来源 24 小时内第 2 条进入关注，1 小时内达 3 条或 24 小时内达 5 条升级预警。观察记录满 24 小时未升级即归档。来源不明时逐条展示。":chosen?"忽略仅作用于单条记录。若事件只包含已忽略的第三方告警，将自动结案。":"平台初评用于排序，来源等级保留原值。命中不代表漏洞已确认。"}</p>
     {error&&<p className="text-rose-500" role="alert">{error}</p>}
     {notice&&<p className="text-cyan-700 dark:text-cyan-300" role="status">{notice}</p>}
     {(!data||paging)&&!error&&<p className={muted}>正在读取告警…</p>}
     {data&&!data.pagination.total&&<p className={muted}>{observing?"暂无观察中的探测。已归档记录可在「来源记录与接入」查看。":"暂无待核对告警。"}</p>}
     {data?.rows.map(r=>"key" in r?
       <button key={r.key} className="flex w-full flex-wrap items-center gap-3 border-t border-slate-500/20 pt-3 text-left" onClick={()=>open(r.key)}>
-        <span className={"rounded-md px-2 py-1 text-xs font-medium "+SEVERITY_BADGE_CLASS[r.severity]}>{observing?(r.hits>1?"关注":"观察"):r.probeSignal?(r.probeSignal>=3?"高风险":"预警"):"初评 "+SEVERITY_LABEL[r.severity]}</span>
+        <span className={"rounded-md px-2 py-1 text-xs font-medium "+SEVERITY_BADGE_CLASS[r.severity]}>{observing?(r.hits>1&&!r.relay?"关注":"观察"):r.probeSignal?(r.probeSignal>=3?"高风险":"预警"):"初评 "+SEVERITY_LABEL[r.severity]}</span>
         <span className="min-w-0 flex-1 basis-64 break-all"><strong>{guidance(r.provider,r.ruleKey).title}</strong>
           <span className={muted+" block"}>{feedNames[r.provider]} · {r.ruleKey} · 来源等级 {sourceLabel(r.sourceLevel)} · 影响待核实</span>
           {r.ruleKey===probeRule&&<span className="block break-all text-xs text-cyan-700 dark:text-cyan-300">
-            来源 IP {r.sourceIp??"无法核实"}{r.sourceIp&&(r.sourceBasis==="proxy"?" · 可信代理还原":" · 连接对端，可能是网关")}
+            {r.relay?"连接对端":"来源 IP"} {r.sourceIp??"无法核实"}{r.sourceIp&&" · "+sourceLabelFor(r)}
             {r.mutedUntil&&" · 频次静默至 "+formatDateTime(r.mutedUntil)}</span>}
           <span className={muted+" block"}>{r.host&&!r.path&&"目标主机 "}{[r.method,r.host,r.port,r.path].filter(Boolean).join(" ")} · {r.reason}</span>
         </span>

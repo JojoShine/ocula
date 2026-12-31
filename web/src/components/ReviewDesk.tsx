@@ -202,6 +202,7 @@ export function ReviewDesk(props:Props){
             <div className="min-w-0 flex-1"><p className={muted}><span className={r.priority>1?"text-rose-500":"text-cyan-700 dark:text-cyan-300"}>{priorities[r.priority]}</span> · {domains[r.domain]}</p>
               <p className="truncate font-medium">{r.title}</p><p className={muted+" truncate"}>{r.target}</p>
               <SourceSummary r={r} showGuard={data.admin}/>
+              {r.probeSummary&&<p className={muted+" my-1"}>{r.probeSummary}</p>}
               <p className={muted}>{r.count} {r.countLabel??"次"}{r.cveCount?" · "+r.cveCount+" 个 CVE":""} · {when(r.last)}</p></div><ChevronRight size={15}/>
           </button>)}</div>
           <Pagination {...data.pagination} compact onPageChange={goPage} label="研判列表分页" className="px-3"/>

@@ -62,7 +62,7 @@ export async function GET(req:Request){
     const samples=await crowdSources(prisma,ids.length?await prisma.externalAlert.findMany({where:{id:{in:ids}}}):[]);
     return respond({pagination,rows:pageGroups.map(g=>{
       const row=samples.get(g.id);
-      return row?{...g,sourceIp:row.sourceIp,sourceBasis:row.sourceBasis}:g;
+      return row?{...g,sourceIp:row.sourceIp,sourceBasis:row.sourceBasis,relay:row.relay}:g;
     })});
   }
   if(params.has("candidates")){

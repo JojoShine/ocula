@@ -1,4 +1,4 @@
-import {it,expect} from "vitest";
+import {it,expect,vi} from "vitest";
 import {randomUUID} from "node:crypto";
 import {syncIncidents} from "@/lib/incident-scheduler";
 import {ACTIONABLE_FACT_WHERE} from "@/lib/fact-eligibility";
@@ -294,7 +294,7 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("keeps occasional probes out of t
     incomplete:false,alerts:[],ip,sourceBasis:"proxy"}});
   const push=async(ip:string)=>{
     const v=await visit(ip);
-    const body={id:v.id,scenario:"crowdsecurity/http-probing",start_at:v.occurredAt.toISOString(),
+    const body={id:v.id,scenario:"crowdsecurity/http-probing",batchPaths:16,start_at:v.occurredAt.toISOString(),
       events:[{meta:[{key:"target_fqdn",value:host}]}]};
     expect((await POST(new Request(url,{method:"POST",headers,body:JSON.stringify(body)}))).ok).toBe(true);
   };
@@ -310,6 +310,11 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("keeps occasional probes out of t
     expect(watching).toHaveLength(3);
     const first=watching.find((g:{sourceIp:string})=>g.sourceIp===a);
     expect(first.hits).toBe(2);
+    const {reviewQueue}=await import("@/lib/review-queue");
+    const card=(await reviewQueue(false)).rows.find(r=>r.target===host&&r.count===2&&r.webSources?.some(s=>s.ip===a));
+    expect(card).toMatchObject({title:"疑似网站路径探测",countLabel:"条告警",state:"watch"});
+    expect(card?.probeSummary).toBe("最近一批 · 同来源访问 16 个不同路径");
+    expect(card?.details).toContain(card?.probeSummary);
     const mute={action:"mute",id:first.id,hours:24};
     expect((await patch({...mute,hours:72})).status).toBe(400);
     expect((await patch(mute)).ok).toBe(true);
@@ -350,6 +355,55 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("keeps occasional probes out of t
     await prisma.probeMute.deleteMany({where:{key:{in:ids}}});
     await prisma.auditLog.deleteMany({where:{targetId:{in:[...ids,...alerts.map(r=>r.id)]}}});
     await prisma.incident.deleteMany({where});
+    await prisma.externalAlert.deleteMany({where:{host}});
+    await prisma.asset.delete({where:{id:asset.id}});
+  }
+},20000);
+
+it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("isolates relay frequency per node and retains verified impact and resolved clients",async()=>{
+  const db=new URL(process.env.DATABASE_URL!);
+  expect([db.hostname,db.pathname]).toEqual(["127.0.0.1","/unified"]);
+  const uid=randomUUID(),host=uid+".test",gateway="10.0.0.141",wan="198.51.100.5",client="192.0.2.10";
+  const asset=await prisma.asset.create({data:{host,endpoints:{create:{method:"GET",normalizedPath:"/test"}}},include:{endpoints:true}});
+  const headers={cookie:SESSION_COOKIE_NAME+"="+createSessionToken(getAdminCredentials().username),"content-type":"application/json"};
+  const url="http://localhost/api/v1/external-alerts?provider=crowdsec";
+  const groups=async(view:string)=>(await (await GET(new Request(url+"&queue=&q="+host+"&view="+view,{headers}))).json()).rows;
+  const occurredAt=new Date(Date.now()-60000);
+  const batch=async(ip:string,agentId:string=uid,sourceBasis="peer",amount=3)=>{
+    const visits=Array.from({length:amount},()=>({id:randomUUID(),agentId,endpointId:asset.endpoints[0].id,
+      occurredAt,httpStatus:404,fingerprint:randomUUID(),observedBy:["network"],bytes:50,sensitive:0,hashes:[],
+      resumed:false,anonymous:true,incomplete:false,alerts:[],ip,peerIp:gateway,sourceBasis}));
+    await prisma.apiVisit.createMany({data:visits});
+    const events=visits.map(v=>({id:v.id,scenario:"crowdsecurity/http-probing",start_at:occurredAt.toISOString(),
+      events:[{meta:[{key:"target_fqdn",value:host}]}]}));
+    expect((await POST(new Request(url,{method:"POST",headers,body:JSON.stringify(events)}))).ok).toBe(true);
+  };
+  try{
+    vi.stubEnv("OCULA_NODE_IP_MAP",uid+"="+gateway+"="+wan);
+    vi.stubEnv("OCULA_LOCAL_HOPS",uid+"@10.0.0.142");
+    vi.stubEnv("OCULA_TRUSTED_PROXY_HOPS",uid+"@10.0.0.143");
+    await batch(gateway,uid,"peer",5);
+    await batch(wan);await batch("10.0.0.142");await batch("10.0.0.143");
+    await batch(gateway,"other","peer",2);
+    await batch(client,uid,"proxy");
+    await syncIncidents();
+    expect(await groups("pending")).toMatchObject([{sourceIp:client,probeSignal:1}]);
+    expect(await groups("observing")).toEqual(expect.arrayContaining([
+      expect.objectContaining({sourceIp:gateway,relay:true,hits:5}),
+      expect.objectContaining({sourceIp:gateway,relay:false,hits:2}),
+    ]));
+    await batch(gateway,"other","peer",1);
+    await prisma.attackObservation.create({data:{id:randomUUID(),assetId:asset.id,method:"GET",normalizedPath:"/test",
+      observedPort:80,sourceKind:"network",sourceBasis:"peer",sourceIp:wan,occurredAt:new Date(),
+      httpStatus:200,ruleCode:"TEST",outcome:"impact",reason:"test",coverage:"complete"}});
+    await syncIncidents();
+    expect(await groups("pending")).toEqual(expect.arrayContaining([
+      expect.objectContaining({sourceIp:gateway,hits:3,probeSignal:1}),
+      expect.objectContaining({sourceIp:wan,relay:true,probeSignal:5}),
+    ]));
+  }finally{
+    vi.unstubAllEnvs();
+    await prisma.incident.deleteMany({where:{businessName:"待归属 · "+host}});
     await prisma.externalAlert.deleteMany({where:{host}});
     await prisma.asset.delete({where:{id:asset.id}});
   }

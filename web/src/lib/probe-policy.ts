@@ -1,5 +1,5 @@
 import type {ExternalAlert,Prisma} from "@prisma/client";
-import {AlertError,crowdSources,digest} from "./external-alerts";
+import {AlertError,crowdSources,digest,probeRelayHops} from "./external-alerts";
 import {probeRule} from "./alert-providers";
 
 type Tx=Prisma.TransactionClient;
@@ -14,7 +14,7 @@ export async function prepareProbes<T extends Input>(tx:Tx,rows:T[]){
     if(row.provider!==rule.provider||row.ruleKey!==rule.ruleKey)return row;
     const source=sources.get(row.id);
     // An unknown source gets its own group. The address remains subject to visit retention.
-    const probeKey=digest(JSON.stringify([probeRule,row.host,source?[source.sourceBasis,source.sourceIp]:row.id]));
+    const probeKey=digest(JSON.stringify([probeRule,row.host,source?[source.relay?"relay":source.sourceBasis,source.sourceIp]:row.id]));
     return {...row,probeKey,probeVisitId:source?.visitId??null,status:"observing",probeSignal:0};
   });
 }
@@ -52,7 +52,8 @@ export async function reviewProbes(tx:Tx,at:Date){
   await tx.$executeRaw`
     WITH recent AS MATERIALIZED (
       SELECT a.id,a."probeKey",a."probeSignal",a."receivedAt",a.status,a.host,
-        v.ip,v."sourceBasis",v."occurredAt" AS t,v."endpointId",v."httpStatus"
+        v.ip,v."sourceBasis",v."occurredAt" AS t,v."endpointId",v."httpStatus",
+        v."sourceBasis"='peer' AND (v."agentId"||'@'||v.ip)=ANY(${[...probeRelayHops()]}::text[]) AS relay
       FROM "ExternalAlert" a
       LEFT JOIN "ApiVisit" v ON v.id=a."probeVisitId" AND v."occurredAt"=a."observedAt"
       JOIN "Asset" h ON h.host=a.host AND NOT h."inventoryExcluded" AND h.status<>'ignored'
@@ -80,12 +81,14 @@ export async function reviewProbes(tx:Tx,at:Date){
               OR e."normalizedPath" ~* '(login|signin|sign-in|auth|oauth|token)')),0)
         END AS score FROM recent r
     ), ranked AS (
-      SELECT e.id, e."probeKey", e.score,
+      -- Existing groups may mix collectors. A relay must neither contribute
+      -- to another client's count nor inherit its frequency promotion.
+      SELECT e.id, e."probeKey", e.score, e.relay,
         count(*) FILTER (WHERE e."receivedAt">=${new Date(+at-hour)}) OVER w AS hourly,
         count(*) OVER w AS daily
-      FROM evidence e WINDOW w AS (PARTITION BY e."probeKey")
+      FROM evidence e WINDOW w AS (PARTITION BY e."probeKey",e.relay)
     ), decisions AS (
-      SELECT r.id, greatest(r.score,CASE WHEN m.key IS NULL AND (r.hourly>=3 OR r.daily>=5) THEN 1 ELSE 0 END) AS score
+      SELECT r.id, greatest(r.score,CASE WHEN NOT r.relay AND m.key IS NULL AND (r.hourly>=3 OR r.daily>=5) THEN 1 ELSE 0 END) AS score
       FROM ranked r LEFT JOIN "ProbeMute" m ON m.key=r."probeKey" AND m.until>${at}
     )
     UPDATE "ExternalAlert" a SET "probeSignal"=d.score,status='pending'

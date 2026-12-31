@@ -5,7 +5,8 @@ import type {ExternalAlert,Prisma} from "@prisma/client";
 import {z} from "zod";
 import {parseAssetAuthority} from "./asset-host";
 import {normalizePath} from "./detector";
-import type {Provider} from "./alert-providers";
+import {probeRule,type Provider} from "./alert-providers";
+import {address} from "./ip-guard";
 
 export class AlertError extends Error {
   constructor(message:string,readonly status=400){super(message);}
@@ -84,18 +85,42 @@ function normalize(provider:Provider,item:Input){
   return {...row,id:digest(JSON.stringify([provider,item.rule,item.ref,item.at,host,row.port,row.method,path,row.httpStatus]))};
 }
 
+// A local hop never grants permission to trust forwarded headers. Scope both
+// sides of each dedicated address mapping to its own collector.
+export function probeRelayHops(){
+  const hops=new Set<string>();
+  const add=(agent:string,raw:string)=>{
+    const ip=address(raw);
+    if(agent&&ip)hops.add(agent+"@"+ip);
+  };
+  for(const value of [process.env.OCULA_LOCAL_HOPS,process.env.OCULA_TRUSTED_PROXY_HOPS]){
+    for(const item of value?.split(",")??[]){
+      const parts=item.trim().split("@");
+      if(parts.length===2)add(parts[0],parts[1]);
+    }
+  }
+  for(const item of process.env.OCULA_NODE_IP_MAP?.split(",")??[]){
+    const parts=item.trim().split("=");
+    if(parts.length!==3||!address(parts[1])||!address(parts[2]))continue;
+    add(parts[0],parts[1]);
+    add(parts[0],parts[2]);
+  }
+  return hops;
+}
+
 // The local adapter uses the first visit ID as the CrowdSec reference. Rebuild the
 // alert ID to distinguish simultaneous requests without retaining a second IP copy.
 type CrowdInput=Pick<ExternalAlert,"id"|"provider"|"ruleKey"|"observedAt"|"host"|"path"|"method"|"port"|"httpStatus">;
 export async function crowdSources<T extends CrowdInput>(tx:Prisma.TransactionClient,rows:T[]){
-  const sources=new Map<string,{sourceIp:string;sourceBasis:string;visitId:string}>();
+  const sources=new Map<string,{sourceIp:string;sourceBasis:string;visitId:string;relay:boolean}>();
   const local=rows.filter((r):r is T & {host:string;observedAt:Date}=>
     r.provider==="crowdsec"&&!!r.host&&!!r.observedAt&&!r.path&&!r.method&&!r.port&&!r.httpStatus);
   if(!local.length)return sources;
+  const hops=probeRelayHops();
   const visits=await tx.apiVisit.findMany({
     where:{httpStatus:{not:null},ip:{not:null},sourceBasis:{in:["peer","proxy"]},
       OR:local.map(r=>({occurredAt:r.observedAt,endpoint:{asset:{host:r.host,inventoryExcluded:false,status:{not:"ignored"}}}}))},
-    select:{id:true,ip:true,sourceBasis:true,occurredAt:true,endpoint:{select:{asset:{select:{host:true}}}}},
+    select:{id:true,agentId:true,ip:true,sourceBasis:true,occurredAt:true,endpoint:{select:{asset:{select:{host:true}}}}},
   });
 
   for(const v of visits){
@@ -104,7 +129,8 @@ export async function crowdSources<T extends CrowdInput>(tx:Prisma.TransactionCl
     for(const row of local){
       if(row.host!==host||row.observedAt.getTime()!==v.occurredAt.getTime())continue;
       const {id}=normalize("crowdsec",{rule:row.ruleKey,ref:v.id,at:v.occurredAt.toISOString(),host});
-      if(row.id===id)sources.set(id,{sourceIp:v.ip,sourceBasis:v.sourceBasis,visitId:v.id});
+      if(row.id===id)sources.set(id,{sourceIp:v.ip,sourceBasis:v.sourceBasis,visitId:v.id,
+        relay:row.ruleKey===probeRule&&v.sourceBasis==="peer"&&hops.has(v.agentId+"@"+v.ip)});
     }
   }
   return sources;
@@ -114,7 +140,7 @@ export async function withCrowdSources<T extends ExternalAlert>(tx:Prisma.Transa
   const sources=await crowdSources(tx,rows);
   return rows.map(({probeVisitId:_,...r})=>{
     const source=sources.get(r.id);
-    return r.provider==="crowdsec"?{...r,sourceIp:source?.sourceIp??null,sourceBasis:source?.sourceBasis??null,
+    return r.provider==="crowdsec"?{...r,sourceIp:source?.sourceIp??null,sourceBasis:source?.sourceBasis??null,relay:source?.relay,
       webSource:r.host&&source?webSource(r.host,source.sourceIp,source.sourceBasis):undefined}:r;
   });
 }

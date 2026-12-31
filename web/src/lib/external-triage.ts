@@ -26,7 +26,7 @@ export async function pendingGroups(tx:Tx, forMerge=false, target?:Target, statu
   const rows=await tx.$queryRaw<(Target & {id:string;hits:number;resourceKind:keyof typeof resourceLabels|null;latestContext:string|null;rank:number;probeSignal:number|null;mutedUntil:Date|null;first:Date;last:Date;matches:number;endpointId:string|null})[]>`
     WITH pending AS (
       SELECT provider,"ruleKey",host,port,method,path,"probeKey",max("probeSignal") AS "probeSignal",min(id) AS id,count(*)::int AS hits,
-        (array_agg("matchContext" ORDER BY "observedAt" DESC,id) FILTER (WHERE provider='sigma' AND "ruleKey"=${gatewayRule}))[1] AS "latestContext",
+        (array_agg("matchContext" ORDER BY "observedAt" DESC,id) FILTER (WHERE (provider='sigma' AND "ruleKey"=${gatewayRule}) OR (provider='crowdsec' AND "ruleKey"=${probeRule})))[1] AS "latestContext",
         min("receivedAt") AS first,max("receivedAt") AS last,
         max(CASE level WHEN 'critical' THEN 3 WHEN 'high' THEN 2 WHEN 'medium' THEN 1 WHEN 'low' THEN 0 WHEN 'info' THEN -1 ELSE -2 END) AS rank
       FROM "ExternalAlert" WHERE status=${status} ${filter}
