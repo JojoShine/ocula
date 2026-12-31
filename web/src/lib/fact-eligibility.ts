@@ -1,3 +1,4 @@
+import reviewedSites from "./reviewed-sites.json";
 import {gatewayRule} from "./alert-providers";
 import {externalRuleCode} from "./external-alerts";
 import type { Prisma } from "@prisma/client";
@@ -308,7 +309,7 @@ export function isReviewedPrototypeMockPreviewHit(
   params: ReviewedPrototypeMockPreviewParams
 ): boolean {
   const host = params.host.trim().toLowerCase().replace(/\.$/, "");
-  if (host !== "tbtparent.me") {
+  if (!reviewedSites.host || host !== reviewedSites.host) {
     return false;
   }
   if (params.method.trim().toUpperCase() !== "GET") {

@@ -1,0 +1,24 @@
+# Resolved relative to the installation root (the first Compose file).
+services:
+  postgres:
+    image: ${OCULA_POSTGRES_IMAGE:?Missing PostgreSQL image}
+    pull_policy: never
+  agent-tls:
+    image: ${OCULA_NGINX_IMAGE:?Missing nginx image}
+    pull_policy: never
+  ocula:
+    pull_policy: never
+    environment:
+      OCULA_DEVICE_KEY_FILE: /run/ocula/device-vault.pem
+      OCULA_ENGINE_STORE: /run/ocula-public
+      OCULA_ENGINE_URL: ${OCULA_CONSOLE_URL:?Missing HTTPS origin}
+      OCULA_REVIEW_FROM: ${OCULA_REVIEW_FROM:?Missing activation time}
+      OCULA_MONITOR_HOSTS: ${OCULA_MONITOR_HOSTS:-}
+      OCULA_TRUSTED_PROXY_HOPS: ${OCULA_TRUSTED_PROXY_HOPS:-}
+      OCULA_LOCAL_HOPS: ${OCULA_LOCAL_HOPS:-}
+      OCULA_OPERATIONS_AGENT_IDS: ${OCULA_OPERATIONS_AGENT_IDS:-}
+      OCULA_ATTACK_AUDIT_AGENT_IDS: ${OCULA_ATTACK_AUDIT_AGENT_IDS:-}
+      OCULA_ABUSECH_KEY: ${OCULA_ABUSECH_KEY:-}
+      NVD_API_KEY: ${NVD_API_KEY:-}
+    volumes:
+      - ./full/device-vault.pem:/run/ocula/device-vault.pem:ro

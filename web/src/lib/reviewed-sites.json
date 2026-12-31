@@ -1,0 +1,17 @@
+{
+  "host": "tbtparent.me",
+  "routes": [
+    "tbtparent.me GET /projects/{id}",
+    "www.counttech.cloud GET /api/admins",
+    "tbtparent.me POST /api/auth",
+    "tbtparent.me GET /api/system/system-config",
+    "tbtparent.me POST /surveys/api/auth/login",
+    "tbtparent.me POST /task-sprite/admin/login",
+    "www.counttech.cloud POST /api/auth/login",
+    "www.counttech.cloud POST /api/user/auth",
+    "www.counttech.cloud GET /api/user/info",
+    "www.counttech.cloud POST /api/visitor/apply",
+    "www.counttech.cloud GET /api/visitor/latest-record",
+    "www.counttech.cloud GET /api/visitor/list"
+  ]
+}

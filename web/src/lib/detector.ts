@@ -1,3 +1,4 @@
+import reviewedSites from "./reviewed-sites.json";
 import crypto from "crypto";
 import type {
   AuthType,
@@ -10,7 +11,7 @@ import { detectWebSecuritySignals } from "./websec";
 import { observeTraversalResponse } from "./attack-outcome";
 
 export function isReviewedPasswordPolicyResponse(host: string, method: string, path: string, status: number, body?: string): boolean {
-  if (host !== "tbtparent.me" || (method !== "GET" && method !== "PUT") ||
+  if (!reviewedSites.host || host !== reviewedSites.host || (method !== "GET" && method !== "PUT") ||
       path !== "/api/system/system-config" || status !== 200 || !body) return false;
   try {
     const policy = JSON.parse(body)?.data?.password_policy;

@@ -1,3 +1,4 @@
+import reviewedSites from "./reviewed-sites.json";
 import { BULK_MIN, isBulkRule, responsePhones } from "./bulk-evidence";
 import { resolveProxyRoute } from "./proxy-routes";
 import { visitSource } from "./attack-trace";
@@ -499,20 +500,7 @@ const MANAGEMENT_SIGNING_HEADERS = [
   "x-management-signature",
 ];
 
-const REVIEWED_SERVICE_ROUTES = new Set([
-  "tbtparent.me GET /projects/{id}",
-  "www.counttech.cloud GET /api/admins",
-  "tbtparent.me POST /api/auth",
-  "tbtparent.me GET /api/system/system-config",
-  "tbtparent.me POST /surveys/api/auth/login",
-  "tbtparent.me POST /task-sprite/admin/login",
-  "www.counttech.cloud POST /api/auth/login",
-  "www.counttech.cloud POST /api/user/auth",
-  "www.counttech.cloud GET /api/user/info",
-  "www.counttech.cloud POST /api/visitor/apply",
-  "www.counttech.cloud GET /api/visitor/latest-record",
-  "www.counttech.cloud GET /api/visitor/list",
-]);
+const REVIEWED_SERVICE_ROUTES = new Set<string>(reviewedSites.routes);
 const PREVIEW_BUNDLE_PATH = /^\/task-sprite\/library\/preview-sandbox\/[\w-]+\.[\w-]+\/bundle\/.+$/;
 
 type ObservedAuthType = AuthType | "management_signature" | "signed_link";
@@ -1271,7 +1259,7 @@ export async function ingestEvents(
       event={...event,hasBusiness:false,...(!allowed && {hasPacket:false,sampleReady:false,passwordCheck:undefined})};
     }
     // These two routes are protected by the application's management signature guard.
-    const reviewedManagementRoute = host === "tbtparent.me" && observedPort === 0 &&
+    const reviewedManagementRoute = !!reviewedSites.host && host === reviewedSites.host && observedPort === 0 &&
       method === "GET" && event.rawPath === normalizedPath &&
       (normalizedPath === MANAGEMENT_MONITOR_PATH || normalizedPath === MANAGEMENT_SCHEDULER_PATH);
     const signedManagement = reviewedManagementRoute && event.statusCode === 200 &&
@@ -1283,7 +1271,7 @@ export async function ingestEvents(
       ? `${host} ${method} ${normalizedPath}`
       : "";
     // The preview bundle handler validates the signed URL before serving any resource.
-    const signedPreview = host === "tbtparent.me" && observedPort === 0 && method === "GET" &&
+    const signedPreview = !!reviewedSites.host && host === reviewedSites.host && observedPort === 0 && method === "GET" &&
       event.statusCode === 200 && PREVIEW_BUNDLE_PATH.test(event.rawPath);
     let eventAuthType: ObservedAuthType = event.authType || "none";
     if (signedManagement) eventAuthType = "management_signature";
@@ -1646,7 +1634,7 @@ export async function ingestEvents(
       const field = hit.matchedFindings[0];
       if (hit.code === "SHADOW_API_SENSITIVE_FLOW" && rule.severity === "high" && !rule.inTheWild &&
           !parseLocalOverride(rule.localOverrideJson)?.severity && sanitizedSignals.length === 0 &&
-          host === "tbtparent.me" && observedPort === 0 && method === "POST" &&
+          !!reviewedSites.host && host === reviewedSites.host && observedPort === 0 && method === "POST" &&
           event.rawPath === observedPath && observedPath === "/task-sprite/sync" &&
           event.statusCode === 200 && eventAuthType === "bearer" && !event.responseValuesIncomplete &&
           event.maskedRequest.headerKeys.some(key => key.toLowerCase() === "authorization") &&

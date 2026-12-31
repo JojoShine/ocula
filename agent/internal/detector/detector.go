@@ -1027,7 +1027,7 @@ func mirroredCacheBuster(host string, query url.Values, headers http.Header) boo
 }
 
 func isReviewedPasswordPolicyResponse(host, method, path string, status int, body string) bool {
-	if host != "tbtparent.me" || (method != http.MethodGet && method != http.MethodPut) || path != "/api/system/system-config" || status != http.StatusOK {
+	if reviewedSite == "" || host != reviewedSite || (method != http.MethodGet && method != http.MethodPut) || path != "/api/system/system-config" || status != http.StatusOK {
 		return false
 	}
 	var response struct {

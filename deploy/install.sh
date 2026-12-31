@@ -10,7 +10,7 @@ previous_compose_hash=593647cd2167270feb6da3a455daccf72d62c7daa62b7b41087a0d89e6
 release=ghcr.io/jojoshine/ocula@sha256:8fe2bc811c17ce0002161f8201a099eed6b343d1e75b42c243fc10d024b2656f
 source_dir=$(cd -- "$(dirname -- "$0")" && pwd -P)
 dir=/opt/ocula
-port='' image='' bind='' secure='' logs=false
+port='' image='' bind='' secure='' logs=false full=''
 die() { printf 'Ocula 安装中止。%s\n' "$*" >&2; exit 1; }
 
 while (($#)); do
@@ -21,6 +21,7 @@ while (($#)); do
     --public) bind=0.0.0.0 ;;
     --https) secure=true ;;
     --with-logs) logs=true ;;
+    --full) full=${2:?缺少新平台域名或 IPv4 地址}; shift ;;
     -h|--help)
       cat <<'HELP'
 用法：sudo bash install.sh [选项]
@@ -30,6 +31,7 @@ while (($#)); do
   --https          使用已有 HTTPS 反向代理时启用 Secure Cookie
   --image 镜像     使用指定的可信 Ocula 镜像，默认固定版 Linux amd64
   --with-logs      在本机安装独立的 logs 服务，要求 Linux、root 和 systemd
+  --full HOST      独立完整安装包，生成新证书和密钥，安装五个被动引擎（Linux x86_64）
 重复执行沿用安装目录中的配置。密码仅保存在受保护的 .env 文件中。
 HELP
       exit 0 ;;
@@ -41,6 +43,13 @@ done
 [[ -z $port || $port =~ ^[1-9][0-9]{0,4}$ && $port -le 65535 ]] || die '端口应在 1 到 65535 之间'
 [[ -z $image || $image =~ ^[a-zA-Z0-9][a-zA-Z0-9_./:@-]*$ ]] || die '无效的镜像名称'
 [[ ! -L $dir ]] || die '安装目录不能是符号链接'
+if [[ -n $full ]]; then
+  [[ -f $source_dir/full/setup.sh ]] || die '请使用完整离线发行包'
+  source "$source_dir/full/setup.sh"
+  check_full_host
+elif [[ -e $dir/full || -f $source_dir/images.tar ]]; then
+  die '完整安装请指定 --full HOST，避免丢失扩展配置'
+fi
 if [[ -e $dir ]]; then
   [[ -d $dir && -O $dir ]] || die '请使用安装目录的所有者执行'
   if [[ -n $(find "$dir" -mindepth 1 -maxdepth 1 -print -quit) ]]; then
@@ -49,6 +58,8 @@ if [[ -e $dir ]]; then
       die '目标目录已有其他配置或数据，未作更改。请指定新的空目录'
     fi
     [[ ! -f $dir/.initialized || -s $dir/pgdata/PG_VERSION ]] || die '检测到原数据库缺失，请检查数据挂载'
+    [[ -z $full || ( -f $dir/full/hostname && ! -L $dir/full && $(cat "$dir/full/hostname") == "$full" ) ]] ||
+      die '仅支持新建完整平台或原地址重试，不接管其他安装'
   fi
 fi
 if $logs; then
@@ -92,6 +103,9 @@ for container in ocula-web ocula-postgres; do
     [[ -f $dir/.env && $owner -ef $dir ]] || die "已有其他部署使用 ${container}，未作更改"
   fi
 done
+if [[ -n $full ]]; then
+  check_full_target
+fi
 
 mkdir -p "$dir"
 cd "$dir"
@@ -116,6 +130,7 @@ if [[ ! -f .env ]]; then
       "https://raw.githubusercontent.com/JojoShine/ocula/$revision/deploy/docker-compose.prod.yml" -o "$work/compose"
   fi
   verify_compose "$work/compose"
+  if [[ -n $full ]]; then prepare_full; fi
   if [[ -z $image ]]; then
     case "$(docker info --format '{{.Architecture}}')" in
       x86_64|amd64) image=$release ;;
@@ -130,6 +145,7 @@ if [[ ! -f .env ]]; then
     echo 'OCULA_ADMIN_USERNAME=admin'
     echo 'POSTGRES_DB=ocula'
     echo 'POSTGRES_USER=ocula'
+    if [[ -n $full ]]; then full_settings; fi
     for key in POSTGRES_PASSWORD OCULA_ADMIN_PASSWORD OCULA_SESSION_SECRET OCULA_VAULT_KEY; do
       value=$(openssl rand -hex 32)
       printf '%s=%s\n' "$key" "$value"
@@ -150,7 +166,12 @@ address=$(setting OCULA_PORT)
 [[ -z $port || $port == "${address##*:}" ]] && [[ -z $bind || $bind == "${address%:*}" ]] &&
   [[ -z $image || $image == "$(setting OCULA_IMAGE)" ]] && [[ -z $secure || $secure == "$(setting OCULA_COOKIE_SECURE)" ]] ||
   die '参数与已有安装不一致，已保留原配置'
-compose() { docker compose -p ocula --env-file .env -f docker-compose.prod.yml "$@"; }
+files=(-f docker-compose.prod.yml)
+if [[ -n $full ]]; then
+  files+=(-f docker-compose.agent-tls.yml -f full/compose.yml)
+  validate_full
+fi
+compose() { docker compose -p ocula --env-file .env "${files[@]}" "$@"; }
 compose config --quiet
 echo '正在启动 PostgreSQL 和 Ocula，首次运行会下载镜像并初始化数据库。'
 compose up -d --wait --wait-timeout 240 || die "启动失败。请在 $dir 运行 docker compose -p ocula -f docker-compose.prod.yml ps 排查，修复后重试"
@@ -161,7 +182,9 @@ health=$(curl --noproxy '*' --max-time 10 -fsS "$url/api/v1/health")
 touch .initialized
 printf '控制台已启动，本机地址 %s\n管理员账号 %s\n' "$url" "$(setting OCULA_ADMIN_USERNAME)"
 printf '在服务器私密终端查看密码：sudo grep "^OCULA_ADMIN_PASSWORD=" %q\n' "$dir/.env"
-if [[ $address == 127.0.0.1:* ]]; then
+if [[ -n $full ]]; then
+  finish_full
+elif [[ $address == 127.0.0.1:* ]]; then
   echo "仅监听本机。远程访问请配置 HTTPS 反向代理，或使用 SSH 端口转发。"
 fi
 
