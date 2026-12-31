@@ -146,6 +146,7 @@ const NAV_ITEMS: NavItemConfig[] = [
   { id:"scans", group:"资产中心", label:"主动自查", purpose: "对已授权的资产安排自查，查看检查结果并跟进整改。", subtitle:"资产授权、自查计划与整改清单", icon:ScanSearch },
   { id:"facts", group:"安全分析", label:"风险研判", purpose: "按风险分类核对证据，判断是否需要处置或转为事件。", subtitle:"风险发现、待研判风险、已处置风险与证据", icon:ShieldAlert },
   { id:"behavior", group:"安全分析", label:"行为分析", purpose: "查看谁在访问哪些接口，识别异常读取、访问频率变化和权限问题。", subtitle:"API 行为、用户画像、敏感数据行为、流量分类与权限", icon:ChartNoAxesCombined },
+  { id:"east-west", group:"安全分析", label:"东西向流量", purpose:"核对内网服务依赖、异常通信与采集盲区。", subtitle:"东西向流量、业务依赖、跨业务访问与访问策略", icon:Network },
   { id:"external-alerts", group:"安全分析", label:"第三方告警", purpose: "核对第三方引擎的告警来源和受影响资产，查看关联的风险与证据。", subtitle:"待核对目标、来源记录、已忽略告警与推送配置", icon:Radar },
   { id:"ip-guard", group:"安全分析", label:"IP 封禁", purpose: "管理站点的限时封禁和白名单，核对执行范围、到期时间与同步状态。", subtitle:"高频 SQL 注入阈值发现、手动限时封禁和站点白名单", icon:ShieldAlert },
   { id:"collectors", group:"安全分析", label:"检测规则", purpose: "管理检测规则和例外范围，核对哪些请求或敏感数据会触发风险提示。", subtitle:"采集与规则、规则库与白名单、HAR 离线导入、被动检测", icon:SlidersHorizontal },

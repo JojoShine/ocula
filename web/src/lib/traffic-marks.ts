@@ -65,7 +65,7 @@ export function matchesPeer(rule:Rule,p:Peer){
 }
 export function peerInfo(rules:Rule[],p:Peer){
   const hits=rules.filter(r=>matchesPeer(r,p));
-  return {internal:internalHost(p.remote)||hits.some(r=>r.spec.zone==="internal"),mark:hits[0]?.spec,
+  return {internal:internalHost(p.remote)||hits.some(r=>r.spec.zone==="internal"),mark:hits.at(0)?.spec,
     tags:[...new Set(hits.flatMap(r=>r.spec.tags))]};
 }
 
@@ -86,4 +86,20 @@ export function apiMatch(s:MarkSpec){
 export function markExpression(rules:Rule[]){
   const terms=rules.filter(r=>apiScope(r.spec.scope)).map(r=>Prisma.sql`WHEN v."agentId"=${r.agentId} AND v."occurredAt">=${r.startsAt} AND ${apiMatch(r.spec)} THEN ${r.id}`);
   return terms.length?Prisma.sql`CASE ${Prisma.join(terms," ")} END`:Prisma.sql`NULL::text`;
+}
+
+// Share only a business label. The original rule's trust, zone, tags and permissions
+// must stay on its own node, even for two gateways serving the same backend.
+export function peerBusiness(rules:Rule[],p:Peer,active:Set<string>,info=peerInfo(rules,p)){
+  if(info.mark?.businessId)return {businessId:info.mark.businessId,origin:"local" as const};
+  if(!info.internal)return;
+  for(const scope of ["service","address"]){
+    const ids=new Set<string>();
+    for(const r of rules){
+      if(!active.has(r.agentId)||r.spec.scope!==scope||!r.spec.businessId)continue;
+      if(matchesPeer(r,{...p,agentId:r.agentId}))ids.add(r.spec.businessId);
+    }
+    if(ids.size>1)return {origin:"conflict" as const};
+    if(ids.size)return {businessId:[...ids][0],origin:"shared" as const};
+  }
 }

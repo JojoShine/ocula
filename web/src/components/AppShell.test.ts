@@ -89,7 +89,7 @@ it("exposes a dedicated third-party alert destination, preserving drill-down sea
   const items=availableItems({});
   const group=(name:string)=>items.filter(i=>i.group===name).map(i=>i.label);
   expect(group("事件中心")).toEqual(["业务事件","告警明细"]);
-  expect(group("安全分析")).toEqual(["风险研判","行为分析","第三方告警","IP 封禁","检测规则"]);
+  expect(group("安全分析")).toEqual(["风险研判","行为分析","东西向流量","第三方告警","IP 封禁","检测规则"]);
   expect(availableItems({role:"ops"},true).some(i=>i.id==="external-alerts")).toBe(false);
   expect(availableItems({role:"ops"},true).some(i=>i.id==="ip-guard")).toBe(false);
   expect(group("资产中心")).toEqual(["业务系统","API 资产","主机设备","服务监控","主动自查"]);

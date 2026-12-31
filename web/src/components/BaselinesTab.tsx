@@ -244,9 +244,9 @@ function Inspector({row,refresh,recent}:{row:Row;recent:boolean;refresh:()=>void
   </section>;
 }
 
-export default function BaselinesTab({initialRecent=false}:{initialRecent?:boolean}){
+export default function BaselinesTab({initialRecent=false,peer}:{initialRecent?:boolean;peer?:{agentId:string;subject:string}}){
   const [data,show]=useState<List>(),[error,fail]=useState(""),[loading,busy]=useState(true);
-  const [filters,set]=useState({agent:"",state:initialRecent?"recent":"",kind:"",q:""});
+  const [filters,set]=useState({agent:peer?.agentId??"",state:initialRecent?"recent":"",kind:peer?"network":"",q:peer?peer.subject+" 内网":""});
   const [page,turn]=useState(1),[rev,update]=useState(0),[id,select]=useState("");
   const changes=(values:Partial<typeof filters>)=>{set({...filters,...values});turn(1);select("");};
   const params=new URLSearchParams({page:String(page)});

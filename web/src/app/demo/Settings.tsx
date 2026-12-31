@@ -80,3 +80,21 @@ export function Members({id,state,change}:Props) {
     </>};
   })}/>;
 }
+
+export function EastWest({id,state,change}:Props){
+  return <Explorer id={id} items={nodes.map((node,i)=>{
+    const key="dependency_"+node.id,allowed=state.flags[key];
+    const target=["订单数据库","会员缓存","结算服务"][i],port=[5432,6379,8443][i];
+    return {id:node.id,name:target,summary:node.name+" → TCP "+port,status:allowed?"已授权":"新增关系待确认",detail:<>
+      <p className="break-all font-mono">{node.name} → 10.0.2.{i+1}:{port}</p>
+      <Numbers values={[["可学习窗口",[34,21,16][i]],["发送流量",[12,4,5][i]+" MiB"],["接收流量",[93,17,12][i]+" MiB"]]}/>
+      <p>核对业务依赖后再授权。策略仅用于提醒，保留后续基线偏离提示。</p>
+      <div className={actions}>
+        <button className={button} onClick={()=>change(key,allowed?"恢复待确认":"已授权模拟依赖",{flags:{...state.flags,[key]:!allowed}})}>
+          {allowed?"恢复待确认":"授权此依赖"}</button>
+        <Jump tab="devices" id={node.id}>来源主机</Jump><Jump tab="baselines">行为基线</Jump>
+      </div>
+      <History state={state} target={key}/>
+    </>};
+  })}/>;
+}

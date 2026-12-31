@@ -33,7 +33,7 @@ export async function GET(req:Request){
   const send=(rows:unknown[],total:number,summary:unknown[]=[])=>Response.json({agents,rows,total,summary},options);
   if(view==="links"||view==="quality"||view==="suggest"){
     const businesses=view==="links"?await prisma.businessSystem.findMany({select:{id:true,name:true}}):undefined;
-    return Response.json({agents,businesses,summary:[],...await insights(prisma,agent,page,q,view)},options);
+    return Response.json({agents,businesses,summary:[],...await insights(prisma,agent,page,q,view,new Set(agents.map(a=>a.id)))},options);
   }
   if(view==="traffic"){
     const rules=await activeMarks(prisma,agent);

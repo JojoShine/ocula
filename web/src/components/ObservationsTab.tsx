@@ -32,7 +32,7 @@ const badge="inline-flex rounded-md bg-cyan-50 px-2 py-1 text-xs font-medium tex
 const muted="text-xs leading-5 text-slate-500 dark:text-slate-400";
 const panel="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900";
 const button="rounded-lg border border-slate-300 px-3 py-2 text-xs hover:border-cyan-600 disabled:opacity-40 dark:border-slate-700";
-type Row={groupDecision?:string;mark?:MarkSpec;tags?:string[];ip?:string|null;sourceBasis?:string;port:number;incidentId?:string;
+type Row={owner?:{origin:string;businessId?:string};groupDecision?:string;mark?:MarkSpec;tags?:string[];ip?:string|null;sourceBasis?:string;port:number;incidentId?:string;
   recent:number;base?:{days:number;windows:number;median:number};deviation?:boolean;
   prefix:string;category:string;apiCount:number;n:number;proc:number;dns:number;short:number;windows:number;enabled:boolean;
   flowDNS:boolean;flowProcess:boolean;outgoing:number;omitted:number;skipped:number;
@@ -275,7 +275,7 @@ export default function ObservationsTab({view,agent,setAgent:node,initialQuery="
             <span className={badge}>{data?.agents.find(a=>a.id===r.agentId)?.name}</span>→
             <span className="rounded-md bg-slate-500/10 px-3 py-2">{r.process??"进程待核实"}</span>→
             <strong className="break-all">{r.domain??r.remote} · {r.protocol}/{r.port} · {r.internal?"内网":"公网"}</strong>→
-            <span className={badge}>{data?.businesses?.find(b=>b.id===r.mark?.businessId)?.name??"业务待标记"}</span>
+            <span className={badge}>{r.owner?.origin==="conflict"?"归属冲突":data?.businesses?.find(b=>b.id===r.owner?.businessId)?.name??"业务待标记"}{r.owner?.origin==="shared"&&" · 跨节点参考"}</span>
           </div>
           <p>{r.groups} 组 · 发出 {bytes(r.tx)} · 收到 {bytes(r.rx)}</p>
           <p className={muted}>最近 5 分钟发出 {bytes(r.recent)} · {r.base&&r.base.days>=3&&r.base.windows>=6?"历史中位数 "+bytes(r.base.median):"基线积累中"} · {r.base?.days??0} / 3 天，{r.base?.windows??0} / 6 个窗口 {r.deviation&&" · 偏离基线"}</p>

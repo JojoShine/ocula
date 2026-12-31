@@ -400,6 +400,7 @@ model AgentNode {
   flowDNS Boolean @default(false)
   flowProcess Boolean @default(false)
   flowWindows FlowWindow[]
+  eastWestPolicies EastWestPolicy[]
   logStreams      AgentLogStream[]
 
   @@index([status])
@@ -451,6 +452,19 @@ model EgressAllow {
   subject String
   until DateTime
   reason String
+  @@id([agentId,subject])
+}
+
+// Advisory only. Never consumed by firewall or allow-list synchronization.
+model EastWestPolicy {
+  agent AgentNode @relation(fields:[agentId],references:[id],onDelete:Cascade)
+  agentId String
+  subject String
+  decision String
+  note String
+  revision Int @default(1)
+  updatedAt DateTime @updatedAt
+
   @@id([agentId,subject])
 }
 

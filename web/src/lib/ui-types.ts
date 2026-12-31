@@ -16,6 +16,7 @@ export type NavTabId =
   | "facts"
   | "external-alerts"
   | "behavior"
+  | "east-west"
   | "baselines"
   | "observations"
   | "monitors"

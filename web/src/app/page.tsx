@@ -36,6 +36,7 @@ const ThirdPartyAlertsTab = dynamic(() => import("@/components/ExternalAlertsPan
 const ReviewDesk = dynamic(() => import("@/components/ReviewDesk").then(m => m.ReviewDesk), { loading: TabLoading });
 const DevicesTab = dynamic(() => import("@/components/DevicesTab").then(m => m.DevicesTab), { loading: TabLoading });
 const MonitorsTab = dynamic(() => import("@/components/MonitorsTab").then(m => m.MonitorsTab), { loading: TabLoading });
+const EastWestTab = dynamic(() => import("@/components/EastWestTab"), { loading: TabLoading });
 const AnalysisWorkspace = dynamic(() => import("@/components/AnalysisWorkspace").then(m=>m.AnalysisWorkspace), { loading: TabLoading });
 const AttackEventsTab = dynamic(() => import("@/components/AttackEventsTab").then(m => m.AttackEventsTab), { loading: TabLoading });
 const GraphExplorerTab = dynamic(() => import("@/components/GraphExplorerTab"), { loading: TabLoading });
@@ -438,6 +439,7 @@ export default function HomePage() {
         <div className="mb-4"><AssetViews section="主机设备" secondary={activeTab!=="devices"}
           onChange={network=>navigateDevice(network?"network":"devices")}/></div>}
       {activeTab === "devices" && <DevicesTab key={refreshKey} view={deviceView} navigate={navigateDevice} />}
+      {activeTab==="east-west"&&<EastWestTab key={refreshKey} onConfigure={configureSessions}/>}
       {(activeTab==="network"||activeTab==="baselines"||activeTab==="observations"||activeTab==="behavior")&&
         <AnalysisWorkspace key={analysisKey+"-"+refreshKey} username={username} tab={activeTab} navigate={setActiveTab} onConfigure={configureSessions}
           onFact={handleSelectFact} onGuard={()=>handleSidebarTabChange("ip-guard")}/>}

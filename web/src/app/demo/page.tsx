@@ -15,7 +15,7 @@ import {actions,button,link,muted,Numbers} from "./Explorer";
 import {Review} from "./Review";
 import {Attacks,Events,External,Guard,Inbox} from "./Events";
 import {Assets,Checks,Fields,Machines} from "./Inventory";
-import {Members,Outbound,Rules} from "./Settings";
+import {EastWest,Members,Outbound,Rules} from "./Settings";
 
 const Topology=dynamic(()=>import("@/components/BusinessTopology").then(m=>m.BusinessTopology));
 const Graph=dynamic(()=>import("@/components/GraphExplorerTab"));
@@ -97,6 +97,7 @@ function DemoContent({tab,...props}:Props & {tab:NavTabId}) {
       initialDataType={findings.find(f=>f.dataType===id)?.dataType} onSelectAsset={openAsset} onSelectFact={openFact}/>;
     case "behavior": return <><div className="mb-2"><button className={link} onClick={()=>go("baselines",id)}>查看行为基线 <ArrowRight size={14}/></button></div>
       <Behavior sample={behavior} onSelectFact={openFact} initialEndpoint={id}/></>;
+    case "east-west": return <EastWest {...props}/>;
     case "network":
     case "observations": return <>
       <div className={actions}>

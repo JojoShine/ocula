@@ -1,7 +1,7 @@
 import { egressScope } from "./egress-scope";
 import { learningGate } from "./baseline-admission";
 import type { Prisma } from "@prisma/client";
-import { activeMarks,peerInfo,markExpression } from "./traffic-marks";
+import { activeMarks,peerInfo,peerBusiness,markExpression } from "./traffic-marks";
 import { internalHost } from "./internal-networks";
 
 type DB=Prisma.TransactionClient;
@@ -28,9 +28,9 @@ export function volumeDeviation(bytes:number,b?:Base){
 }
 type Link={agentId:string;subject:string;at:Date;remote:string;port:number;protocol:string;domain:string|null;process:string|null;
   tx:number;rx:number;recent:number;groups:number;total:number};
-export async function insights(db:DB,agent:string,page:number,q:string,mode:string){
+export async function insights(db:DB,agent:string,page:number,q:string,mode:string,active:Set<string>){
   const now=Date.now();
-  const rules=await activeMarks(db,agent);
+  const rules=await activeMarks(db,mode==="links"?undefined:agent);
   if(mode==="suggest"){
     type Item={agentId:string;host:string;prefix:string;ip:string|null;clientType:string;n:number;apiCount:number;total:number};
     const rows=await db.$queryRaw<Item[]>`WITH pending AS (
@@ -86,6 +86,7 @@ export async function insights(db:DB,agent:string,page:number,q:string,mode:stri
   const bases=await outboundBases(db,now,agent);
   return {rows:rows.map(r=>{
     const base=bases.get(routeKey(r));
-    return {...r,...peerInfo(rules,r),base,deviation:volumeDeviation(r.recent,base)};
+    const info=peerInfo(rules,r);
+    return {...r,...info,owner:peerBusiness(rules,r,active,info),base,deviation:volumeDeviation(r.recent,base)};
   }),total:rows[0]?.total??0};
 }
