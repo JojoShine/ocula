@@ -4,7 +4,7 @@ import { useEffect,useState } from "react";
 import { Activity,ChevronRight,RefreshCw,Search } from "lucide-react";
 import { apiFetch,formatTraffic } from "@/lib/ui-types";
 import { trafficNames } from "@/lib/traffic-class";
-import { sparseErrors,blockerHelp,learningProgress,nextStage,metricReady,activeMode,decisions,dimensions,metrics,stages,type Control,type Dimension,type Reference,type Values } from "@/lib/baseline-rules";
+import { biasedTraffic,volumeMetric,sparseErrors,blockerHelp,learningProgress,nextStage,metricReady,activeMode,decisions,dimensions,metrics,stages,type Control,type Dimension,type Reference,type Values } from "@/lib/baseline-rules";
 import { Input } from "./ui/Input";
 import { Select } from "./ui/Select";
 import { Pagination, PageViewport, usePageData } from "./ui/Pagination";
@@ -43,23 +43,31 @@ function display(key:string,n:number){
 }
 type Named={id:string;name:string};
 type Obj={id:string;kind:Dimension;cohort:string;label:string;zone:string;latest:string;businessId:string|null;revision:number;control:Control};
-type Row=Obj&{recentCount:number;lastPending:string|null;pendingReason:string|null}&Pick<Reference,"eligible"|"elapsed"|"observationOnly">&{state:string;status:string;pending:number;peak:number;node:string;days:number;windows:number;period:string;blockers:string[]};
+type Row=Obj&{pendingCoverage?:Reference["coverage"];recentCount:number;lastPending:string|null;pendingReason:string|null}&Pick<Reference,"eligible"|"elapsed"|"observationOnly">&{state:string;status:string;pending:number;peak:number;node:string;days:number;windows:number;period:string;blockers:string[]};
 type List={agents:Named[];rows:Row[];counts:{recent:number;rechecking:number;objects:number;covered:number;stable:number;pending:number;learning:number;blocked:number;total:number;latest:string|null}[]};
-type Sample={at:string;period:string;decision:string;priority:number;features:string[];values:Values;reference:Reference;reasons:string[];blockers:string[];revision:number;incidentId:string|null};
+type Sample={observed?:NonNullable<Reference["coverage"]>&{requests:number;apis:number;bytes:number};at:string;period:string;decision:string;priority:number;features:string[];values:Values;reference:Reference;reasons:string[];blockers:string[];revision:number;incidentId:string|null};
 type Detail={obj:Obj;businesses:Named[];samples:Sample[];total:number;audit:{createdAt:string;actor:string;action:string;detailJson:{note:string;at?:string}}[]};
 const err=(e:unknown)=>e instanceof Error?e.message:"加载失败";
 const category=(o:Obj)=>trafficNames[o.cohort]??o.zone;
 
 
+function biased(s:Sample){
+  return !s.reference.observationOnly&&biasedTraffic(s.reference.coverage??s.observed);
+}
+function usable(s:Sample,key:string){
+  const b=s.reference.metrics[key];
+  return b&&metricReady(b,s.reference,key)&&!(volumeMetric(key)&&biased(s))?b:undefined;
+}
+
 function Trend({samples,metric}:{samples:Sample[];metric:string}){
   const rows=[...samples].reverse().filter(s=>s.values[metric]!==undefined);
   if(!rows.length)return null;
-  const max=Math.max(1,...rows.flatMap(r=>[r.values[metric],r.reference.metrics[metric]?.high??0]));
+  const max=Math.max(1,...rows.flatMap(r=>[r.values[metric],usable(r,metric)?.high??0]));
   return <div className="space-y-2">
     <div className="flex flex-wrap justify-between gap-1 text-xs"><b>{metrics[metric][0]}趋势</b><span className={muted}>本页窗口 · <span className={accent}>实际值</span> / <span className={warn}>参考中位数</span></span></div>
     <div className="flex h-24 items-end gap-2 border-b border-slate-300 dark:border-slate-700">
       {rows.map(r=>{
-        const b=r.reference.metrics[metric];
+        const b=usable(r,metric);
         return <div key={r.at} className="relative flex h-full flex-1 items-end justify-center bg-slate-400/5" title={stamp(r.at)+" · "+display(metric,r.values[metric])+(b?" / "+display(metric,b.median):"")}>
           <span className={"w-1/2 max-w-12 rounded-t "+(r.priority?"bg-rose-500":"bg-cyan-600")} style={{height:r.values[metric]*100/max+"%"}}/>
           {b&&<span className="absolute w-full border-t-2 border-amber-500" style={{bottom:b.median*100/max+"%"}}/>}
@@ -142,7 +150,11 @@ function Inspector({row,refresh,recent}:{row:Row;recent:boolean;refresh:()=>void
   const keys=Object.keys(s?.values??{}).filter(k=>metrics[k]);
   const trigger=keys.find(k=>s?.reasons.some(reason=>reason.startsWith(metrics[k][0])));
   const selected=keys.includes(metric)?metric:trigger??keys[0];
-  const compared=s&&keys.some(k=>s.reference.metrics[k]&&metricReady(s.reference.metrics[k],s.reference));
+  const compared=s&&keys.some(k=>usable(s,k));
+  const limited=s&&biased(s);
+  const history=s?.observed;
+  const historicalOnly=limited&&s.priority>0&&s.reasons.length>0&&s.reasons.every(reason=>
+    keys.some(k=>volumeMetric(k)&&reason.startsWith(metrics[k][0])));
   return <section className={panel+" space-y-5 p-4 sm:p-5"}>
     <div className="space-y-2"><p className={muted}>{row.node} · {dimensions[row.kind]} · {category(row)||"资源指标"}</p>
       <h3 className="break-all text-base font-semibold">{row.label}</h3></div>
@@ -156,18 +168,23 @@ function Inspector({row,refresh,recent}:{row:Row;recent:boolean;refresh:()=>void
       <div className={"space-y-2 rounded-lg p-3.5 text-xs leading-5 "+(s.priority?"border border-amber-200 bg-amber-50/70 dark:border-amber-500/30 dark:bg-amber-500/10":"bg-slate-400/5")}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <b className={"text-sm "+(s.priority?warn:accent)}>
-            {s.priority>0?"发现异常偏离 · "+["","一般关注","重点核实","优先调查"][s.priority]:s.decision==="blocked"?"当前窗口不参与学习":!compared?"参考样本不足，暂不判断常态":"未触发偏离规则"}
+            {historicalOnly?"历史偏离 · 当时的参考样本有偏差":s.priority>0?"发现异常偏离 · "+["","一般关注","重点核实","优先调查"][s.priority]:s.decision==="blocked"?"当前窗口不参与学习":!compared?"参考样本不足，暂不判断常态":"未触发偏离规则"}
           </b>
           <span className={muted}>{decisions[s.decision]} · {s.period}</span>
         </div>
-        {s.reasons.length>0?<ul className="list-disc space-y-1 pl-4 text-slate-800 dark:text-slate-100">
+        {limited&&<p className={warn}>同期多数窗口被隔离，少量合格样本无法代表常规流量。请求量、接口数、响应量等暂停倍数比较。</p>}
+        {historicalOnly?<details><summary className="cursor-pointer">查看原始触发依据（保留历史记录）</summary>
+          <p>{s.reasons.join("、")}</p></details>:s.reasons.length>0?<ul className="list-disc space-y-1 pl-4 text-slate-800 dark:text-slate-100">
           {s.reasons.map(v=><li key={v}>{v}</li>)}
         </ul>:<p className={muted}>{s.blockers.length?"原因："+s.blockers.join("、")+"（"+blockerHelp(s.blockers)+"）":compared?"已对比具备参考样本的指标。":"等待积累可比窗口。"}</p>}
         {sparseErrors(s.values)&&<p>本窗口仅 {s.values.requests} 次请求，失败不足 3 次，错误率仅供参考。</p>}
         {s.incidentId&&<a className={"inline-block font-medium "+accent} href={"#incident="+s.incidentId}>查看关联业务事件 →</a>}
         <div className="mt-2 space-y-1 border-t border-slate-400/25 pt-2">
-            <p>学习阶段 · {stages[s.reference.state]} · {learningProgress(s.reference)}{!row.control.frozen&&" · "+nextStage(s.reference)}</p>
-            {s.reference.basis&&s.reference.confidence&&s.reference.windows>0&&<p>
+            <p>学习阶段 · {limited?"流量样本不足":stages[s.reference.state]} · {learningProgress(s.reference)}{!limited&&!row.control.frozen&&" · "+nextStage(s.reference)}</p>
+            {history&&<p>同类日期同期 · {history.days} 天，共 {history.total} 个有流量的完整窗口，{history.admitted} 个合格，{history.isolated} 个受隔离条件影响。</p>}
+            {limited&&history&&<p>同期实测中位数包含待核实和隔离窗口，仅供对照，不作为正常基线。</p>}
+            {limited&&s.blockers.length>0&&<p>{blockerHelp(s.blockers)}</p>}
+            {!limited&&s.reference.basis&&s.reference.confidence&&s.reference.windows>0&&<p>
               对比参考 · {{hour:"同类日期同一小时",band:"同类日期相同时段",recent:"近期历史"}[s.reference.basis]}
               （{{high:"高",medium:"中",low:"低"}[s.reference.confidence]}置信度） · 已积累 {s.reference.days} 天 / {s.reference.windows} 个有效窗口
               {s.reference.observationOnly&&" · 仅参考用途待核实的流量"}</p>}
@@ -183,23 +200,24 @@ function Inspector({row,refresh,recent}:{row:Row;recent:boolean;refresh:()=>void
       </div>
       <div className="overflow-auto">
         <table className="w-full whitespace-nowrap text-right text-xs tabular-nums">
-          <thead className={muted}><tr>{["监测指标","当前值","平时中位数","正常参考区间","与平时对比"].map((v,i)=>
+          <thead className={muted}><tr>{["监测指标","当前值",limited?"中位数":"平时中位数","正常参考区间",limited?"比较状态":"与平时对比"].map((v,i)=>
             <th key={v} className={"px-2 py-2 font-medium "+(!i?"text-left":"")}>{v}</th>)}</tr></thead>
           <tbody>{keys.map(k=>{
-            const b=s.reference.metrics[k],n=s.values[k],ready=b&&metricReady(b,s.reference);
-            const ratio=ready?(b.median?num(n/b.median)+" 倍":n?"平时为 0，本次突增":"持平"):(b&&b.n>=6?"样本天数积累中":`学习中 (${b?.n??0}/6)`);
-            const high=ready&&((b.median>0&&n/b.median>=2)||(b.high>0&&n>b.high));
+            const b=s.reference.metrics[k],n=s.values[k],ready=usable(s,k);
+            const observed=limited&&history&&(k==="bytes"||k==="requests"||k==="apis")?history[k]:undefined;
+            const ratio=limited&&volumeMetric(k)?"样本偏少":ready?(b.median?num(n/b.median)+" 倍":n?"平时为 0，本次突增":"持平"):(b&&b.n>=6?"样本天数积累中":`学习中 (${b?.n??0}/6)`);
+            const high=ready&&s.reasons.some(reason=>reason.startsWith(metrics[k][0]));
             return <tr key={k} className={"border-t border-slate-200 dark:border-slate-800 "+(selected===k?"bg-cyan-500/5":"")}>
               <td className="text-left"><button className={"px-2 py-3 "+accent} onClick={()=>pick(k)}>{metrics[k][0]}</button></td>
               <td className="px-2 py-3 font-medium">{display(k,n)}</td>
-              <td className="px-2 py-3">{b?display(k,b.median):"—"}</td>
-              <td className="px-2 py-3">{b?display(k,b.low)+" – "+display(k,b.high):"—"}</td>
+              <td className="px-2 py-3">{ready?display(k,b.median):typeof observed==="number"?<><span className={muted}>同期实测 </span>{display(k,observed)}</>:"—"}</td>
+              <td className="px-2 py-3">{ready?display(k,b.low)+" – "+display(k,b.high):"—"}</td>
               <td className={"px-2 py-3 "+(high?warn:"")}>{ratio}</td>
             </tr>;
           })}</tbody>
         </table>
       </div>
-      <p className={muted}>点击任意指标名称可切换下方趋势图。参考区间为历史同期常态范围（第 10~90 百分位）。</p>
+      <p className={muted}>点击任意指标名称可切换下方趋势图。参考区间为合格窗口的第 10～90 百分位。{keys.includes("bytes")&&"响应量为 5 分钟内的响应字节总和。"}</p>
       {selected&&<Trend samples={data.samples} metric={selected}/>}
       {!!(s.features.length||s.reference.usual.length)&&<details className="space-y-2 text-xs leading-5">
         <summary className="cursor-pointer">当前与常见通信、接口或来源</summary>
@@ -262,7 +280,7 @@ export default function BaselinesTab({initialRecent=false}:{initialRecent?:boole
           系统每 5 分钟自动对比当前与历史同期波动，发现异常偏离时置顶提示（点此展开计算规则）
           {!!stats?.rechecking&&<span className={accent}> · 正在重评 {stats.rechecking} 个历史窗口</span>}
         </summary>
-        <p className="mt-1.5">学习节奏：30 分钟初期观察 → 24 小时基础监测 → 3 天初步基线 → 7 天稳定基线 → 30 个有效日成熟基线。优先对比同类日期同一小时，其次对比相同时段，样本不足时自动参考近期历史。</p>
+        <p className="mt-1.5">学习节奏：30 分钟初期观察 → 24 小时基础监测 → 3 天初步基线 → 7 天稳定基线 → 30 个有效日成熟基线。优先对比同类日期同一小时，其次对比相同时段，样本不足时参考近期历史。同期多数流量窗口被隔离时，暂停流量倍数比较。</p>
       </details>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Select ariaLabel="基线维度" value={filters.kind} onChange={kind=>changes({kind})} options={options({"":"全部维度",...dimensions})}/>
@@ -274,18 +292,20 @@ export default function BaselinesTab({initialRecent=false}:{initialRecent?:boole
     {error?<p className={warn} role="alert">{error}</p>:loading&&!data?<p role="status">正在读取基线…</p>:!current||!data||!stats?
       <section className={panel+" p-8 text-center"}>暂无符合条件的基线对象。请检查筛选条件和采集状态，首个完整窗口入库后刷新查看。
         {page>1&&<button className={button} onClick={()=>turn(1)}>回到首页</button>}</section>:
-      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-        <div className={panel+" space-y-3 p-3"}>
-          <PageViewport page={page} pageSize={12} total={stats.total} loading={loading} className={(stats.total>12?"":"max-h-[68vh] ")+"space-y-2 overflow-auto p-1"}>
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+        <div className={panel+" flex min-h-0 max-h-[68dvh] flex-col gap-3 p-3 xl:min-h-96 xl:max-h-none xl:[contain:size]"}>
+          <PageViewport fill page={page} pageSize={12} total={stats.total} loading={loading} className="space-y-2 p-1">
             {data.rows.map(r=>{
               const active=current.id===r.id;
+              const limited=biasedTraffic(r.pendingCoverage)&&Object.entries(metrics).some(([key,[label]])=>
+                volumeMetric(key)&&r.pendingReason?.startsWith(label));
               return <button key={r.id} aria-pressed={active} onClick={()=>select(r.id)}
                 className={"block w-full space-y-2 rounded-lg border p-3 text-left hover:border-cyan-600 "+(active?"border-cyan-600 bg-cyan-500/5":"border-slate-200 dark:border-slate-800")}>
                 <span className={"flex items-center justify-between gap-2 "+muted}><span>{dimensions[r.kind]} · {category(r)||"资源指标"}</span>
                   <span className={r.peak?warn:accent}>{states[r.status]}{r.pending>0&&" · "+(filters.state==="recent"?r.recentCount:r.pending)+" 窗口"}</span></span>
                 <strong className="flex items-center justify-between gap-2"><span className="line-clamp-2 break-all">{r.label}</span><ChevronRight className="shrink-0" size={16}/></strong>
                 {!!r.lastPending&&<span className={"block text-xs leading-5 "+(r.peak>=2?"font-semibold text-rose-700 dark:text-rose-300":warn)}>
-                  {r.peak>0&&"最高等级 · "+["","一般关注","重点核实","优先调查"][r.peak]+" · "}最近偏离 {stamp(r.lastPending)} · {r.pendingReason||"核对样本"}
+                  {r.peak>0&&"最高等级 · "+["","一般关注","重点核实","优先调查"][r.peak]+" · "}最近偏离 {stamp(r.lastPending)} · {limited&&r.pendingCoverage?`同期仅 ${r.pendingCoverage.admitted}/${r.pendingCoverage.total} 个窗口合格，原判断需复核`:r.pendingReason||"核对样本"}
                 </span>}
                 <span className={"block "+muted}>{r.node} · {stamp(r.latest)}</span>
                 <span className={"block "+muted}>{r.state==="waiting"?(r.blockers[0]??"等待新的完整窗口"):r.state==="frozen"?"暂停积累，继续检测":learningProgress(r)}</span>

@@ -13,6 +13,7 @@ export type Control=z.infer<typeof controlSchema>;
 export const valuesSchema=z.record(z.number().finite());
 export type Values=z.infer<typeof valuesSchema>;
 export const referenceSchema=z.object({
+  coverage:z.object({total:z.number(),days:z.number(),admitted:z.number(),isolated:z.number()}).optional(),
   days:z.number(),windows:z.number(),state:z.enum(["waiting","learning","observe","basic","initial","stable","mature"]),
   classification:z.array(z.string()).optional(),
   basis:z.enum(["hour","band","recent"]).optional(),confidence:z.enum(["high","medium","low"]).optional(),
@@ -107,7 +108,16 @@ export function summarize(rows:History[],info:ReturnType<typeof referencePlan>["
     recent:rows.slice(-24).map(r=>+r.at)};
 }
 
-export function metricReady(b:Reference["metrics"][string],ref:Reference){
+// A majority of quarantined traffic windows can leave only idle periods in
+// the reference set. A spike alone (pending without blockers) is not a gap.
+export function biasedTraffic(c:Reference["coverage"]){
+  return !!c&&c.total>=6&&c.days>=3&&c.isolated*2>c.total&&c.admitted*2<c.total;
+}
+export function volumeMetric(key:string){
+  return ["requests","apis","bytes","sources","actors","systems"].includes(key);
+}
+export function metricReady(b:Reference["metrics"][string],ref:Reference,key:string){
+  if(volumeMetric(key)&&biasedTraffic(ref.coverage))return false;
   return b.n>=6&&(ref.basis==="recent"||b.days>=3);
 }
 
@@ -123,7 +133,7 @@ export function deviations(values:Values,ref:Reference){
     // A single missed request can otherwise look like a 100-point outage.
     if(key==="errors"&&sparseErrors(values))continue;
     const b=ref.metrics[key],spec=metrics[key];
-    if(!b||!spec||!metricReady(b,ref)||n<spec[2]||n<=b.high)continue;
+    if(!b||!spec||!metricReady(b,ref,key)||n<spec[2]||n<=b.high)continue;
     const factor=early?8:recent?6:key==="requests"?5:4;
     if(spec[1]==="%"?n-b.median<(early?25:recent?15:10):n<Math.max(1,b.median)*factor)continue;
     reasons.push(spec[0]+(b.median>0?"达到参考中位数的 "+(n/b.median).toFixed(1)+" 倍":"从参考中位数 0 升高"));
@@ -139,6 +149,7 @@ export function learningProgress(ref:Pick<Reference,"elapsed"|"eligible"|"days"|
 }
 export function nextStage(ref:Reference){
   if(ref.eligible==null)return "";
+  if(biasedTraffic(ref.coverage))return "同期多数窗口被隔离，需核实流量分类和风险信号";
   if(ref.observationOnly)return "仅单独观察，请先核实流量用途";
   switch(ref.state){
     case "waiting":return "等待首个合格窗口";

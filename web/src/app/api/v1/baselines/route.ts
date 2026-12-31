@@ -2,7 +2,7 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { jsonError,parseJsonBody,requireAdminSession, requireReadSession } from "@/lib/api-auth";
 import { initialDispatch } from "@/lib/incident-scheduler";
-import { baselineLock } from "@/lib/baseline-engine";
+import { baselineLock,trafficCoverage } from "@/lib/baseline-engine";
 import { controlSchema,day,step } from "@/lib/baseline-rules";
 import prisma from "@/lib/prisma";
 
@@ -38,7 +38,11 @@ export async function GET(req:Request){
       prisma.auditLog.findMany({where:{targetType:"baseline",targetId:q.id},orderBy:{createdAt:"desc"},take:12,
         select:{actor:true,action:true,createdAt:true,detailJson:true}}),
       prisma.businessSystem.findMany({orderBy:{name:"asc"},select:{id:true,name:true}})]);
-    return send({obj,samples,total,audit,businesses});
+    const control=controlSchema.parse(obj.control);
+    const observed=await trafficCoverage(prisma,samples.map(({at,period})=>({
+      id:obj.id,agentId:obj.agentId,kind:obj.kind,at,period,control,
+    })),true);
+    return send({obj,samples:samples.map((s,index)=>({...s,observed:observed.get(index)})),total,audit,businesses});
   }
   const now=Date.now();
   const kindFilter=q.kind?Prisma.sql`AND o.kind=${q.kind}`:Prisma.empty;
@@ -48,13 +52,15 @@ export async function GET(req:Request){
     q.state==="stable"?Prisma.sql`WHERE state IN ('stable','mature')`:
     q.state==="learning"?Prisma.sql`WHERE state IN ('learning','observe')`:
     q.state?Prisma.sql`WHERE ${["mature","initial","basic","observe","waiting","frozen"].includes(q.state)?Prisma.sql`state`:Prisma.sql`status`}=${q.state}`:Prisma.empty;
+  type Listed={id:string;kind:string;agentId:string;control:unknown;lastPending:string|null;pendingPeriod:string|null};
   const [bundle,agents]=await Promise.all([
-    prisma.$queryRaw<{counts:unknown[];rows:unknown[]}[]>`
+    prisma.$queryRaw<{counts:unknown[];rows:Listed[]}[]>`
       WITH pending_agg AS (
         SELECT "objectId",count(*)::int pending, max(priority) peak,
           max(priority) FILTER(WHERE at>=${since}) AS "recentPeak",
           count(*) FILTER(WHERE at>=${since})::int AS "recentCount",
           max(at) AT TIME ZONE 'UTC' AS "lastPending",
+          (array_agg(period ORDER BY at DESC))[1] AS "pendingPeriod",
           (array_agg(reasons[1] ORDER BY at DESC))[1] AS "pendingReason"
         FROM "BaselineSample" WHERE decision='pending' GROUP BY 1
       ),
@@ -64,7 +70,7 @@ export async function GET(req:Request){
           (s.reference->>'elapsed')::float8 elapsed,(s.reference->>'eligible')::int eligible,
           (s.reference->>'observationOnly')::boolean "observationOnly",s.reference->>'basis' basis,s.reference->>'confidence' confidence,
           coalesce(p.pending,0) pending,coalesce(${q.state==="recent"?Prisma.sql`p."recentPeak"`:Prisma.sql`p.peak`},0) peak,
-          coalesce(p."recentCount",0) AS "recentCount",p."lastPending",p."pendingReason",coalesce(n.name,d.name,'历史节点') AS node,
+          coalesce(p."recentCount",0) AS "recentCount",p."lastPending",p."pendingPeriod",p."pendingReason",coalesce(n.name,d.name,'历史节点') AS node,
           CASE WHEN o.control ? 'frozen' THEN 'frozen'
             WHEN (o.control->>'since')::bigint>extract(epoch from o.latest)*1000 THEN 'waiting'
             WHEN o.latest<${new Date(now-86400000)} THEN 'waiting'
@@ -104,7 +110,12 @@ export async function GET(req:Request){
     prisma.$queryRaw`SELECT id,name FROM "AgentNode" WHERE status='active' UNION ALL SELECT 'ssh:'||id,name FROM "SshDevice" WHERE NOT paused ORDER BY name`]);
   const counts=bundle[0]?.counts??[];
   const rows=bundle[0]?.rows??[];
-  return send({counts,rows,agents});
+  const pending=rows.flatMap(r=>r.lastPending&&r.pendingPeriod?[{
+    id:r.id,kind:r.kind,agentId:r.agentId,control:controlSchema.parse(r.control),at:new Date(r.lastPending),period:r.pendingPeriod,
+  }]:[]);
+  const coverage=await trafficCoverage(prisma,pending);
+  const byId=new Map(pending.map((r,i)=>[r.id,coverage.get(i)]));
+  return send({counts,rows:rows.map(r=>({...r,pendingCoverage:byId.get(r.id)})),agents});
 }
 
 const action=z.object({

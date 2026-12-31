@@ -218,3 +218,64 @@ it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("counts recent deviations by obje
     expect((await get("&state=pending&id="+id+"&pending=1")).total).toBe(3);
   }finally{await prisma.baselineObject.delete({where:{id}});}
 });
+
+it.runIf(process.env.OCULA_TEST_UNIFIED==="1")("does not use the few quiet business windows as a normal traffic baseline",async()=>{
+  const db=new URL(process.env.DATABASE_URL!);
+  expect([db.hostname,db.pathname]).toEqual(["127.0.0.1","/unified"]);
+  const uid=randomUUID(),start=Date.parse("2026-12-31T09:10:00+08:00");
+  const agentId=(await prisma.agentNode.create({data:{name:uid,mode:"unified",tokenHash:uid,tokenPrefix:"test"}})).id;
+  const businessId=(await prisma.businessSystem.create({data:{name:uid,unit:"",owner:"",environment:"test",importance:"normal",rules:[]}})).id;
+  const asset=await prisma.asset.create({data:{host:uid+".test"}});
+  const {objectId}=await import("@/lib/baseline-collect");
+  const {periodAt}=await import("@/lib/baseline-rules");
+  const id=objectId("business",agentId,businessId,"user");
+  try{
+    const history=[1,2,3,7,8,9,10].flatMap(d=>Array.from({length:10},(_,i)=>{
+      const time=start-d*day+(i-2)*step;
+      const quiet=i===0&&d===1;
+      return {at:new Date(time),period:periodAt(time,{}),decision:quiet?"ready":"blocked",
+        blockers:quiet?[]:["流量用途待核实","存在其他安全信号或未核实字段"],
+        values:quiet?{requests:1,apis:1,bytes:96}:{requests:39,apis:13,bytes:133516},reference:{},features:[],priority:0};
+    }));
+    for(let i=0;i<8;i++){
+      const time=start-(1+i%3)*day+(20+i)*step;
+      history.push({...history[0],at:new Date(time),period:periodAt(time,{})});
+    }
+    await prisma.baselineObject.create({data:{id,agentId,businessId,kind:"business",cohort:"user",subject:businessId,
+      label:uid,zone:"",latest:new Date(start-step),samples:{create:history}}});
+    for(let i=0;i<15;i++){
+      const ep=await prisma.apiEndpoint.create({data:{assetId:asset.id,businessId,method:"GET",normalizedPath:"/items/"+i}});
+      await prisma.apiVisit.create({data:{agentId,endpointId:ep.id,occurredAt:new Date(start+1000),httpStatus:200,
+        id:randomUUID(),fingerprint:randomUUID(),identitySeen:false,trafficClass:"user",classConfidence:"low",
+        classReason:"browser",learningIssue:"field",sourceBasis:"peer",ip:"192.0.2.1",uaSeen:true,bytes:10000,sensitive:0,hashes:[],
+        incomplete:false,anonymous:false,resumed:false,alerts:[]}});
+    }
+    await prisma.$transaction(tx=>analyzeBaselineWindow(tx,start));
+    const sample=await prisma.baselineSample.findUniqueOrThrow({where:{objectId_at:{objectId:id,at:new Date(start)}}});
+    expect(sample).toMatchObject({decision:"blocked",priority:0,reasons:[],values:{apis:15},
+      reference:{state:"learning",confidence:"low",eligible:9,coverage:{admitted:1,total:70,days:7}}});
+    expect(sample.reference).not.toHaveProperty("metrics.bytes");
+    const cookie=SESSION_COOKIE_NAME+"="+createSessionToken(getAdminCredentials().username);
+    const detail=async()=>await (await GET(new Request("http://localhost/api/v1/baselines?id="+id,{headers:{cookie}}))).json();
+    expect((await detail()).samples[0].observed).toMatchObject({requests:39,apis:13,bytes:133516});
+    await prisma.baselineSample.update({where:{objectId_at:{objectId:id,at:new Date(start)}},
+      data:{decision:"pending",priority:1,reference:{state:"stable",metrics:{},windows:9,days:6}}});
+    const page=await (await GET(new Request("http://localhost/api/v1/baselines?kind=business&agent="+agentId,{headers:{cookie}}))).json();
+    expect(page.rows[0].pendingCoverage).toMatchObject({admitted:1,total:70});
+    expect((await detail()).samples[0]).toMatchObject({decision:"pending",reference:{state:"stable"},observed:{admitted:1,total:70,bytes:133516}});
+    // Simulate resolved classification issues. Only newly admitted windows feed the next reference.
+    await prisma.baselineSample.updateMany({where:{objectId:id,decision:"blocked",at:{lt:new Date(start)}},data:{decision:"ready",blockers:[]}});
+    const next=new Date(start+step);
+    const first=await prisma.apiVisit.findFirstOrThrow({where:{agentId}});
+    await prisma.apiVisit.create({data:{...first,id:randomUUID(),fingerprint:randomUUID(),occurredAt:next,alerts:[]}});
+    await prisma.$transaction(tx=>analyzeBaselineWindow(tx,+next));
+    const restored=await prisma.baselineSample.findUniqueOrThrow({where:{objectId_at:{objectId:id,at:next}}});
+    expect(restored.reference).toMatchObject({basis:"hour",confidence:"high",coverage:{admitted:70,total:70},
+      metrics:{bytes:{median:133516},requests:{median:39}}});
+  }finally{
+    await prisma.baselineObject.deleteMany({where:{agentId}});
+    await prisma.asset.delete({where:{id:asset.id}});
+    await prisma.businessSystem.delete({where:{id:businessId}});
+    await prisma.agentNode.delete({where:{id:agentId}});
+  }
+},30000);

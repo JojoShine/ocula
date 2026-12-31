@@ -74,3 +74,14 @@ it("does not escalate one or two failures on tiny traffic alone, without hiding 
   expect(deviations({requests:3,errors:100},ref)).toHaveLength(1);
   expect(deviations({requests:10,errors:20},ref)).toHaveLength(1);
 });
+
+it("separates quarantined volume bias from independent signals and normal pending spikes",()=>{
+  const ref=reference(history,at,{},30);
+  const coverage={admitted:1,total:70,days:7,isolated:69};
+  const current={requests:200,errors:25,tx:8000000};
+  expect(deviations(current,{...ref,coverage})).toEqual([
+    expect.stringContaining("错误率"),expect.stringContaining("发出"),
+  ]);
+  expect(deviations(current,{...ref,coverage:{...coverage,isolated:0}})).toHaveLength(3);
+  expect(deviations(current,{...ref,coverage:{...coverage,admitted:35,isolated:35}})).toHaveLength(3);
+});

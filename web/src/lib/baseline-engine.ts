@@ -1,12 +1,42 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import prisma from "./prisma";
 import { collect } from "./baseline-collect";
-import { activeMode,controlSchema,day,decisions,deviations,periodAt,referencePlan,summarize,step,valuesSchema,type History } from "./baseline-rules";
+import { activeMode,biasedTraffic,controlSchema,day,decisions,deviations,periodAt,referencePlan,summarize,step,valuesSchema,volumeMetric,type Control,type History,type Reference } from "./baseline-rules";
 
 type DB=Prisma.TransactionClient;
 export const baselineLock=48151727;
 const netKinds=["network","process"];
 type Replay={agentId:string;scope:string};
+type Target={id:string;agentId:string;kind:string;at:Date;period:string;control:Control};
+type Coverage=NonNullable<Reference["coverage"]>;
+// Check the actual slot before allowing a broader fallback to stand in for it.
+// Only the detail view reads observed volumes. They never enter the learned distribution.
+export async function trafficCoverage(db:DB,targets:Target[],detail=false){
+  const rows=targets.flatMap(({id,agentId,kind,at,period,control},idx)=>{
+    if(!["business","api","ip","actor"].includes(kind))return [];
+    const cut=Math.min(+at,control.frozen??+at);
+    const start=Math.max(cut-30*day,control.since??0,period.startsWith("活动")?control.from??0:0);
+    const end=Math.min(Math.floor(cut/step)*step,Math.floor((+at+28800000)/day)*day-28800000);
+    return start<end?[{idx,id,agentId,period,start:new Date(start),end:new Date(end)}]:[];
+  });
+  if(!rows.length)return new Map<number,Coverage>();
+  const stats=await db.$queryRaw<(Coverage & {idx:number})[]>`
+    SELECT t.idx,count(*)::int total,count(DISTINCT (s.at+interval '8 hours')::date)::int days,
+      count(*) FILTER(WHERE s.decision IN ('ready','normal'))::int admitted,
+      count(*) FILTER(WHERE s.decision IN ('blocked','pending') AND cardinality(s.blockers)>0)::int isolated
+      ${detail?Prisma.sql`,percentile_cont(.5) WITHIN GROUP(ORDER BY (s.values->>'requests')::float8) requests,
+        percentile_cont(.5) WITHIN GROUP(ORDER BY (s.values->>'apis')::float8) apis,
+        percentile_cont(.5) WITHIN GROUP(ORDER BY (s.values->>'bytes')::float8) bytes`:Prisma.empty}
+    FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb)
+      AS t(idx int,id text,"agentId" text,period text,start timestamp,"end" timestamp)
+    JOIN "BaselineSample" s ON s."objectId"=t.id AND s.period=t.period AND s.at>=t.start AND s.at<t."end"
+    WHERE s.decision IN ('ready','normal','pending','blocked') AND s."incidentId" IS NULL
+      AND NOT s.blockers && ARRAY['窗口超过处理上限，统计不完整','节点采样中断或缺失','缺少响应、状态或完整观测','标记为持续关注']::text[]
+      AND NOT EXISTS(SELECT FROM "BaselineRecheck" q WHERE q.at=s.at AND q."agentId"=t."agentId" AND q.scope='api')
+    GROUP BY t.idx`;
+  return new Map(stats.map(({idx,...coverage})=>[idx,coverage]));
+}
+
 export async function analyzeBaselineWindow(db:DB,start:number,replay?:Replay){
   const at=new Date(start);
   const kinds=replay?.scope==="network"?netKinds:["api","business","actor","ip"];
@@ -85,11 +115,24 @@ export async function analyzeBaselineWindow(db:DB,start:number,replay?:Replay){
       const rows=byId.get(s.objectId)??[];
       rows.push({...s,values:valuesSchema.parse(s.values)});byId.set(s.objectId,rows);
     }
-    const samples=page.map(g=>{
+    const coverage=await trafficCoverage(db,page.map(g=>{
+      const control=controls.get(g.id)!;
+      return {id:g.id,kind:g.kind,agentId:g.agentId,at,period:periodAt(start,control),control};
+    }));
+    const samples=page.map((g,index)=>{
       const c=controls.get(g.id)!;
       const history=byId.get(g.id)??[];
       const mode=activeMode(c,start);
       const ref=summarize(history,plans.get(g.id)!.info);
+      const quality=coverage.get(index);
+      if(quality&&!ref.observationOnly){
+        ref.coverage=quality;
+        if(biasedTraffic(quality)){
+          for(const key of Object.keys(ref.metrics))if(volumeMetric(key))delete ref.metrics[key];
+          ref.state="learning";
+          ref.confidence="low";
+        }
+      }
       if(g.classification.size)ref.classification=[...g.classification];
       if(!ref.windows&&!g.blocks.size)ref.state="learning";
       const reasons=deviations(g.values,ref);
